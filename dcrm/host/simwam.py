@@ -20,8 +20,8 @@ import numpy as np
 from PIL import Image
 from torchvision import transforms
 
-from .host import HostOutput
-from .paths import SIMWAM_ASSETS, SIMWAM_CHECKPOINT, SIMWAM_ROOT
+from .contract import HostOutput
+from ..paths import SIMWAM_ASSETS, SIMWAM_CHECKPOINT, SIMWAM_ROOT
 from .schema import Candidate
 
 

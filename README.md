@@ -24,6 +24,8 @@ dcrm/                      # installable package
   eval/                    # shared ADE / FDE and latent video metrics
   experiments/             # reusable pipelines (memory, pairs, video memory)
   adapters/                # legacy raw frame reader (no devkit, no maps)
+  host/                    # host contract, schema, frozen SimWAM host
+  rollout/                 # KV / joint rollout primitives
   rfwm/                    # route / memory / familiarity / rollout / decision
   host.py, host_simwam.py, schema.py
   rollout_kv.py, rollout_joint.py, video_adapter.py
@@ -66,6 +68,8 @@ export RFWM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
 - `outputs/` is git-ignored and only keeps small results under
   `outputs/rfwm/results`; indexes and encoded latents belong on the data disk
   (`RFWM_CACHE_ROOT`), not in the repository.
+- On a local workstation the large artifacts moved out of the repository live in
+  `~/.cache/rfwm`; set `RFWM_CACHE_ROOT` there when running locally.
 - Formal runs write to `outputs/rfwm/results/<experiment>/<date>/` and are
   pulled back with `sync_from_server.ps1 -What results`.
 - Smoke / validation runs write to `/tmp/navsim_smoke/<name>/` on the server and

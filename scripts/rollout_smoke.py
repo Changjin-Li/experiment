@@ -28,7 +28,7 @@ from dcrm.paths import (
 sys.path.insert(0, SIMWAM_SRC)
 
 from dcrm.adapters.openscene import OpenSceneSource
-from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
+from dcrm.host import SimWAMHost, SimWAMHostConfig
 
 META, SENSOR = navsim_split_dirs("mini")
 

@@ -34,8 +34,8 @@ from dcrm.paths import (
 
 sys.path.insert(0, SIMWAM_SRC)
 
-from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
-from dcrm.rollout_joint import denoise_joint_with_memory
+from dcrm.host import SimWAMHost, SimWAMHostConfig
+from dcrm.rollout import denoise_joint_with_memory
 from dcrm.eval.video_metrics import cosine, rel_l2
 from dcrm.experiments.pairs import pick_pairs
 from dcrm.experiments.video_memory import encode_clip

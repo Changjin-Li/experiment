@@ -12,7 +12,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import torch
 
-from .rollout_kv import VideoKV
+from .kv import VideoKV
 
 
 @torch.no_grad()

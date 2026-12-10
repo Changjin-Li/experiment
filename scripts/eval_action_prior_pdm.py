@@ -66,8 +66,8 @@ from nuplan.planning.simulation.trajectory.trajectory_sampling import Trajectory
 
 from dcrm.adapters.openscene import ObservedFrame
 from dcrm.eval.metrics import ade as trajectory_ade
-from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
-from dcrm.rollout_joint import infer_action_with_prior
+from dcrm.host import SimWAMHost, SimWAMHostConfig
+from dcrm.rollout import infer_action_with_prior
 from dcrm.rfwm.decision.memory_policy import MemoryPolicy
 from dcrm.experiments.memory import build_samples, load_visits
 
