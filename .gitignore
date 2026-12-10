@@ -1,4 +1,4 @@
-# Byte-compiled / optimized / DLL files
+﻿# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
 *$py.class
@@ -219,6 +219,15 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# paper
-docs/
+
+
+# RF-WM local artifacts
+outputs/
+third_party/
+.trae/
+.screenshots/
+*.npz
+*.npy
+*.pkl
+*.part
 
