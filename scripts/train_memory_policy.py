@@ -27,6 +27,7 @@ import numpy as np
 
 from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
 from dcrm.eval.metrics import ade_fde
+from dcrm.experiments.config import apply_defaults
 from dcrm.experiments.memory import (
     DEFAULT_MAX_DPOS,
     DEFAULT_MIN_GAP_S,
@@ -36,14 +37,16 @@ from dcrm.experiments.memory import (
     candidate_rows,
     load_visits,
 )
-from dcrm.paths import result_path
+from dcrm.experiments.provenance import save_json
+from dcrm.paths import clip_index_path, result_path
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="", help="YAML preset applied as defaults")
     ap.add_argument("--split", default="mini")
     ap.add_argument("--version", choices=("v1", "v2"), default=None)
-    ap.add_argument("--index", required=True)
+    ap.add_argument("--index", default="", help="clip index JSON; defaults to the split index")
     ap.add_argument("--out", default="")
     ap.add_argument("--scene-filter", default="")
     ap.add_argument("--cell-size", type=float, default=20.0)
@@ -65,7 +68,12 @@ def main() -> None:
                     help="residual shrinkage factors used for the candidate pool")
     ap.add_argument("--exclude-same-log", action="store_true",
                     help="drop memories recorded in the same log as the target")
+    pre, _ = ap.parse_known_args()
+    if pre.config:
+        apply_defaults(ap, pre.config)
     args = ap.parse_args()
+
+    index_path = args.index or clip_index_path(args.split, args.version)
 
     alphas = tuple(float(value) for value in args.alphas.split(",") if value.strip())
     speed_ratio = tuple(float(value) for value in args.speed_ratio.split(",") if value.strip())
@@ -74,7 +82,7 @@ def main() -> None:
     scene_filter = None
     if args.scene_filter:
         scene_filter = load_scene_filter(spec.version, args.scene_filter)
-    with open(args.index, "r", encoding="utf-8") as handle:
+    with open(index_path, "r", encoding="utf-8") as handle:
         index_logs = sorted(json.load(handle))
     source = NavsimSceneSource(
         spec,
@@ -85,7 +93,7 @@ def main() -> None:
     )
     places = load_visits(
         source,
-        args.index,
+        index_path,
         args.cell_size,
         args.heading_bins,
         args.min_frames,
@@ -127,6 +135,7 @@ def main() -> None:
 
     out = {
         "config": {
+            "config_path": args.config,
             "split": args.split,
             "version": args.version or "default",
             "cell_size": args.cell_size,
@@ -268,9 +277,7 @@ def main() -> None:
         print(f"cand_rank_{kind}", json.dumps(out["models"][f"cand_rank_{kind}"]), flush=True)
 
     out_path = args.out or result_path("memory_policy.json", args.version)
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as handle:
-        json.dump(out, handle, indent=1)
+    save_json(out_path, out, config=out["config"], split=args.split, version=args.version)
     print(f"-> {out_path}", flush=True)
 
 

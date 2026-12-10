@@ -29,6 +29,7 @@ dcrm/                      # installable package
   rollout_kv.py, rollout_joint.py, video_adapter.py
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points only
+configs/                   # experiment presets (YAML)
 tests/                     # unit tests
 docs/                      # design notes
 outputs/                   # local artifacts, git-ignored (see below)
@@ -69,6 +70,19 @@ export RFWM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
   pulled back with `sync_from_server.ps1 -What results`.
 - Smoke / validation runs write to `/tmp/navsim_smoke/<name>/` on the server and
   are deleted once the numbers are read.
+
+## Reproducibility
+
+- Result files written through `dcrm.experiments.provenance.save_json` carry a
+  `meta` block with the git commit (and dirty flag), python/torch/CUDA versions,
+  the full config and the split size (logs / sensor directories).
+- Experiment presets live in `configs/`. Scripts with config support accept
+  `--config`; explicit CLI flags override YAML values:
+
+```bash
+python scripts/train_memory_policy.py \
+  --config configs/memory_policy/trainval.yaml --exclude-same-log
+```
 
 ## Dataset preparation
 

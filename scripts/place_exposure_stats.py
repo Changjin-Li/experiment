@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 
 from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
+from dcrm.experiments.provenance import save_json
 from dcrm.paths import result_path
 from dcrm.rfwm.route.matcher import grid_place_id
 from dcrm.rfwm.route.segmenter import segment_visits
@@ -111,9 +112,7 @@ def main() -> None:
         ],
     }
     out = args.out or result_path(f"place_exposure_{args.split}.json", args.version)
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    with open(out, "w", encoding="utf-8") as handle:
-        json.dump(result, handle, indent=1)
+    save_json(out, result, config=vars(args), split=args.split, version=args.version)
     print(json.dumps(stats), flush=True)
     print(f"elapsed={time.time() - start:.1f}s -> {out}", flush=True)
 
