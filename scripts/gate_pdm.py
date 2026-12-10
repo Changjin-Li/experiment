@@ -134,6 +134,8 @@ def collect_records(
     min_exposure: int,
     memory_index: dict | None = None,
     memory_place_index: dict | None = None,
+    max_dpos: float = 2.0,
+    max_dyaw_deg: float = 10.0,
 ) -> list[dict]:
     frames_by_token = {}
     for log_name, frames in index.items():
@@ -180,7 +182,7 @@ def collect_records(
                 dyaw = ang_diff(memory["pose"][2], target["pose"][2])
                 ratio = memory["speed"] / max(target["speed"], 0.1)
                 same_cmd = memory["command"] == target["command"]
-                if dpos > 2.0 or dyaw > math.radians(10.0) or not same_cmd:
+                if dpos > max_dpos or dyaw > math.radians(max_dyaw_deg) or not same_cmd:
                     continue
                 if not (0.5 <= ratio <= 2.0):
                     continue
@@ -442,6 +444,8 @@ def main() -> None:
     parser.add_argument("--memory-place-index", default="")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--min-exposure", type=int, default=2)
+    parser.add_argument("--max-dpos", type=float, default=2.0)
+    parser.add_argument("--max-dyaw-deg", type=float, default=10.0)
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
@@ -455,7 +459,14 @@ def main() -> None:
             else None
         )
         records = collect_records(
-            index, places, args.limit, args.min_exposure, memory_index, memory_places
+            index,
+            places,
+            args.limit,
+            args.min_exposure,
+            memory_index,
+            memory_places,
+            max_dpos=args.max_dpos,
+            max_dyaw_deg=args.max_dyaw_deg,
         )
         path = args.records or os.path.join(args.out, f"records_{args.split}.json")
         with open(path, "w", encoding="utf-8") as handle:
