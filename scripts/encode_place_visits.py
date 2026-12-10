@@ -1,4 +1,4 @@
-"""P0: encode the real future of each place visit with the frozen VAE.
+﻿"""P0: encode the real future of each place visit with the frozen VAE.
 
 ``eval_place_unit`` compares future latents of repeated visits to the same
 place against futures from different places.  Visits come from
@@ -18,7 +18,7 @@ import time
 import numpy as np
 
 from dcrm.paths import PLACE_LATENTS_DIR, clip_index_path, place_index_path
-from dcrm.experiments.video_memory import build_model, encode_clip, save_npz
+from dcrm.experiments.video_memory import build_vae, encode_clip, save_npz
 
 INDEX = clip_index_path("mini")
 PLACE = place_index_path("mini")
@@ -67,7 +67,7 @@ def main() -> None:
         targets = targets[: args.limit]
     log(f"places={len(places)} min_exp={args.min_exposures} targets={len(targets)}")
 
-    model = build_model("cuda")
+    model = build_vae("cuda")
     log("vae ready")
 
     done, skipped = 0, 0

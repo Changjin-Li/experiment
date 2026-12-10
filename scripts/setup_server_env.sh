@@ -19,11 +19,14 @@ if [[ ! -x "${VENV}/bin/python" ]]; then
 fi
 "${VENV}/bin/pip" install -q --upgrade pip -i "${PYPI}"
 "${VENV}/bin/pip" install -q \
-  torch==2.5.1 torchvision==0.20.1 "numpy==1.26.4" \
+  torch==2.7.1 torchvision==0.22.1 \
+  transformers==4.49.0 diffusers==0.34.0 accelerate==1.12.0 timm==1.0.27 \
+  safetensors==0.5.3 einops==0.8.1 kornia==0.8.2 \
+  "numpy==1.26.4" \
   pandas pyquaternion Pillow tqdm pyyaml omegaconf scipy matplotlib \
   scikit-learn positional-encodings shapely pyproj geopandas pyogrio rasterio \
   "SQLAlchemy==1.4.27" pyarrow ujson psutil retry rtree pytest opencv-python-headless \
-  aioboto3 requests aiohttp boto3 nest_asyncio bokeh aiofiles \
+  aioboto3 requests aiohttp boto3 nest_asyncio bokeh aiofiles modelscope \
   -i "${PYPI}"
 
 if [[ -d "${NUPLAN_SRC}" ]]; then

@@ -114,10 +114,16 @@ class SimWAMHost:
             model_dtype=torch.bfloat16,
             device=self.cfg.device,
         )
-        payload = torch.load(self.cfg.checkpoint, map_location="cpu")
-        model.mot.load_state_dict(payload["mot"], strict=False)
+        # Load the checkpoint straight to the device: a CPU copy needs another
+        # full model worth of host memory, which small containers do not have.
+        payload = torch.load(self.cfg.checkpoint, map_location=self.cfg.device)
+        report = model.mot.load_state_dict(payload["mot"], strict=False)
+        print(
+            "[SimWAMHost] checkpoint loaded: "
+            f"missing={len(report.missing_keys)} unexpected={len(report.unexpected_keys)}"
+        )
         del payload
-        self._model = model.to(self.cfg.device).eval()
+        self._model = model.eval()
         self._torch = torch
         if self.cfg.load_text_encoder:
             if not self.cfg.prompt:

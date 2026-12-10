@@ -30,7 +30,7 @@ import torch
 
 from dcrm.eval.video_metrics import cosine, rel_l2
 from dcrm.experiments.pairs import pick_pairs
-from dcrm.experiments.video_memory import build_model, build_vae, encode_clip
+from dcrm.experiments.video_memory import build_vae, encode_clip
 from dcrm.paths import SIMWAM_SRC, clip_index_path, place_index_path, result_path
 from dcrm.rfwm.rollout.memory_init import cond_repeat, init_from_memory
 

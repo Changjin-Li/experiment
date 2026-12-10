@@ -1,4 +1,4 @@
-"""Build a video memory bank and real-future reference clips with the frozen VAE.
+﻿"""Build a video memory bank and real-future reference clips with the frozen VAE.
 
 Sources: 9-frame real clips ``[t, t+1, ..., t+8]`` encoded to latents, plus a pooled
 scene token for retrieval.  Queries: one frame per log whose real future is encoded
@@ -19,7 +19,7 @@ import time
 import numpy as np
 
 
-from dcrm.experiments.video_memory import build_model, encode_clip, save_npz
+from dcrm.experiments.video_memory import build_vae, encode_clip, save_npz
 from dcrm.paths import VIDEO_MEMORY_DIR, clip_index_path
 
 INDEX = clip_index_path("mini")
@@ -69,7 +69,7 @@ def main() -> None:
                 query_positions[log_name] = best
 
     log(f"sources={sum(len(v) for v in source_positions.values())} queries={len(query_positions)}")
-    model = build_model("cuda")
+    model = build_vae("cuda")
     log("vae ready")
 
     sources, queries = [], []
