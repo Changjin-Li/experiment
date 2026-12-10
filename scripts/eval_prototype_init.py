@@ -1,12 +1,19 @@
-"""Compare rollout initializations from consolidated place prototypes.
+"""Compare rollout initializations built from consolidated place prototypes.
+
+The ``--vae-only`` mode compares the initializations before any denoising,
+which only needs the frozen VAE. The default (full) mode seeds a SimWAM
+denoising run with the same initializations, but requires the 5B DiT in memory.
 
 Conditions
 ----------
-cond_repeat_K4 : repeat the current frame over the horizon
-proto_raw_K4   : raw prototype clip, 4 steps
-proto_aligned_K4 : prototype future transplanted on the current frame, 4 steps
-noise_K4       : pure noise, 4 steps
-proto_raw_K20 / proto_aligned_K20 : same initializations with 20 steps
+cond_repeat : repeat the current frame over the horizon
+proto_raw   : raw prototype clip
+proto_aligned : prototype future transplanted on the current frame
+proto_mismatch : another place's prototype (control for any-delta effects)
+
+The ``--vae-only`` mode reports two noise levels from the same encodings: the
+clean initialization (``t0=0``) and the noisy initialization that is actually
+fed to a denoiser (``t0=--init-t0``, reported with a ``_noisy`` suffix).
 """
 
 from __future__ import annotations
@@ -23,7 +30,7 @@ import torch
 
 from dcrm.eval.video_metrics import cosine, rel_l2
 from dcrm.experiments.pairs import pick_pairs
-from dcrm.experiments.video_memory import build_model, encode_clip
+from dcrm.experiments.video_memory import build_model, build_vae, encode_clip
 from dcrm.paths import SIMWAM_SRC, clip_index_path, place_index_path, result_path
 from dcrm.rfwm.rollout.memory_init import cond_repeat, init_from_memory
 
@@ -31,6 +38,8 @@ sys.path.insert(0, SIMWAM_SRC)
 
 from dcrm.host import SimWAMHost, SimWAMHostConfig
 from dcrm.rollout import denoise_joint_with_memory
+
+CONDITIONS = ("cond_repeat", "proto_raw", "proto_aligned", "proto_mismatch")
 
 
 def log(message: str) -> None:
@@ -42,9 +51,21 @@ def speed_bucket(speed: float) -> int:
 
 
 def to_tensor(array: np.ndarray, device: torch.device, dtype=torch.bfloat16) -> torch.Tensor:
+    """Convert a ``[C, T, H, W]`` latent clip to a batched tensor."""
     return torch.from_numpy(np.asarray(array, dtype=np.float32)).to(
         device=device, dtype=dtype
     )[None]
+
+
+def as_latent_tensor(array: np.ndarray) -> torch.Tensor:
+    """Keep a ``[C, T, H, W]`` latent clip on CPU as ``[1, C, T, H, W]``."""
+    return torch.from_numpy(np.asarray(array, dtype=np.float32))[None]
+
+
+def select_prototype(memory, query: np.ndarray, context: dict, exclude_log: str):
+    """Pick the prototype whose clip start is closest to the current frame."""
+    selected = memory.select(query, context=context, top_k=1, exclude_log=exclude_log)
+    return selected[0][0] if selected else None
 
 
 def main() -> None:
@@ -55,13 +76,15 @@ def main() -> None:
     parser.add_argument("--index", default="")
     parser.add_argument("--place-index", default="")
     parser.add_argument("--pairs", type=int, default=8)
-    parser.add_argument("--frames", type=int, default=9)
-    parser.add_argument("--height", type=int, default=384)
-    parser.add_argument("--width", type=int, default=672)
-    parser.add_argument("--t0", type=float, default=0.3)
+    parser.add_argument("--frames", type=int, default=None)
+    parser.add_argument("--height", type=int, default=None)
+    parser.add_argument("--width", type=int, default=None)
+    parser.add_argument("--t0", type=float, default=0.3, help="noise level for the denoising rollout")
+    parser.add_argument("--init-t0", type=float, default=0.3, help="noise level for the VAE-only noisy init variant")
     parser.add_argument("--fast-steps", type=int, default=4)
     parser.add_argument("--slow-steps", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--vae-only", action="store_true")
     parser.add_argument("--out", default="")
     args = parser.parse_args()
 
@@ -70,140 +93,184 @@ def main() -> None:
     out_path = args.out or result_path("prototype_init_eval.json", args.version)
 
     with open(args.store, "rb") as handle:
-        store = pickle.load(handle)["places"]
+        payload = pickle.load(handle)
+    store = payload["places"]
+    store_cfg = payload.get("config", {})
+    frames = args.frames or int(store_cfg.get("frames", 9))
+    height = args.height or int(store_cfg.get("height", 384))
+    width = args.width or int(store_cfg.get("width", 672))
+
     with open(index_path, "r", encoding="utf-8") as handle:
         index = json.load(handle)
 
-    pairs = [
+    candidates = [
         pair
-        for pair in pick_pairs(args.pairs, index_path=index_path, place_path=place_path)
+        for pair in pick_pairs(10**6, index_path=index_path, place_path=place_path)
         if pair["place"] in store
     ]
-    log(f"pairs={len(pairs)} places_in_store={len(store)}")
+    if len(candidates) > args.pairs:
+        step = max(len(candidates) // args.pairs, 1)
+        candidates = candidates[::step][: args.pairs]
+    pairs = candidates
+    log(f"pairs={len(pairs)} places_in_store={len(store)} frames={frames} size={height}x{width}")
 
-    host = SimWAMHost(
-        SimWAMHostConfig(n_samples=1, video_size=(args.height, args.width), load_text_encoder=False)
-    ).load()
-    model = host._model
-    device = host.cfg.device
-    context = host._context[None]
-    context_mask = host._context_mask[None]
+    host = None
+    if args.vae_only:
+        model = build_vae("cuda")
+        device = next(model.parameters()).device
+        context = context_mask = None
+        log(f"vae device={device} cuda_available={torch.cuda.is_available()}")
+    else:
+        host = SimWAMHost(
+            SimWAMHostConfig(n_samples=1, video_size=(height, width), load_text_encoder=False)
+        ).load()
+        model = host._model
+        device = host.cfg.device
+        context = host._context[None]
+        context_mask = host._context_mask[None]
     log("model ready")
 
-    rows = []
+    encoded = []
     for number, pair in enumerate(pairs):
-        target_frames = index[pair["target_log"]][pair["target_k"] : pair["target_k"] + args.frames]
-        if len(target_frames) < args.frames:
+        target_frames = index[pair["target_log"]][pair["target_k"] : pair["target_k"] + frames]
+        if len(target_frames) < frames:
             continue
-        z_real_np, _ = encode_clip(model, target_frames, (args.height, args.width))
-        cond = host._preprocess(target_frames[0]["path"])
-        z_cond = model._encode_input_image_latents_tensor(cond).to(dtype=torch.bfloat16)
-        cond_np = z_cond.detach().cpu().numpy()
-
-        entry = store[pair["place"]]
-        memory = entry["memory"]
-        command = str(tuple(int(v) for v in target_frames[0]["cmd"]))
+        z_real_np, _ = encode_clip(model, target_frames, (height, width))
+        cond_np = z_real_np[:, 0:1]
+        command = str(tuple(int(value) for value in target_frames[0]["cmd"]))
         ego = np.asarray(target_frames[0]["ego"], dtype=np.float64)
-        query = cond_np.reshape(-1)
-        selected = memory.select(
-            query,
+        prototype = select_prototype(
+            store[pair["place"]]["memory"],
+            z_real_np[:, 0],
             context={"command": command, "speed": str(speed_bucket(float(np.linalg.norm(ego[:2]))))},
-            top_k=1,
             exclude_log=pair["target_log"],
         )
-        if not selected:
+        if prototype is None:
             continue
-        prototype = selected[0][0].latent
-
-        rng = np.random.default_rng(args.seed + number)
-        z_aligned = to_tensor(
-            init_from_memory(prototype, cond_np, t0=args.t0, layout="aligned", rng=rng), device
+        prototype_np = np.asarray(prototype.latent, dtype=np.float32)
+        if prototype_np.shape[1] != z_real_np.shape[1]:
+            log(f"skip {pair['place']}: prototype {prototype_np.shape} vs target {z_real_np.shape}")
+            continue
+        encoded.append(
+            {
+                "pair": pair,
+                "z_real": z_real_np,
+                "cond": cond_np,
+                "prototype": prototype_np,
+            }
         )
-        rng = np.random.default_rng(args.seed + number)
-        z_raw = to_tensor(
-            init_from_memory(prototype, cond_np, t0=args.t0, layout="raw", rng=rng), device
-        )
-        z_repeat = to_tensor(
-            cond_repeat(cond_np, frames=prototype.shape[1], t0=args.t0, rng=rng), device
-        )
+        log(f"encoded {number + 1}/{len(pairs)} {pair['place']}")
 
-        def run(init_latents, steps):
-            started = time.time()
-            out = denoise_joint_with_memory(
-                model,
-                z_cond,
-                num_frames=args.frames,
-                height=args.height,
-                width=args.width,
-                context=context,
-                context_mask=context_mask,
-                memory=None,
-                num_inference_steps=steps,
-                seed=0,
-                action_horizon=8,
-                return_latents=True,
-                init_latents_video=init_latents,
-                start_sigma=args.t0,
-            )
-            return out["latents_video"], time.time() - started
+    mismatched = [encoded[(n + max(len(encoded) // 2, 1)) % len(encoded)]["prototype"] for n in range(len(encoded))]
 
-        z_real = to_tensor(z_real_np, device)
+    rows = []
+    for number, item in enumerate(encoded):
+        pair = item["pair"]
+        z_real_np = item["z_real"]
+        cond_np = item["cond"]
+        cond = cond_np[None]
+        z_real = as_latent_tensor(z_real_np)
+        frames_proto = item["prototype"].shape[1]
+        variants = [("", 0.0)]
+        if args.vae_only:
+            if args.init_t0 > 0.0:
+                variants.append(("_noisy", args.init_t0))
+        else:
+            variants = [("", args.t0)]
+
         row = {
             "place": pair["place"],
             "exposure": pair["exposure"],
             "target_log": pair["target_log"],
             "proto_log": pair["proto_log"],
         }
-        for name, initial, steps in (
-            ("cond_repeat_K4", z_repeat, args.fast_steps),
-            ("proto_raw_K4", z_raw, args.fast_steps),
-            ("proto_aligned_K4", z_aligned, args.fast_steps),
-            ("proto_raw_K20", z_raw, args.slow_steps),
-            ("proto_aligned_K20", z_aligned, args.slow_steps),
-        ):
-            generated, seconds = run(initial, steps)
-            row[name] = {
-                "rel_l2": rel_l2(generated, z_real),
-                "cos": cosine(generated, z_real),
-                "seconds": seconds,
+        inits = {}
+        for suffix, init_t0 in variants:
+            rng = np.random.default_rng(args.seed + number)
+            repeat = cond_repeat(cond, frames=frames_proto, t0=init_t0, rng=rng)
+            rng = np.random.default_rng(args.seed + number)
+            raw = init_from_memory(item["prototype"], cond, t0=init_t0, layout="raw", rng=rng)
+            rng = np.random.default_rng(args.seed + number)
+            aligned = init_from_memory(item["prototype"], cond, t0=init_t0, layout="aligned", rng=rng)
+            rng = np.random.default_rng(args.seed + number)
+            mismatch = init_from_memory(mismatched[number], cond, t0=init_t0, layout="aligned", rng=rng)
+            for name, initial in (
+                ("cond_repeat", repeat),
+                ("proto_raw", raw),
+                ("proto_aligned", aligned),
+                ("proto_mismatch", mismatch),
+            ):
+                row[f"{name}{suffix}"] = {
+                    "rel_l2": rel_l2(as_latent_tensor(initial), z_real),
+                    "cos": cosine(as_latent_tensor(initial), z_real),
+                    "seconds": 0.0,
+                }
+            inits = {
+                "cond_repeat": repeat,
+                "proto_raw": raw,
+                "proto_aligned": aligned,
+                "proto_mismatch": mismatch,
             }
-        for steps in (args.fast_steps, args.slow_steps):
-            started = time.time()
-            out = denoise_joint_with_memory(
-                model,
-                z_cond,
-                num_frames=args.frames,
-                height=args.height,
-                width=args.width,
-                context=context,
-                context_mask=context_mask,
-                memory=None,
-                num_inference_steps=steps,
-                seed=0,
-                action_horizon=8,
-                return_latents=True,
-            )
-            row[f"noise_K{steps}"] = {
-                "rel_l2": rel_l2(out["latents_video"], z_real),
-                "cos": cosine(out["latents_video"], z_real),
-                "seconds": time.time() - started,
-            }
+
+        if host is not None:
+            z_cond = to_tensor(cond_np, device)
+            for name, initial in inits.items():
+                started = time.time()
+                generated = denoise_joint_with_memory(
+                    model,
+                    z_cond,
+                    num_frames=frames,
+                    height=height,
+                    width=width,
+                    context=context,
+                    context_mask=context_mask,
+                    memory=None,
+                    num_inference_steps=args.fast_steps,
+                    seed=0,
+                    action_horizon=8,
+                    return_latents=True,
+                    init_latents_video=to_tensor(initial, device),
+                    start_sigma=args.t0,
+                )["latents_video"]
+                row[f"{name}_K{args.fast_steps}"] = {
+                    "rel_l2": rel_l2(generated, z_real.to(generated.device)),
+                    "cos": cosine(generated, z_real.to(generated.device)),
+                    "seconds": time.time() - started,
+                }
+            for steps in (args.fast_steps, args.slow_steps):
+                started = time.time()
+                generated = denoise_joint_with_memory(
+                    model,
+                    z_cond,
+                    num_frames=frames,
+                    height=height,
+                    width=width,
+                    context=context,
+                    context_mask=context_mask,
+                    memory=None,
+                    num_inference_steps=steps,
+                    seed=0,
+                    action_horizon=8,
+                    return_latents=True,
+                )["latents_video"]
+                row[f"noise_K{steps}"] = {
+                    "rel_l2": rel_l2(generated, z_real.to(generated.device)),
+                    "cos": cosine(generated, z_real.to(generated.device)),
+                    "seconds": time.time() - started,
+                }
 
         rows.append(row)
         log(
-            f"{number + 1}/{len(pairs)} {pair['place']} "
+            f"{number + 1}/{len(encoded)} {pair['place']} "
             + " ".join(f"{k}={v['rel_l2']:.3f}" for k, v in row.items() if isinstance(v, dict))
         )
 
-    names = [
-        "cond_repeat_K4",
-        "proto_raw_K4",
-        "proto_aligned_K4",
-        "noise_K4",
-        "proto_raw_K20",
-        "proto_aligned_K20",
-        "noise_K20",
-    ]
+    names = list(CONDITIONS)
+    if args.vae_only and args.init_t0 > 0.0:
+        names += [f"{name}_noisy" for name in CONDITIONS]
+    if host is not None:
+        names += [f"{name}_K{args.fast_steps}" for name in CONDITIONS]
+        names += [f"noise_K{args.fast_steps}", f"noise_K{args.slow_steps}"]
     aggregate = {}
     for name in names:
         values = [row[name] for row in rows if name in row]
@@ -216,15 +283,15 @@ def main() -> None:
             "seconds_mean": round(float(np.mean([v["seconds"] for v in values])), 3),
         }
 
-    payload = {
-        "config": vars(args),
+    summary = {
+        "config": {**vars(args), "frames": frames, "height": height, "width": width},
         "n_pairs": len(rows),
         "aggregate": aggregate,
         "per_pair": rows,
     }
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=1)
+        json.dump(summary, handle, indent=1)
     print(json.dumps(aggregate, indent=1), flush=True)
     log(f"-> {out_path}")
 

@@ -28,6 +28,18 @@ def test_place_memory_select_prefers_match():
     assert selected[0][1] > 0.9
 
 
+def test_place_memory_select_matches_clip_start():
+    mem = PlaceMemory(place=PlaceId("p"))
+    near = np.zeros((2, 3, 2, 2), dtype=np.float32)
+    near[:, 0] = 1.0
+    far = np.zeros((2, 3, 2, 2), dtype=np.float32)
+    far[:, 0] = -1.0
+    mem.add(near)
+    mem.add(far)
+    selected = mem.select(np.ones((2, 2, 2), dtype=np.float32), top_k=1)
+    assert selected[0][0] is mem.prototypes[0]
+
+
 def test_outcome_summary():
     mem = PlaceMemory(place=PlaceId("p"))
     mem.add(_latent(1.0), outcome=np.ones(6))

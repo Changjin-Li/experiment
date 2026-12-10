@@ -144,12 +144,16 @@ class PlaceMemory:
         if not self.prototypes:
             return []
         q = _unit(query_latent)
+        q_ndim = np.asarray(query_latent).ndim
         key = self._ctx_key(context or {})
         scored = []
         for p in self.prototypes:
             if exclude_log and p.log_counts and set(p.log_counts) <= {exclude_log}:
                 continue
-            sim = float(q @ p.unit())
+            ref = p.latent
+            if ref.size != q.size and ref.ndim == q_ndim + 1:
+                ref = ref[:, 0]
+            sim = float(q @ _unit(ref))
             ctx_bonus = 1.0 if (not context or p.context_counts.get(key, 0) > 0) else 0.9
             scored.append((p, sim * ctx_bonus))
         scored.sort(key=lambda x: -x[1])

@@ -15,7 +15,7 @@ import time
 
 import numpy as np
 
-from dcrm.experiments.video_memory import build_model, encode_clip
+from dcrm.experiments.video_memory import build_vae, encode_clip
 from dcrm.paths import RFWM_CACHE_ROOT, clip_index_path, place_index_path
 from dcrm.rfwm.memory.place_memory import PlaceMemory
 from dcrm.rfwm.route.place import PlaceId
@@ -41,6 +41,7 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=1344)
     parser.add_argument("--min-exposure", type=int, default=2)
     parser.add_argument("--max-visits-per-place", type=int, default=5)
+    parser.add_argument("--max-places", type=int, default=0, help="cap places for a smoke run")
     args = parser.parse_args()
 
     index_path = args.index or clip_index_path(args.split, args.version)
@@ -61,13 +62,15 @@ def main() -> None:
     }
 
     log(f"places={len(place_data)} index_logs={len(index)}")
-    model = build_model("cuda")
+    model = build_vae("cuda")
     log("vae ready")
 
     store: dict[str, dict] = {}
     encoded = 0
     start = time.time()
     for key, info in sorted(place_data.items()):
+        if args.max_places and len(store) >= args.max_places:
+            break
         if info["exposures"] < args.min_exposure:
             continue
         visits = []
