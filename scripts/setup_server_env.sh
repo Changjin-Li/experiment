@@ -33,6 +33,8 @@ else
   echo "download nuplan-devkit-v1.2 and point NUPLAN_SRC at it" >&2
 fi
 
+"${VENV}/bin/pip" install -q --no-build-isolation -e "${REPO_ROOT}" -i "${PYPI}"
+
 "${VENV}/bin/python" - <<'PY'
 import torch
 

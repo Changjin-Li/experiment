@@ -12,9 +12,6 @@ import json
 import os
 import sys
 
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, _PROJECT_ROOT)
 
 from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
 from dcrm.paths import clip_index_path

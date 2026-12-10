@@ -18,9 +18,6 @@ import time
 
 import numpy as np
 
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, _PROJECT_ROOT)
 
 from dcrm.experiments.video_memory import build_model, encode_clip, save_npz
 from dcrm.paths import VIDEO_MEMORY_DIR, clip_index_path

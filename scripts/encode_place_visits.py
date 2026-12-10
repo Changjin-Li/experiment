@@ -17,13 +17,6 @@ import time
 
 import numpy as np
 
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, _PROJECT_ROOT)
-_SCRIPTS_DIR = os.path.join(_PROJECT_ROOT, "scripts")
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-
 from dcrm.paths import PLACE_LATENTS_DIR, clip_index_path, place_index_path
 from dcrm.experiments.video_memory import build_model, encode_clip, save_npz
 
