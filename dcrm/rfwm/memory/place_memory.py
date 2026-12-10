@@ -25,6 +25,7 @@ class Prototype:
     hazard_counts: Dict[str, float] = field(default_factory=dict)
     maneuver_mean: Optional[np.ndarray] = None
     context_counts: Dict[str, int] = field(default_factory=dict)
+    log_counts: Dict[str, int] = field(default_factory=dict)
 
     def unit(self) -> np.ndarray:
         return _unit(self.latent)
@@ -49,6 +50,7 @@ class PlaceMemory:
         hazards: Optional[Dict[str, float]] = None,
         maneuver: Optional[np.ndarray] = None,
         context: Optional[Dict[str, Any]] = None,
+        log: str = "",
     ) -> None:
         latent = np.asarray(latent, dtype=np.float32)
         outcome = None if outcome is None else np.asarray(outcome, dtype=np.float32).reshape(6)
@@ -66,6 +68,7 @@ class PlaceMemory:
                 hazard_counts=hazards,
                 maneuver_mean=None if maneuver is None else np.asarray(maneuver, dtype=np.float32),
                 context_counts={self._ctx_key(context): 1} if context else {},
+                log_counts={log: 1} if log else {},
             )
             self.prototypes.append(p)
             self.kappa = 1.0
@@ -85,6 +88,7 @@ class PlaceMemory:
                 hazard_counts={},
                 maneuver_mean=None if maneuver is None else np.asarray(maneuver, dtype=np.float32),
                 context_counts={},
+                log_counts={},
             )
             self.prototypes.append(p)
             sim = 1.0
@@ -92,6 +96,8 @@ class PlaceMemory:
         a = self.ema
         p.latent = (a * p.latent + (1.0 - a) * latent).astype(np.float32)
         p.count += 1
+        if log:
+            p.log_counts[log] = p.log_counts.get(log, 0) + 1
         if outcome is not None:
             p.outcome_mean = (a * p.outcome_mean + (1.0 - a) * outcome).astype(np.float32)
             p.outcome_var = (
@@ -133,6 +139,7 @@ class PlaceMemory:
         query_latent: np.ndarray,
         context: Optional[Dict[str, Any]] = None,
         top_k: int = 1,
+        exclude_log: Optional[str] = None,
     ) -> List[Tuple[Prototype, float]]:
         if not self.prototypes:
             return []
@@ -140,6 +147,8 @@ class PlaceMemory:
         key = self._ctx_key(context or {})
         scored = []
         for p in self.prototypes:
+            if exclude_log and p.log_counts and set(p.log_counts) <= {exclude_log}:
+                continue
             sim = float(q @ p.unit())
             ctx_bonus = 1.0 if (not context or p.context_counts.get(key, 0) > 0) else 0.9
             scored.append((p, sim * ctx_bonus))
