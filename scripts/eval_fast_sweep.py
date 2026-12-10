@@ -30,13 +30,13 @@ from dcrm.paths import (
 )
 
 sys.path.insert(0, SIMWAM_SRC)
-sys.path.insert(0, os.path.join(_PROJECT_ROOT, "scripts"))
 sys.path.insert(0, os.path.join(OUTPUTS_ROOT, "rfwm"))
 
 from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
 from dcrm.rollout_joint import denoise_joint_with_memory
-from build_video_memory import encode_clip
-from eval_fast_slow import cosine, pick_pairs, rel_l2
+from dcrm.eval.video_metrics import cosine, rel_l2
+from dcrm.experiments.pairs import pick_pairs
+from dcrm.experiments.video_memory import encode_clip
 
 INDEX = clip_index_path("mini")
 OUT = result_path("fast_sweep.json")

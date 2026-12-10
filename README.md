@@ -21,7 +21,8 @@ few denoising steps + optional residual adapter) on familiar places, and a
 dcrm/                      # installable package
   paths.py                 # every path, env-overridable
   data/                    # NAVSIM v1/v2 interface (official SceneLoader)
-  eval/                    # shared ADE / FDE metrics
+  eval/                    # shared ADE / FDE and latent video metrics
+  experiments/             # reusable pipelines (memory, pairs, video memory)
   adapters/                # legacy raw frame reader (no devkit, no maps)
   rfwm/                    # route / memory / familiarity / rollout / decision
   host.py, host_simwam.py, schema.py

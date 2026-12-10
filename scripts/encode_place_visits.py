@@ -25,7 +25,7 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from dcrm.paths import PLACE_LATENTS_DIR, clip_index_path, place_index_path
-from build_video_memory import build_model, encode_clip, save_npz
+from dcrm.experiments.video_memory import build_model, encode_clip, save_npz
 
 INDEX = clip_index_path("mini")
 PLACE = place_index_path("mini")

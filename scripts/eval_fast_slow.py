@@ -36,11 +36,12 @@ from dcrm.paths import (
 )
 
 sys.path.insert(0, SIMWAM_SRC)
-sys.path.insert(0, os.path.join(_PROJECT_ROOT, "scripts"))
 
 from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
 from dcrm.rollout_joint import denoise_joint_with_memory
-from build_video_memory import encode_clip
+from dcrm.eval.video_metrics import cosine, rel_l2
+from dcrm.experiments.pairs import pick_pairs
+from dcrm.experiments.video_memory import encode_clip
 
 INDEX = clip_index_path("mini")
 PLACE = place_index_path("mini")
@@ -49,63 +50,6 @@ OUT = result_path("fast_slow_eval.json")
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
-
-
-def pick_pairs(limit: int, min_exp: int = 2, max_exp: int = 10**9,
-               index_path: str = INDEX, place_path: str = PLACE) -> list[dict]:
-    place_data = json.load(open(place_path))["places"]
-    index = json.load(open(index_path))
-    pos = {(log, str(fr["token"])): k for log, frames in index.items() for k, fr in enumerate(frames)}
-    cands = []
-    for key, info in place_data.items():
-        e = info["exposures"]
-        if e < min_exp or e > max_exp:
-            continue
-        visits = []
-        for v in info["visits"]:
-            k = pos.get((v["log"], str(v["token"])))
-            if k is None or k + 8 >= len(index[v["log"]]):
-                continue
-            visits.append((v["log"], k))
-        if len(visits) < 2:
-            continue
-        pairs_here = []
-        for a in range(len(visits)):
-            for b in range(a + 1, len(visits)):
-                if visits[a][0] != visits[b][0]:
-                    pairs_here.append((visits[a], visits[b]))
-            if len(pairs_here) >= 2:
-                break
-        for (la, ka), (lb, kb) in pairs_here[:2]:
-            cands.append(
-                {
-                    "place": key,
-                    "exposure": e,
-                    "proto_log": la,
-                    "proto_k": ka,
-                    "proto_token": str(index[la][ka]["token"]),
-                    "target_log": lb,
-                    "target_k": kb,
-                    "target_token": str(index[lb][kb]["token"]),
-                }
-            )
-    cands.sort(key=lambda c: (c["exposure"], c["place"]))
-    if not cands:
-        return []
-    step = max(len(cands) // limit, 1)
-    return cands[::step][:limit]
-
-
-def rel_l2(gen: torch.Tensor, real: torch.Tensor) -> float:
-    g = gen[:, :, 1:].float()
-    r = real[:, :, 1:].float()
-    return float(torch.linalg.vector_norm(g - r) / torch.linalg.vector_norm(r))
-
-
-def cosine(gen: torch.Tensor, real: torch.Tensor) -> float:
-    g = gen[:, :, 1:].float().flatten()
-    r = real[:, :, 1:].float().flatten()
-    return float(torch.dot(g, r) / (torch.linalg.vector_norm(g) * torch.linalg.vector_norm(r)))
 
 
 def main() -> None:

@@ -44,7 +44,6 @@ from dcrm.paths import (
 
 sys.path.insert(0, NAVSIM_V1_ROOT)
 sys.path.insert(0, SIMWAM_SRC)
-sys.path.insert(0, os.path.join(_PROJECT_ROOT, "scripts"))
 sys.path.insert(0, os.path.join(OUTPUTS_ROOT, "rfwm"))
 
 DATA_ROOT = NAVSIM_DATA_ROOT
