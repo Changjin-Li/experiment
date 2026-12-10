@@ -26,6 +26,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
+from dcrm.eval.metrics import ade, fde
 from dcrm.paths import clip_index_path, place_index_path
 
 H = 8
@@ -50,14 +51,6 @@ def constant_velocity(frames, index: int):
     origin = frames[index].pose
     velocity = to_canonical(origin, frames[index + 1].pose)
     return np.stack([velocity * k for k in range(1, H + 1)])
-
-
-def ade(first: np.ndarray, second: np.ndarray) -> float:
-    return float(np.linalg.norm(first - second, axis=1).mean())
-
-
-def fde(first: np.ndarray, second: np.ndarray) -> float:
-    return float(np.linalg.norm(first[-1] - second[-1]))
 
 
 def heading_profile(trajectory: np.ndarray) -> np.ndarray:

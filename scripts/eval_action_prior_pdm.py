@@ -68,7 +68,8 @@ from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_scorer import PD
 from navsim.planning.simulation.planner.pdm_planner.simulation.pdm_simulator import PDMSimulator
 from nuplan.planning.simulation.trajectory.trajectory_sampling import TrajectorySampling
 
-from dcrm.adapters.opencene import ObservedFrame
+from dcrm.adapters.openscene import ObservedFrame
+from dcrm.eval.metrics import ade as trajectory_ade
 from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
 from dcrm.rollout_joint import infer_action_with_prior
 from dcrm.rfwm.decision.memory_policy import MemoryPolicy
@@ -287,7 +288,7 @@ def main() -> None:
             gt = np.asarray(s["target"], dtype=np.float32).reshape(8, 2)
 
             def ade_of(a):
-                return float(np.linalg.norm(action_to_traj(a) - gt, axis=1).mean())
+                return trajectory_ade(action_to_traj(a), gt)
 
             base_pdm = [score_wp(mc, action_to_traj(a)) for a in base20]
             base4_pdm = [score_wp(mc, action_to_traj(a)) for a in base4]

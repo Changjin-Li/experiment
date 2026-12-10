@@ -23,7 +23,6 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from dcrm.paths import (
-    OUTPUTS_ROOT,
     RFWM_RESULTS,
     SIMWAM_SRC,
     navsim_split_dirs,
@@ -31,11 +30,10 @@ from dcrm.paths import (
 
 sys.path.insert(0, SIMWAM_SRC)
 
-from dcrm.adapters.opencene import OpenSceneSource
+from dcrm.adapters.openscene import OpenSceneSource
 from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
 
 META, SENSOR = navsim_split_dirs("mini")
-LOG = os.path.join(OUTPUTS_ROOT, "autonomy_log.md")
 
 FIXED_PROMPT = (
     "A high-quality, photorealistic dashboard camera view of autonomous driving. "
@@ -47,10 +45,7 @@ FIXED_PROMPT = (
 
 
 def log(msg: str) -> None:
-    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
-    print(line, flush=True)
-    with open(LOG, "a") as f:
-        f.write(line + "\n")
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
 def pick_frame(source: OpenSceneSource):

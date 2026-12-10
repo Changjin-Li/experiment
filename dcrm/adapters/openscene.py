@@ -1,8 +1,8 @@
-"""OpenScene / NAVSIM-mini reader.
+"""Legacy lightweight reader for raw NAVSIM/OpenScene frame pickles.
 
-Only the raw observation is produced here: image path, ego state, command, pose.
-Scene tokens and candidate trajectories come from the frozen host, so this
-adapter stays independent of SimWAM and of maps.
+New code should use :mod:`dcrm.data.navsim`, which wraps the official devkit
+loaders for both NAVSIM v1 and v2. This reader is kept because a few rollout
+scripts only need raw observations without the devkit or maps.
 """
 
 from __future__ import annotations

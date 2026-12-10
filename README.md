@@ -18,29 +18,19 @@ few denoising steps + optional residual adapter) on familiar places, and a
 ## Repository layout
 
 ```text
-dcrm/
-  host.py, schema.py          # host contract
-  host_simwam.py              # frozen SimWAM host
+dcrm/                      # installable package
+  paths.py                 # every path, env-overridable
+  data/                    # NAVSIM v1/v2 interface (official SceneLoader)
+  eval/                    # shared ADE / FDE metrics
+  adapters/                # legacy raw frame reader (no devkit, no maps)
+  rfwm/                    # route / memory / familiarity / rollout / decision
+  host.py, host_simwam.py, schema.py
   rollout_kv.py, rollout_joint.py, video_adapter.py
-  rfwm/
-    route/                    # place ids, canonical frames, segmentation, viterbi
-    memory/                   # place prototypes, outcome/hazard/maneuver stats
-    familiarity/              # features, logistic gate, split conformal
-    rollout/                  # prototype warm start, fast path
-    decision/                 # hazard timing prior, CVaR risk ranking
-scripts/                      # runnable entry points
-  build_place_index.py        # P0: grid place index + exposure stats
-  eval_place_unit.py          # P0: same-place vs different-place validation
-  build_clip_index.py, build_video_memory.py, encode_place_visits.py, ...
-  eval_*.py, train_*.py       # evaluation and training scripts
-outputs/
-  rfwm/data/                  # encoded latents + clip indexes (local copy)
-  rfwm/results/               # evaluation JSONs and run logs
-archive/old_idea/             # previous DCRM experiments (kept for reference)
-archive/old_idea/scripts/     # previous experiment entry points
-docs/RF-WM-Overview.md
-docs/RF-WM-Implementation.md
-docs/history/autonomy_log.md
+data/                      # dataset downloader (ops script, not imported)
+scripts/                   # runnable entry points only
+tests/                     # unit tests
+docs/                      # design notes
+outputs/                   # local artifacts, git-ignored (see below)
 ```
 
 ## Paths
@@ -68,6 +58,40 @@ On the AMAX server both code and data live under `/opt/data/private`:
 export NAVSIM_DATA_ROOT=/opt/data/private/navsim_workspace/dataset
 export RFWM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
 ```
+
+## Artifacts policy
+
+- `outputs/` is git-ignored and only keeps small results under
+  `outputs/rfwm/results`; indexes and encoded latents belong on the data disk
+  (`RFWM_CACHE_ROOT`), not in the repository.
+- Formal runs write to `outputs/rfwm/results/<experiment>/<date>/` and are
+  pulled back with `sync_from_server.ps1 -What results`.
+- Smoke / validation runs write to `/tmp/navsim_smoke/<name>/` on the server and
+  are deleted once the numbers are read.
+
+## Dataset preparation
+
+The platform has no NAVSIM data and `huggingface.co` is unreachable from the
+lab network, so the downloader supports a ModelScope mirror:
+
+```bash
+python data/download_navsim.py --split trainval navtrain test navhard_two_stage maps \
+  --source modelscope --cameras cam_f0 --extract-jobs 16 --keep-downloads
+```
+
+`--cameras cam_f0` keeps only the front camera used by RF-WM (about 8x less
+extracted data); `maps` is mandatory because the devkit builds a map API for
+every scene. Use `--list` to inspect the archive plan before downloading.
+
+## Server environment
+
+```bash
+bash scripts/setup_server_env.sh
+```
+
+The script creates `/root/navsim_venvs/navsim_v1` with torch 2.5.1 + cu124,
+nuplan-devkit v1.2 and the test dependencies, then prints the CUDA status. The
+NAVSIM v1/v2 sources are expected under `third_party/SimWAM/{navsim,navsim_v2}`.
 
 ## Server sync
 

@@ -30,6 +30,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
+from dcrm.eval.metrics import ade_fde
 from dcrm.paths import result_path
 from dcrm.rfwm.route.matcher import grid_place_id
 from dcrm.rfwm.route.segmenter import segment_visits
@@ -479,15 +480,6 @@ def candidate_rows(samples):
             sample_idx.append(i)
             groups.append(s["place"])
     return np.stack(rows).astype(np.float32), np.asarray(labels), np.asarray(sample_idx), np.asarray(groups)
-
-
-def ade_fde(pred, target):
-    pred = pred.reshape(-1, H, 2)
-    target = target.reshape(-1, H, 2)
-    return (
-        np.linalg.norm(pred - target, axis=2).mean(1),
-        np.linalg.norm(pred[:, -1] - target[:, -1], axis=1),
-    )
 
 
 def by_exposure(ade, exposure):
