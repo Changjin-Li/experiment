@@ -33,56 +33,86 @@ def main() -> None:
     ap.add_argument("--heading-bins", type=int, default=8)
     ap.add_argument("--min-frames", type=int, default=2)
     ap.add_argument("--level", default="micro")
+    ap.add_argument("--from-index", action="store_true", help="reuse clip-index poses instead of reloading scenes")
     args = ap.parse_args()
 
-    spec = split_spec(args.split, args.version)
     index_path = args.index or clip_index_path(args.split, args.version)
     with open(index_path, "r", encoding="utf-8") as handle:
         index = json.load(handle)
 
-    scene_filter = None
-    if args.scene_filter:
-        scene_filter = load_scene_filter(spec.version, args.scene_filter)
-    source = NavsimSceneSource(
-        spec,
-        load_cameras=False,
-        scene_filter=scene_filter,
-        frame_interval=1,
-        log_names=sorted(index),
-    )
-    frames = source.frame_index(dedupe=True)
-
     all_visits = []
-    for stream in sorted(index):
-        keys, items = [], []
-        for entry in index[stream]:
-            frame = frames.get(str(entry["token"]))
-            if frame is None or not frame.pose_is_global:
-                continue
-            pose = (float(frame.pose[0]), float(frame.pose[1]), float(frame.pose[2]))
-            keys.append(
-                grid_place_id(
-                    pose[0],
-                    pose[1],
-                    pose[2],
-                    args.cell_size,
-                    args.heading_bins,
+    if args.from_index:
+        for stream in sorted(index):
+            keys, items = [], []
+            for entry in index[stream]:
+                pose = [float(value) for value in entry["pose"][:3]]
+                keys.append(
+                    grid_place_id(
+                        pose[0],
+                        pose[1],
+                        pose[2],
+                        args.cell_size,
+                        args.heading_bins,
+                    )
                 )
-            )
-            seconds = float(frame.timestamp_us) / 1e6
-            hour = datetime.fromtimestamp(seconds, tz=timezone.utc).hour if seconds > 0 else 0
-            items.append(
-                {
-                    "log": stream,
-                    "token": frame.token,
-                    "pose": pose,
-                    "time": seconds,
-                    "context": {"hour_bucket": hour // 3},
-                }
-            )
-        visits = segment_visits(keys, items, min_frames=args.min_frames, level=args.level)
-        all_visits.extend(visits)
-        print(f"{stream}: {len(items)} frames -> {len(visits)} visits", flush=True)
+                seconds = float(entry["ts"]) / 1e6
+                hour = datetime.fromtimestamp(seconds, tz=timezone.utc).hour if seconds > 0 else 0
+                items.append(
+                    {
+                        "log": stream,
+                        "token": str(entry["token"]),
+                        "pose": (pose[0], pose[1], pose[2]),
+                        "time": seconds,
+                        "context": {"hour_bucket": hour // 3},
+                    }
+                )
+            visits = segment_visits(keys, items, min_frames=args.min_frames, level=args.level)
+            all_visits.extend(visits)
+            print(f"{stream}: {len(items)} frames -> {len(visits)} visits", flush=True)
+    else:
+        spec = split_spec(args.split, args.version)
+        scene_filter = None
+        if args.scene_filter:
+            scene_filter = load_scene_filter(spec.version, args.scene_filter)
+        source = NavsimSceneSource(
+            spec,
+            load_cameras=False,
+            scene_filter=scene_filter,
+            frame_interval=1,
+            log_names=sorted(index),
+        )
+        frames = source.frame_index(dedupe=True)
+
+        for stream in sorted(index):
+            keys, items = [], []
+            for entry in index[stream]:
+                frame = frames.get(str(entry["token"]))
+                if frame is None or not frame.pose_is_global:
+                    continue
+                pose = (float(frame.pose[0]), float(frame.pose[1]), float(frame.pose[2]))
+                keys.append(
+                    grid_place_id(
+                        pose[0],
+                        pose[1],
+                        pose[2],
+                        args.cell_size,
+                        args.heading_bins,
+                    )
+                )
+                seconds = float(frame.timestamp_us) / 1e6
+                hour = datetime.fromtimestamp(seconds, tz=timezone.utc).hour if seconds > 0 else 0
+                items.append(
+                    {
+                        "log": stream,
+                        "token": frame.token,
+                        "pose": pose,
+                        "time": seconds,
+                        "context": {"hour_bucket": hour // 3},
+                    }
+                )
+            visits = segment_visits(keys, items, min_frames=args.min_frames, level=args.level)
+            all_visits.extend(visits)
+            print(f"{stream}: {len(items)} frames -> {len(visits)} visits", flush=True)
 
     places = defaultdict(list)
     for visit in all_visits:

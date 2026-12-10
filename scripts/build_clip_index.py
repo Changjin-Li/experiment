@@ -24,6 +24,7 @@ def main() -> None:
     ap.add_argument("--out", default="")
     ap.add_argument("--scene-filter", default="")
     ap.add_argument("--max-logs", type=int, default=0)
+    ap.add_argument("--log-list", default="", help="text file with one log name per line")
     args = ap.parse_args()
 
     spec = split_spec(args.split, args.version)
@@ -34,7 +35,10 @@ def main() -> None:
         raise FileNotFoundError(f"NAVSIM log directory not found: {spec.log_dir}")
 
     log_names = None
-    if args.max_logs:
+    if args.log_list:
+        with open(args.log_list, "r", encoding="utf-8") as handle:
+            log_names = [line.strip() for line in handle if line.strip()]
+    elif args.max_logs:
         log_names = sorted(
             name[: -len(".pkl")]
             for name in os.listdir(spec.log_dir)
