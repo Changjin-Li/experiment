@@ -101,7 +101,7 @@ def build_visits(place_info: dict, index: dict, frames_by_token: dict) -> list[d
             continue
         k, frame = found
         frames = index[visit["log"]]
-        if k + H >= len(frames):
+        if k + 10 >= len(frames):
             continue
         pose = np.asarray(frame["pose"][:3], dtype=np.float64)
         future = np.stack(
@@ -325,80 +325,91 @@ def load_model(size=(384, 672)):
 
 
 def evaluate_records(host, scorer, records, output_dir, gate=None, threshold=0.5):
-    from dcrm.rollout import infer_action_with_prior
-
-    model = host._model
-    device = host.cfg.device
-    context = host._context[None]
-    context_mask = host._context_mask[None]
-    rows = []
+    rows, kept = [], []
     for number, record in enumerate(records):
-        image = host._preprocess(record["path"])
-        ego8 = np.concatenate(
-            [np.asarray(record["ego"], dtype=np.float32), np.asarray(record["command"], dtype=np.float32)]
-        )
-        proprio = torch.from_numpy(ego8).to(device=device)
-
-        base = np.asarray(
-            model.infer_action(
-                prompt=None,
-                input_image=image,
-                action_horizon=H,
-                proprio=proprio,
-                context=context,
-                context_mask=context_mask,
-                num_inference_steps=BASE_STEPS,
-                seed=0,
-                num_samples=N_SAMPLES,
-            )["action"],
-            dtype=np.float32,
-        )
-        base_trajs = [action_to_traj(item) for item in base]
-        base_scores = [scorer.score(record["log"], record["token"], traj) for traj in base_trajs]
-
-        prior_action = torch.from_numpy(traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32)))
-        mem = np.asarray(
-            infer_action_with_prior(
-                model,
-                image,
-                context,
-                context_mask,
-                priors=[prior_action],
-                start_sigmas=[T0],
-                steps=MEM_STEPS,
-                proprio=proprio,
-            )[0].float().cpu(),
-            dtype=np.float32,
-        )
-        mem_traj = action_to_traj(mem)
-        mem_score = scorer.score(record["log"], record["token"], mem_traj)
-
-        future = np.asarray(record["future"], dtype=np.float64)
-        row = {
-            "place": record["place"],
-            "log": record["log"],
-            "token": record["token"],
-            "exposure": record["exposure"],
-            "base_mean": float(np.mean(base_scores)),
-            "base_max": float(np.max(base_scores)),
-            "mem": float(mem_score),
-            "base_ade": float(np.mean([trajectory_ade(t, future) for t in base_trajs])),
-            "mem_ade": float(trajectory_ade(mem_traj, future)),
-            "mem_prior_ade": float(record["mem_ade"]),
-        }
-        if gate is not None:
-            prob = float(gate.predict_proba(features_of(record)[None, :])[0])
-            row["gate_prob"] = prob
-            row["gated"] = float(mem_score if prob >= threshold else np.mean(base_scores))
-            row["gated_max"] = float(mem_score if prob >= threshold else np.max(base_scores))
+        try:
+            row = score_record(host, scorer, record, gate, threshold)
+        except KeyError:
+            log(f"skip {record['token']}: not a valid PDM token")
+            continue
         rows.append(row)
+        kept.append(record)
         log(
             f"{number + 1}/{len(records)} {record['place']} base={row['base_mean']:.3f} "
             f"mem={row['mem']:.3f}" + (f" p={row.get('gate_prob', 0):.2f}" if gate else "")
         )
         with open(os.path.join(output_dir, f"{record['token']}.json"), "w", encoding="utf-8") as handle:
             json.dump(row, handle)
-    return rows
+    return rows, kept
+
+
+def score_record(host, scorer, record: dict, gate=None, threshold: float = 0.5) -> dict:
+    from dcrm.rollout import infer_action_with_prior
+
+    model = host._model
+    device = host.cfg.device
+    context = host._context[None]
+    context_mask = host._context_mask[None]
+
+    image = host._preprocess(record["path"])
+    ego8 = np.concatenate(
+        [np.asarray(record["ego"], dtype=np.float32), np.asarray(record["command"], dtype=np.float32)]
+    )
+    proprio = torch.from_numpy(ego8).to(device=device)
+
+    base = np.asarray(
+        model.infer_action(
+            prompt=None,
+            input_image=image,
+            action_horizon=H,
+            proprio=proprio,
+            context=context,
+            context_mask=context_mask,
+            num_inference_steps=BASE_STEPS,
+            seed=0,
+            num_samples=N_SAMPLES,
+        )["action"],
+        dtype=np.float32,
+    )
+    base_trajs = [action_to_traj(item) for item in base]
+    base_scores = [scorer.score(record["log"], record["token"], traj) for traj in base_trajs]
+
+    prior_action = torch.from_numpy(traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32)))
+    mem = np.asarray(
+        infer_action_with_prior(
+            model,
+            image,
+            context,
+            context_mask,
+            priors=[prior_action],
+            start_sigmas=[T0],
+            steps=MEM_STEPS,
+            proprio=proprio,
+        )[0].float().cpu(),
+        dtype=np.float32,
+    )
+    mem_traj = action_to_traj(mem)
+    mem_score = scorer.score(record["log"], record["token"], mem_traj)
+
+    future = np.asarray(record["future"], dtype=np.float64)
+    row = {
+        "place": record["place"],
+        "log": record["log"],
+        "token": record["token"],
+        "exposure": record["exposure"],
+        "base_mean": float(np.mean(base_scores)),
+        "base_max": float(np.max(base_scores)),
+        "mem": float(mem_score),
+        "base_ade": float(np.mean([trajectory_ade(t, future) for t in base_trajs])),
+        "mem_ade": float(trajectory_ade(mem_traj, future)),
+        "mem_prior_ade": float(record["mem_ade"]),
+    }
+    if gate is not None:
+        prob = float(gate.predict_proba(features_of(record)[None, :])[0])
+        row["gate_prob"] = prob
+        row["gated"] = float(mem_score if prob >= threshold else np.mean(base_scores))
+        row["gated_max"] = float(mem_score if prob >= threshold else np.max(base_scores))
+    return row
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -484,9 +495,9 @@ def main() -> None:
     log(f"model+scorer ready records={len(records)}")
 
     if args.mode == "train":
-        rows = evaluate_records(host, scorer, records, args.out)
+        rows, kept = evaluate_records(host, scorer, records, args.out)
         labels = np.asarray([1.0 if row["mem"] > row["base_mean"] else 0.0 for row in rows])
-        feats = np.stack([features_of(record) for record in records])
+        feats = np.stack([features_of(record) for record in kept])
         gate = LogisticGate(l2=1e-2, lr=0.2, epochs=2000).fit(feats, labels)
         gate_path = args.gate or os.path.join(args.out, "gate.npz")
         gate.save(gate_path)
@@ -506,7 +517,7 @@ def main() -> None:
         return
 
     gate = LogisticGate.load(args.gate) if args.gate else None
-    rows = evaluate_records(host, scorer, records, args.out, gate=gate)
+    rows, _ = evaluate_records(host, scorer, records, args.out, gate=gate)
     summary = {"split": args.split, **summarize(rows)}
     with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as handle:
         json.dump(summary, handle, indent=1)
