@@ -73,7 +73,7 @@ from dcrm.adapters.openscene import ObservedFrame
 from dcrm.eval.metrics import ade as trajectory_ade
 from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
 from dcrm.rfwm.decision.memory_policy import MemoryPolicy
-from train_memory_policy import build_samples, load_visits
+from dcrm.experiments.memory import build_samples, load_visits
 
 COMPONENTS = ("NC", "DAC", "TTC", "EP", "DDC", "COMFORT")
 FIXED_PROMPT = (

@@ -73,7 +73,7 @@ from dcrm.eval.metrics import ade as trajectory_ade
 from dcrm.host_simwam import SimWAMHost, SimWAMHostConfig
 from dcrm.rollout_joint import infer_action_with_prior
 from dcrm.rfwm.decision.memory_policy import MemoryPolicy
-from train_memory_policy import build_samples, load_visits
+from dcrm.experiments.memory import build_samples, load_visits
 
 FIXED_PROMPT = (
     "A high-quality, photorealistic dashboard camera view of autonomous driving. "
