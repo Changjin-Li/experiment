@@ -45,6 +45,14 @@ MEM_STEPS = 2
 BASE_STEPS = 10
 N_SAMPLES = 4
 
+FIXED_PROMPT = (
+    "A high-quality, photorealistic dashboard camera view of autonomous driving. "
+    "Based on the past 2 seconds videos, predict and generate the next 4 seconds of "
+    "realistic driving continuation, Maintain temporal consistency, stable camera "
+    "perspective, natural motion flow without jitter or artifacts, clear details, and "
+    "realistic physics. "
+)
+
 
 def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
@@ -315,12 +323,18 @@ def build_metric_cache_helpers(split: str):
     return Scorer()
 
 
-def load_model(size=(384, 672)):
+def load_model(size=(384, 672), prompt: str = FIXED_PROMPT, checkpoint: str = ""):
     from dcrm.host import SimWAMHost, SimWAMHostConfig
 
-    host = SimWAMHost(
-        SimWAMHostConfig(n_samples=1, video_size=size, load_text_encoder=False)
-    ).load()
+    cfg = SimWAMHostConfig(
+        n_samples=1,
+        video_size=size,
+        load_text_encoder=bool(prompt),
+        prompt=prompt or None,
+    )
+    if checkpoint:
+        cfg.checkpoint = checkpoint
+    host = SimWAMHost(cfg).load()
     return host
 
 
@@ -457,6 +471,9 @@ def main() -> None:
     parser.add_argument("--min-exposure", type=int, default=2)
     parser.add_argument("--max-dpos", type=float, default=2.0)
     parser.add_argument("--max-dyaw-deg", type=float, default=10.0)
+    parser.add_argument("--checkpoint", default="", help="override SimWAM checkpoint path")
+    parser.add_argument("--prompt", default=FIXED_PROMPT)
+    parser.add_argument("--no-text-encoder", action="store_true")
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
@@ -490,7 +507,10 @@ def main() -> None:
         step = max(len(records) // args.limit, 1)
         records = records[::step][: args.limit]
 
-    host = load_model()
+    host = load_model(
+        prompt="" if args.no_text_encoder else args.prompt,
+        checkpoint=args.checkpoint,
+    )
     scorer = build_metric_cache_helpers(args.split)
     log(f"model+scorer ready records={len(records)}")
 
