@@ -70,6 +70,18 @@ def test_alpha_gate_handles_constant_features_and_roundtrip(tmp_path):
     assert loaded.steps == 10
 
 
+def test_logit_normal_reinforce_gradient_is_nonzero():
+    torch = pytest.importorskip("torch")
+    mu = torch.zeros(1, requires_grad=True)
+    sigma = 0.8
+    z = mu + sigma * torch.randn(1)
+    logp = torch.distributions.Normal(mu, sigma).log_prob(z.detach())
+    loss = -logp.sum()
+    loss.backward()
+    assert mu.grad is not None
+    assert float(mu.grad.abs().sum()) > 0.0
+
+
 def test_alpha_gate_rejects_other_gate_files(tmp_path):
     path = tmp_path / "video_gate.npz"
     np.savez(
