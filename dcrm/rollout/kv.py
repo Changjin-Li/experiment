@@ -102,6 +102,51 @@ def prefill_video_kv(
     return VideoKV(layers=layers, gate=1.0)
 
 
+def encode_clip_latents(
+    model,
+    frames: Sequence[torch.Tensor],
+    num_frames: int,
+) -> torch.Tensor:
+    """VAE-encode a memory clip from preprocessed frames [3, H, W] to [1, C, T, h, w]."""
+    tensors = list(frames)
+    while len(tensors) < num_frames:
+        tensors.append(tensors[-1])
+    video = torch.stack(tensors[:num_frames], dim=1)
+    with torch.no_grad():
+        latent = model._encode_video_latents([video])
+    if isinstance(latent, list):
+        latent = latent[0]
+    if latent.ndim == 4:
+        latent = latent.unsqueeze(0)
+    return latent.to(dtype=torch.bfloat16)
+
+
+def prefill_memory_batch(
+    model,
+    clips: Sequence[torch.Tensor],
+    context: torch.Tensor,
+    context_mask: torch.Tensor,
+) -> List[Dict[str, torch.Tensor]]:
+    """Prefill one memory clip per sample and stack the K/V along the batch axis.
+
+    ``clips[i]`` is a clean latent chunk [1, C, T, h, w]; the returned list has
+    one ``{"k", "v"}`` entry per video DiT layer with shape [B, S, D].
+    """
+    stacks = []
+    for index in range(len(clips)):
+        cached = prefill_video_kv(
+            model, clips[index], context[index : index + 1], context_mask[index : index + 1]
+        )
+        stacks.append(cached.layers)
+    return [
+        {
+            "k": torch.cat([layers[layer]["k"] for layers in stacks], dim=0),
+            "v": torch.cat([layers[layer]["v"] for layers in stacks], dim=0),
+        }
+        for layer in range(len(stacks[0]))
+    ]
+
+
 @torch.no_grad()
 def denoise_video(
     model,

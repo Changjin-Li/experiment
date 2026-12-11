@@ -1,8 +1,8 @@
-"""Small numpy logistic gate for the familiar fast path."""
+"""Small numpy gates for the familiar fast path."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
@@ -72,4 +72,53 @@ class LogisticGate:
         gate.b = float(data["b"][0])
         gate.mean = data["mean"]
         gate.std = data["std"]
+        return gate
+
+
+@dataclass
+class AlphaGate:
+    """Parametric memory injection strength ``alpha = sigmoid(w . f + b)``.
+
+    ``alpha`` is the weight of the memory trajectory in the flow initialization:
+    ``x_start = alpha * prior + (1 - alpha) * noise``. The parameters are learned
+    by gradient descent through the sampler, so this class only holds the
+    inference-side copy that is written out after training.
+    """
+
+    w: Optional[np.ndarray] = None
+    b: float = 0.0
+    mean: Optional[np.ndarray] = None
+    std: Optional[np.ndarray] = None
+    steps: int = 10
+
+    def predict_alpha(self, X: np.ndarray) -> np.ndarray:
+        if self.w is None:
+            return np.zeros(len(X))
+        Xs = (np.asarray(X, dtype=np.float64) - self.mean) / self.std
+        logits = np.nan_to_num(Xs @ self.w + self.b, nan=0.0, posinf=50.0, neginf=-50.0)
+        return 1.0 / (1.0 + np.exp(-np.clip(logits, -50.0, 50.0)))
+
+    def save(self, path: str) -> None:
+        np.savez(
+            path,
+            kind=np.array(["alpha"]),
+            w=self.w,
+            b=np.array([self.b]),
+            mean=self.mean,
+            std=self.std,
+            steps=np.array([self.steps]),
+        )
+
+    @classmethod
+    def load(cls, path: str) -> "AlphaGate":
+        data = np.load(path)
+        if "kind" in data and str(data["kind"][0]) != "alpha":
+            raise ValueError(f"{path} holds a {str(data['kind'][0])!r} gate, not an alpha gate")
+        gate = cls()
+        gate.w = data["w"]
+        gate.b = float(data["b"][0])
+        gate.mean = data["mean"]
+        gate.std = data["std"]
+        if "steps" in data:
+            gate.steps = int(data["steps"][0])
         return gate

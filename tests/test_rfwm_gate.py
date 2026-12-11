@@ -1,11 +1,12 @@
 import numpy as np
+import pytest
 
 from dcrm.rfwm.familiarity.conformal import (
     conformal_quantile,
     empirical_coverage,
     split_conformal_threshold,
 )
-from dcrm.rfwm.familiarity.gate import LogisticGate
+from dcrm.rfwm.familiarity.gate import AlphaGate, LogisticGate
 
 
 def test_conformal_quantile_finite_sample():
@@ -37,3 +38,47 @@ def test_logistic_gate_constant_feature_is_finite():
     proba = gate.predict_proba(X)
     assert np.all(np.isfinite(proba))
     assert np.all((proba >= 0.0) & (proba <= 1.0))
+
+
+def test_alpha_gate_outputs_probabilities():
+    gate = AlphaGate(
+        w=np.array([2.0, -1.0]),
+        b=0.0,
+        mean=np.zeros(2),
+        std=np.ones(2),
+        steps=10,
+    )
+    alpha = gate.predict_alpha(np.array([[0.0, 0.0], [2.0, 0.0], [-2.0, 0.0]]))
+    assert 0.0 <= alpha.min() and alpha.max() <= 1.0
+    assert alpha[1] > alpha[0] > alpha[2]
+
+
+def test_alpha_gate_handles_constant_features_and_roundtrip(tmp_path):
+    gate = AlphaGate(
+        w=np.array([1.0, 0.0]),
+        b=-1.0,
+        mean=np.zeros(2),
+        std=np.ones(2),
+        steps=10,
+    )
+    alpha = gate.predict_alpha(np.array([[3.0, 5.0], [3.0, 5.0]]))
+    assert np.all(np.isfinite(alpha))
+    path = tmp_path / "alpha.npz"
+    gate.save(str(path))
+    loaded = AlphaGate.load(str(path))
+    assert np.allclose(loaded.predict_alpha(np.array([[1.0, 1.0]])), gate.predict_alpha(np.array([[1.0, 1.0]])))
+    assert loaded.steps == 10
+
+
+def test_alpha_gate_rejects_other_gate_files(tmp_path):
+    path = tmp_path / "video_gate.npz"
+    np.savez(
+        path,
+        kind=np.array(["video_bias"]),
+        w=np.zeros(2),
+        b=np.array([0.0]),
+        mean=np.zeros(2),
+        std=np.ones(2),
+    )
+    with pytest.raises(ValueError):
+        AlphaGate.load(str(path))

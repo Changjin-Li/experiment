@@ -8,7 +8,7 @@ video tokens.  This is the causal path for evaluating rollout-side memory with P
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 import torch
 
@@ -334,6 +334,202 @@ def infer_action_with_prior(
             attention_mask=attention_mask,
             video_seq_len=video_seq_len,
         )
+        if model.action_prediction_type == "sample":
+            pred = model._action_x_to_v(pred, latents, timestep)
+        latents = latents + pred * delta.view(-1, 1, 1)
+    return latents
+
+
+def sample_action_from_mix(
+    model,
+    image_latents: torch.Tensor,
+    context: torch.Tensor,
+    context_mask: torch.Tensor,
+    prior: torch.Tensor,
+    noise: torch.Tensor,
+    alpha: torch.Tensor,
+    steps: int,
+) -> torch.Tensor:
+    """Action-only flow ODE started from a learned memory/noise mix.
+
+    ``alpha`` is the injection strength per sample: ``alpha = 0`` starts the ODE
+    from pure noise (plain sampling) and ``alpha = 1`` from the raw memory
+    trajectory. Unlike :func:`infer_action_with_prior` this path is not wrapped
+    in ``no_grad``, so a gate that produces ``alpha`` can be trained end to end
+    through the sampler. First-frame latents and the video KV cache do not
+    depend on ``alpha`` and are computed once without gradients.
+
+    Shapes: ``image_latents`` [B, C, 1, h, w], ``context`` [B, L, D],
+    ``prior``/``noise`` [B, T, A], ``alpha`` [B, 1] or [B].
+    """
+    ve = model.video_expert
+    batch = prior.shape[0]
+    dtype = prior.dtype
+    device = prior.device
+
+    weight = alpha.reshape(batch, 1, 1).to(dtype=dtype)
+    latents = weight * prior + (1.0 - weight) * noise
+
+    fuse = bool(getattr(ve, "fuse_vae_embedding_in_latents", False))
+    with torch.no_grad():
+        video_pre = ve.pre_dit(
+            x=image_latents,
+            timestep=torch.zeros((batch,), dtype=image_latents.dtype, device=device),
+            context=context,
+            context_mask=context_mask,
+            action=None,
+            fuse_vae_embedding_in_latents=fuse,
+        )
+        video_seq_len = int(video_pre["tokens"].shape[1])
+        attention_mask = model._build_mot_attention_mask(
+            video_seq_len=video_seq_len,
+            action_seq_len=int(prior.shape[1]),
+            video_tokens_per_frame=int(video_pre["meta"]["tokens_per_frame"]),
+            device=device,
+        )
+        video_kv_cache = model.mot.prefill_video_cache(
+            video_tokens=video_pre["tokens"],
+            video_freqs=video_pre["freqs"],
+            video_t_mod=video_pre["t_mod"],
+            video_context_payload={
+                "context": video_pre["context"],
+                "mask": video_pre["context_mask"],
+            },
+            video_attention_mask=attention_mask[:video_seq_len, :video_seq_len],
+        )
+
+    sigma0 = 1.0 - alpha.reshape(batch)
+    for k in range(steps):
+        sigma = sigma0 * (1.0 - float(k) / float(steps))
+        sigma_next = sigma0 * (1.0 - float(k + 1) / float(steps))
+        delta = (sigma_next - sigma).to(dtype=dtype)
+        timestep = (sigma * 1000.0).to(dtype=dtype)
+        pred = model._predict_action_noise_with_cache(
+            latents_action=latents,
+            timestep_action=timestep,
+            context=context,
+            context_mask=context_mask,
+            video_kv_cache=video_kv_cache,
+            attention_mask=attention_mask,
+            video_seq_len=video_seq_len,
+        )
+        if model.action_prediction_type == "sample":
+            pred = model._action_x_to_v(pred, latents, timestep)
+        latents = latents + pred * delta.view(-1, 1, 1)
+    return latents
+
+
+def sample_action_with_memory_kv(
+    model,
+    image_latents: torch.Tensor,
+    context: torch.Tensor,
+    context_mask: torch.Tensor,
+    memory_kv: Sequence[dict],
+    memory_bias: torch.Tensor,
+    prior: torch.Tensor,
+    noise: torch.Tensor,
+    alpha: torch.Tensor,
+    steps: int,
+) -> torch.Tensor:
+    """Action-only flow ODE conditioned on video-side memory K/V.
+
+    The memory clip of an earlier visit is prefilled once through the frozen
+    video DiT (see ``dcrm.rollout.kv.prefill_video_kv``) and the resulting K/V
+    are appended as extra video columns. Action queries attend them with an
+    additive per-sample bias: a very negative bias removes the memory (soft
+    switch off) and a positive bias raises its attention weight, so both
+    ``alpha`` (flow initialization) and ``bias`` (visual memory strength) are
+    differentiable and trainable end to end.
+
+    Shapes: ``image_latents`` [B, C, 1, h, w], ``memory_kv[i]['k']`` [B, Sm, D],
+    ``prior``/``noise`` [B, T, A], ``alpha`` [B], ``memory_bias`` [B].
+    """
+    ae = model.action_expert
+    mot = model.mot
+    batch = prior.shape[0]
+    dtype = prior.dtype
+    device = prior.device
+
+    weight = alpha.reshape(batch, 1, 1).to(dtype=dtype)
+    latents = weight * prior + (1.0 - weight) * noise
+    memory_seq_len = int(memory_kv[0]["k"].shape[1])
+
+    fuse = bool(getattr(model.video_expert, "fuse_vae_embedding_in_latents", False))
+    with torch.no_grad():
+        video_pre = model.video_expert.pre_dit(
+            x=image_latents,
+            timestep=torch.zeros((batch,), dtype=image_latents.dtype, device=device),
+            context=context,
+            context_mask=context_mask,
+            action=None,
+            fuse_vae_embedding_in_latents=fuse,
+        )
+        video_seq_len = int(video_pre["tokens"].shape[1])
+        video_mask = model._build_mot_attention_mask(
+            video_seq_len=video_seq_len,
+            action_seq_len=int(prior.shape[1]),
+            video_tokens_per_frame=int(video_pre["meta"]["tokens_per_frame"]),
+            device=device,
+        )
+        frame_kv = mot.prefill_video_cache(
+            video_tokens=video_pre["tokens"],
+            video_freqs=video_pre["freqs"],
+            video_t_mod=video_pre["t_mod"],
+            video_context_payload={
+                "context": video_pre["context"],
+                "mask": video_pre["context_mask"],
+            },
+            video_attention_mask=video_mask[:video_seq_len, :video_seq_len],
+        )
+        first_frame_tokens = min(int(video_pre["meta"]["tokens_per_frame"]), video_seq_len)
+
+    action_len = int(prior.shape[1])
+    total = video_seq_len + memory_seq_len + action_len
+    mask = torch.full((batch, action_len, total), float("-inf"), device=device)
+    mask[:, :, :first_frame_tokens] = 0.0
+    mask[:, :, video_seq_len + memory_seq_len :] = 0.0
+    bias = memory_bias.reshape(batch, 1, 1).to(device=device, dtype=mask.dtype)
+    mask[:, :, video_seq_len : video_seq_len + memory_seq_len] = bias
+    mask = mask.to(dtype=dtype)
+
+    sigma0 = 1.0 - alpha.reshape(batch)
+    for k in range(steps):
+        sigma = sigma0 * (1.0 - float(k) / float(steps))
+        sigma_next = sigma0 * (1.0 - float(k + 1) / float(steps))
+        delta = (sigma_next - sigma).to(dtype=dtype)
+        timestep = (sigma * 1000.0).to(dtype=dtype)
+        action_pre = ae.pre_dit(
+            action_tokens=latents,
+            timestep=timestep,
+            context=context,
+            context_mask=context_mask,
+        )
+        tokens = action_pre["tokens"]
+        for layer_idx in range(mot.num_layers):
+            block = ae.blocks[layer_idx]
+            q, k_a, v_a, residual, gate_msa, shift_mlp, scale_mlp, gate_mlp, use_gc = (
+                mot._build_expert_attention_io(
+                    ae, block, tokens, action_pre["freqs"], action_pre["t_mod"]
+                )
+            )
+            k_cat = torch.cat([frame_kv[layer_idx]["k"], memory_kv[layer_idx]["k"], k_a], dim=1)
+            v_cat = torch.cat([frame_kv[layer_idx]["v"], memory_kv[layer_idx]["v"], v_a], dim=1)
+            mixed = mot._mixed_attention(q_cat=q, k_cat=k_cat, v_cat=v_cat, attention_mask=mask)
+            tokens = mot._apply_post_with_optional_checkpoint(
+                block=block,
+                residual_x=residual,
+                gate_msa=gate_msa,
+                shift_mlp=shift_mlp,
+                scale_mlp=scale_mlp,
+                gate_mlp=gate_mlp,
+                use_gradient_checkpointing=use_gc,
+                mixed_slice=mixed,
+                context_payload={
+                    "context": action_pre["context"],
+                    "mask": action_pre["context_mask"],
+                },
+            )
+        pred = ae.post_dit(tokens, action_pre)
         if model.action_prediction_type == "sample":
             pred = model._action_x_to_v(pred, latents, timestep)
         latents = latents + pred * delta.view(-1, 1, 1)

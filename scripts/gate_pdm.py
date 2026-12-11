@@ -1,15 +1,19 @@
-"""Familiarity gate: train on trainval, evaluate PDMS on navtest.
+"""Familiarity gate: collect memory records, fit gates, evaluate PDMS.
 
 Each sample is a visit with at least one compatible earlier visit at the same
-place. The gate predicts whether a memory-initialized action flow beats the
-plain SimWAM sampler, and the test split reports PDMS for never/always/gated
-memory use.
+place. Two gates are fitted on the training split:
+
+* ``LogisticGate`` predicts whether injecting memory beats the plain sampler.
+* ``AlphaGate`` outputs a continuous injection strength ``alpha``
+  (``x_start = alpha * prior + (1 - alpha) * noise``); its parameters are
+  trained by ``scripts/train_gate_alpha.py`` (trajectory surrogate) or
+  ``scripts/train_gate_reinforce.py`` (direct PDMS policy gradient).
 
 Modes
 -----
 build : collect per-visit records (poses, ego, memory candidates) into JSON
 train : label records with PDM, fit the logistic gate
-eval  : apply the gate on the test split and report PDMS / ADE
+eval  : apply the gates on the test split and report PDMS / ADE
 """
 
 from __future__ import annotations
@@ -31,17 +35,17 @@ from dcrm.paths import (
     NAVSIM_DATA_ROOT,
     NAVSIM_METRIC_CACHE,
     NAVSIM_V1_ROOT,
-    RFWM_RESULTS,
     SIMWAM_SRC,
 )
-from dcrm.rfwm.familiarity.gate import LogisticGate
+from dcrm.rfwm.familiarity.gate import AlphaGate, LogisticGate
 
 sys.path.insert(0, NAVSIM_V1_ROOT)
 sys.path.insert(0, SIMWAM_SRC)
 
 H = 8
-T0 = 0.4
-MEM_STEPS = 2
+# Fixed injection strength used for the "memory only" reference row in eval.
+ALPHA_REF = 0.6
+ALPHA_STEPS = 10
 BASE_STEPS = 10
 N_SAMPLES = 4
 
@@ -206,6 +210,9 @@ def collect_records(
                         "dt": dt,
                         "speed_ratio": ratio,
                         "ade": float(np.linalg.norm(traj - np.asarray(target["future"]), axis=1).mean()),
+                        "log": memory["log"],
+                        "token": memory["token"],
+                        "k": memory["k"],
                     }
                 )
             if not past:
@@ -230,6 +237,9 @@ def collect_records(
                     "speed_ratio": best["speed_ratio"],
                     "mem_traj": best["traj"],
                     "mem_ade": best["ade"],
+                    "mem_log": best["log"],
+                    "mem_token": best["token"],
+                    "mem_k": best["k"],
                     "future": target["future"],
                     "ego": [float(v) for v in np.asarray(index[target["log"]][target["k"]]["ego"])],
                 }
@@ -240,19 +250,91 @@ def collect_records(
 
 
 def features_of(record: dict) -> np.ndarray:
+    # Exposure enters in log space: memory reliability saturates after a few
+    # revisits, and raw counts are extremely skewed (2 to thousands). The time
+    # gap is signed when the memory visit comes from another split, so only its
+    # magnitude is a reliability cue.
+    gap_hours = abs(float(record["dt"])) / 3600.0
     return np.array(
         [
-            float(record["exposure"]),
+            float(np.log10(1.0 + record["exposure"])),
             float(record["n_mem"]),
             float(record["dpos"]),
             float(record["dyaw"]),
-            float(np.log10(record["dt"] / 3600.0 + 1.0)),
+            float(np.log10(1.0 + gap_hours)),
             float(record["speed_ratio"]),
             float(record["speed"]),
             float(record["accel"]),
         ],
         dtype=np.float64,
     )
+
+
+def rows_from_cache(directory: str, records: list[dict]):
+    """Reload scored rows so the gate can be refit without rerunning the model."""
+    by_token = {record["token"]: record for record in records}
+    rows, kept = [], []
+    for path in sorted(Path(directory).glob("*.json")):
+        if path.name in ("summary.json", "gate_meta.json"):
+            continue
+        with open(path, "r", encoding="utf-8") as handle:
+            row = json.load(handle)
+        record = by_token.get(row.get("token", ""))
+        if record is None:
+            continue
+        rows.append(row)
+        kept.append(record)
+    return rows, kept
+
+
+EXPOSURE_BUCKETS = ((2, 2), (3, 4), (5, 8), (9, 20), (21, 10**9))
+
+
+def stratified_sample(records: list[dict], limit: int) -> list[dict]:
+    """Spread ``limit`` records evenly over place exposure buckets.
+
+    The injection strength has to depend on how often a place was visited
+    before, which is only observable when the training sample covers rarely
+    visited places as well. A plain prefix cut would keep the most familiar
+    visits only.
+    """
+    if len(records) <= limit:
+        return list(records)
+    buckets = [[] for _ in EXPOSURE_BUCKETS]
+    for record in records:
+        for index, (lo, hi) in enumerate(EXPOSURE_BUCKETS):
+            if lo <= record["exposure"] <= hi:
+                buckets[index].append(record)
+                break
+    per_bucket = max(limit // len(EXPOSURE_BUCKETS), 1)
+    picked = []
+    for bucket in buckets:
+        take = min(per_bucket, len(bucket))
+        if take < 1:
+            continue
+        index = np.linspace(0, len(bucket) - 1, take).round().astype(int)
+        picked.extend(bucket[i] for i in index)
+    picked_ids = {id(record) for record in picked}
+    if len(picked) < limit:
+        # Buckets can be short (for example when no test place is visited more
+        # than 20 times); top up from the remaining records.
+        leftover = [record for record in records if id(record) not in picked_ids]
+        take = min(limit - len(picked), len(leftover))
+        if take:
+            index = np.linspace(0, len(leftover) - 1, take).round().astype(int)
+            picked.extend(leftover[i] for i in index)
+    picked.sort(key=lambda record: (record["exposure"], record["time"]))
+    if len(picked) > limit:
+        index = np.linspace(0, len(picked) - 1, limit).round().astype(int)
+        picked = [picked[i] for i in index]
+    log(
+        "stratified records: n={} exposure={}".format(
+            len(picked),
+            {f"{lo}-{hi if hi < 10**9 else 'inf'}": sum(lo <= r["exposure"] <= hi for r in picked)
+             for lo, hi in EXPOSURE_BUCKETS},
+        )
+    )
+    return picked
 
 
 def build_metric_cache_helpers(split: str):
@@ -338,11 +420,23 @@ def load_model(size=(384, 672), prompt: str = FIXED_PROMPT, checkpoint: str = ""
     return host
 
 
-def evaluate_records(host, scorer, records, output_dir, gate=None, threshold=0.5):
+def open_host_scorer(args):
+    host = load_model(
+        prompt="" if args.no_text_encoder else args.prompt,
+        checkpoint=args.checkpoint,
+    )
+    scorer = build_metric_cache_helpers(args.split)
+    log(f"model+scorer ready records={args.limit or 'all'}")
+    return host, scorer
+
+
+def evaluate_records(host, scorer, records, output_dir, gate=None, threshold=0.5, alpha_gate=None):
     rows, kept = [], []
     for number, record in enumerate(records):
         try:
-            row = score_record(host, scorer, record, gate, threshold)
+            row = score_record(
+                host, scorer, record, gate, threshold, alpha_gate=alpha_gate
+            )
         except KeyError:
             log(f"skip {record['token']}: not a valid PDM token")
             continue
@@ -350,16 +444,50 @@ def evaluate_records(host, scorer, records, output_dir, gate=None, threshold=0.5
         kept.append(record)
         log(
             f"{number + 1}/{len(records)} {record['place']} base={row['base_mean']:.3f} "
-            f"mem={row['mem']:.3f}" + (f" p={row.get('gate_prob', 0):.2f}" if gate else "")
+            f"mem={row['mem']:.3f}"
+            + (f" p={row.get('gate_prob', 0):.2f}" if gate else "")
+            + (f" alpha={row.get('alpha', 0):.2f}" if alpha_gate is not None else "")
         )
         with open(os.path.join(output_dir, f"{record['token']}.json"), "w", encoding="utf-8") as handle:
             json.dump(row, handle)
     return rows, kept
 
 
-def score_record(host, scorer, record: dict, gate=None, threshold: float = 0.5) -> dict:
+def _memory_policy(host, scorer, record: dict, image, proprio, alpha: float, steps: int):
+    """Score the memory-initialized action flow at one injection strength."""
     from dcrm.rollout import infer_action_with_prior
 
+    model = host._model
+    context = host._context[None]
+    context_mask = host._context_mask[None]
+    prior_action = torch.from_numpy(traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32)))
+    action = np.asarray(
+        infer_action_with_prior(
+            model,
+            image,
+            context,
+            context_mask,
+            priors=[prior_action],
+            start_sigmas=[1.0 - float(alpha)],
+            steps=steps,
+            proprio=proprio,
+        )[0].float().cpu(),
+        dtype=np.float32,
+    )
+    traj = action_to_traj(action)
+    score = scorer.score(record["log"], record["token"], traj)
+    future = np.asarray(record["future"], dtype=np.float64)
+    return float(score), float(trajectory_ade(traj, future))
+
+
+def score_record(
+    host,
+    scorer,
+    record: dict,
+    gate=None,
+    threshold: float = 0.5,
+    alpha_gate=None,
+) -> dict:
     model = host._model
     device = host.cfg.device
     context = host._context[None]
@@ -388,24 +516,9 @@ def score_record(host, scorer, record: dict, gate=None, threshold: float = 0.5) 
     base_trajs = [action_to_traj(item) for item in base]
     base_scores = [scorer.score(record["log"], record["token"], traj) for traj in base_trajs]
 
-    prior_action = torch.from_numpy(traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32)))
-    mem = np.asarray(
-        infer_action_with_prior(
-            model,
-            image,
-            context,
-            context_mask,
-            priors=[prior_action],
-            start_sigmas=[T0],
-            steps=MEM_STEPS,
-            proprio=proprio,
-        )[0].float().cpu(),
-        dtype=np.float32,
-    )
-    mem_traj = action_to_traj(mem)
-    mem_score = scorer.score(record["log"], record["token"], mem_traj)
-
     future = np.asarray(record["future"], dtype=np.float64)
+    steps = alpha_gate.steps if alpha_gate is not None else ALPHA_STEPS
+    mem_score, mem_ade = _memory_policy(host, scorer, record, image, proprio, ALPHA_REF, steps)
     row = {
         "place": record["place"],
         "log": record["log"],
@@ -415,7 +528,7 @@ def score_record(host, scorer, record: dict, gate=None, threshold: float = 0.5) 
         "base_max": float(np.max(base_scores)),
         "mem": float(mem_score),
         "base_ade": float(np.mean([trajectory_ade(t, future) for t in base_trajs])),
-        "mem_ade": float(trajectory_ade(mem_traj, future)),
+        "mem_ade": float(mem_ade),
         "mem_prior_ade": float(record["mem_ade"]),
     }
     if gate is not None:
@@ -423,6 +536,12 @@ def score_record(host, scorer, record: dict, gate=None, threshold: float = 0.5) 
         row["gate_prob"] = prob
         row["gated"] = float(mem_score if prob >= threshold else np.mean(base_scores))
         row["gated_max"] = float(mem_score if prob >= threshold else np.max(base_scores))
+    if alpha_gate is not None:
+        alpha = float(alpha_gate.predict_alpha(features_of(record)[None, :])[0])
+        row["alpha"] = alpha
+        score, ade = _memory_policy(host, scorer, record, image, proprio, alpha, steps)
+        row["mem_alpha"] = score
+        row["alpha_ade"] = ade
     return row
 
 
@@ -444,14 +563,22 @@ def summarize(rows: list[dict]) -> dict:
         out["gated"] = mean("gated")
         out["gated_max"] = mean("gated_max")
         out["gate_on"] = int(sum(row["gate_prob"] >= 0.5 for row in rows))
-        for bucket, lo, hi in (("exp2", 2, 2), ("exp3", 3, 3), ("exp4+", 4, 99)):
+    if rows and "mem_alpha" in rows[0]:
+        out["mem_alpha"] = mean("mem_alpha")
+        out["alpha_mean"] = mean("alpha")
+        out["alpha_min"] = round(min(row["alpha"] for row in rows), 3)
+        out["alpha_max"] = round(max(row["alpha"] for row in rows), 3)
+        out["alpha_ade"] = mean("alpha_ade")
+        out["alpha_wins"] = int(sum(row["mem_alpha"] > row["base_mean"] for row in rows))
+        for lo, hi in EXPOSURE_BUCKETS:
             subset = [row for row in rows if lo <= row["exposure"] <= hi]
             if subset:
-                out[bucket] = {
+                out[f"exp{lo}-{hi if hi < 10**9 else 'inf'}"] = {
                     "n": len(subset),
                     "base": round(float(np.mean([r["base_mean"] for r in subset])), 4),
                     "mem": round(float(np.mean([r["mem"] for r in subset])), 4),
-                    "gated": round(float(np.mean([r["gated"] for r in subset])), 4),
+                    "gated": round(float(np.mean([r["mem_alpha"] for r in subset])), 4),
+                    "alpha": round(float(np.mean([r["alpha"] for r in subset])), 3),
                 }
     return out
 
@@ -473,6 +600,9 @@ def main() -> None:
     parser.add_argument("--max-dyaw-deg", type=float, default=10.0)
     parser.add_argument("--checkpoint", default="", help="override SimWAM checkpoint path")
     parser.add_argument("--threshold", type=float, default=None, help="gate decision threshold (default: from gate_meta.json)")
+    parser.add_argument("--strength-model", default="", help="AlphaGate npz trained by scripts/train_gate_alpha.py")
+    parser.add_argument("--stratify", action="store_true", help="sample records evenly over exposure buckets")
+    parser.add_argument("--rows", default="", help="refit from cached per-visit rows instead of scoring again")
     parser.add_argument("--prompt", default=FIXED_PROMPT)
     parser.add_argument("--no-text-encoder", action="store_true")
     args = parser.parse_args()
@@ -505,18 +635,19 @@ def main() -> None:
 
     records = json.load(open(args.records, encoding="utf-8"))
     if args.limit and len(records) > args.limit:
-        step = max(len(records) // args.limit, 1)
-        records = records[::step][: args.limit]
-
-    host = load_model(
-        prompt="" if args.no_text_encoder else args.prompt,
-        checkpoint=args.checkpoint,
-    )
-    scorer = build_metric_cache_helpers(args.split)
-    log(f"model+scorer ready records={len(records)}")
+        if args.stratify:
+            records = stratified_sample(records, args.limit)
+        else:
+            step = max(len(records) // args.limit, 1)
+            records = records[::step][: args.limit]
 
     if args.mode == "train":
-        rows, kept = evaluate_records(host, scorer, records, args.out)
+        if args.rows:
+            rows, kept = rows_from_cache(args.rows, records)
+            log(f"cached rows={len(rows)} from {args.rows}")
+        else:
+            host, scorer = open_host_scorer(args)
+            rows, kept = evaluate_records(host, scorer, records, args.out)
         labels = np.asarray([1.0 if row["mem"] > row["base_mean"] else 0.0 for row in rows])
         feats = np.stack([features_of(record) for record in kept])
         gate = LogisticGate(l2=1e-2, lr=0.2, epochs=2000)
@@ -551,6 +682,7 @@ def main() -> None:
             json.dump({"threshold": threshold, "val_gated_pdms": val_score}, handle, indent=1)
         probs = gate.predict_proba(feats)
         acc = float(np.mean((probs >= threshold) == (labels > 0.5)))
+
         summary = {
             "split": args.split,
             "n": len(rows),
@@ -574,7 +706,17 @@ def main() -> None:
             with open(meta_path, "r", encoding="utf-8") as handle:
                 threshold = float(json.load(handle)["threshold"])
     threshold = 0.5 if threshold is None else float(threshold)
-    rows, _ = evaluate_records(host, scorer, records, args.out, gate=gate, threshold=threshold)
+    alpha_gate = AlphaGate.load(args.strength_model) if args.strength_model else None
+    host, scorer = open_host_scorer(args)
+    rows, _ = evaluate_records(
+        host,
+        scorer,
+        records,
+        args.out,
+        gate=gate,
+        threshold=threshold,
+        alpha_gate=alpha_gate,
+    )
     summary = {"split": args.split, "threshold": round(threshold, 3), **summarize(rows)}
     with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as handle:
         json.dump(summary, handle, indent=1)
