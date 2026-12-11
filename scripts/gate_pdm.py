@@ -472,6 +472,7 @@ def main() -> None:
     parser.add_argument("--max-dpos", type=float, default=2.0)
     parser.add_argument("--max-dyaw-deg", type=float, default=10.0)
     parser.add_argument("--checkpoint", default="", help="override SimWAM checkpoint path")
+    parser.add_argument("--threshold", type=float, default=None, help="gate decision threshold (default: from gate_meta.json)")
     parser.add_argument("--prompt", default=FIXED_PROMPT)
     parser.add_argument("--no-text-encoder", action="store_true")
     args = parser.parse_args()
@@ -518,16 +519,45 @@ def main() -> None:
         rows, kept = evaluate_records(host, scorer, records, args.out)
         labels = np.asarray([1.0 if row["mem"] > row["base_mean"] else 0.0 for row in rows])
         feats = np.stack([features_of(record) for record in kept])
-        gate = LogisticGate(l2=1e-2, lr=0.2, epochs=2000).fit(feats, labels)
+        gate = LogisticGate(l2=1e-2, lr=0.2, epochs=2000)
+
+        # Hold out every fifth place to pick the decision threshold; refit on all.
+        places = sorted({record["place"] for record in kept})
+        val_places = set(places[::5])
+        val_mask = np.asarray([record["place"] in val_places for record in kept])
+        fit_mask = ~val_mask
+        threshold, val_score = 0.5, None
+        if fit_mask.sum() >= 10 and val_mask.sum() >= 5:
+            gate.fit(feats[fit_mask], labels[fit_mask])
+            probs = gate.predict_proba(feats[val_mask])
+            val_rows = [row for row, use in zip(rows, val_mask) if use]
+            best = None
+            for candidate in np.arange(0.1, 0.91, 0.05):
+                score = float(
+                    np.mean(
+                        [
+                            row["mem"] if prob >= candidate else row["base_mean"]
+                            for row, prob in zip(val_rows, probs)
+                        ]
+                    )
+                )
+                if best is None or score > best[0]:
+                    best = (score, float(candidate))
+            val_score, threshold = best
+        gate = gate.fit(feats, labels)
         gate_path = args.gate or os.path.join(args.out, "gate.npz")
         gate.save(gate_path)
+        with open(os.path.join(args.out, "gate_meta.json"), "w", encoding="utf-8") as handle:
+            json.dump({"threshold": threshold, "val_gated_pdms": val_score}, handle, indent=1)
         probs = gate.predict_proba(feats)
-        acc = float(np.mean((probs >= 0.5) == (labels > 0.5)))
+        acc = float(np.mean((probs >= threshold) == (labels > 0.5)))
         summary = {
             "split": args.split,
             "n": len(rows),
             "positive_rate": round(float(labels.mean()), 3),
             "train_accuracy": round(acc, 3),
+            "threshold": round(float(threshold), 3),
+            "val_gated_pdms": None if val_score is None else round(float(val_score), 4),
             "gate": gate_path,
             **summarize(rows),
         }
@@ -537,8 +567,15 @@ def main() -> None:
         return
 
     gate = LogisticGate.load(args.gate) if args.gate else None
-    rows, _ = evaluate_records(host, scorer, records, args.out, gate=gate)
-    summary = {"split": args.split, **summarize(rows)}
+    threshold = args.threshold
+    if threshold is None and args.gate:
+        meta_path = os.path.join(os.path.dirname(args.gate), "gate_meta.json")
+        if os.path.exists(meta_path):
+            with open(meta_path, "r", encoding="utf-8") as handle:
+                threshold = float(json.load(handle)["threshold"])
+    threshold = 0.5 if threshold is None else float(threshold)
+    rows, _ = evaluate_records(host, scorer, records, args.out, gate=gate, threshold=threshold)
+    summary = {"split": args.split, "threshold": round(threshold, 3), **summarize(rows)}
     with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as handle:
         json.dump(summary, handle, indent=1)
     log(json.dumps(summary, indent=1))
