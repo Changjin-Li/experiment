@@ -28,3 +28,12 @@ def test_logistic_gate_separable():
     proba = gate.predict_proba(X)
     assert proba[2] > 0.5 and proba[3] > 0.5
     assert proba[0] < 0.5 and proba[1] < 0.5
+
+
+def test_logistic_gate_constant_feature_is_finite():
+    X = np.array([[0.0, 3.0], [0.0, 4.0], [0.0, 5.0], [0.0, 6.0]])
+    y = np.array([0, 0, 1, 1])
+    gate = LogisticGate(lr=0.5, epochs=200).fit(X, y)
+    proba = gate.predict_proba(X)
+    assert np.all(np.isfinite(proba))
+    assert np.all((proba >= 0.0) & (proba <= 1.0))

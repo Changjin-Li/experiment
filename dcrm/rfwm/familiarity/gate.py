@@ -22,7 +22,9 @@ class LogisticGate:
         X = np.asarray(X, dtype=np.float64)
         if self.mean is None:
             self.mean = X.mean(axis=0)
-            self.std = X.std(axis=0) + 1e-8
+            # Constant features must not be divided by ~0, which overflows the
+            # sigmoid and turns every probability into NaN.
+            self.std = np.maximum(X.std(axis=0), 1e-6)
         return (X - self.mean) / self.std
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "LogisticGate":
@@ -45,7 +47,9 @@ class LogisticGate:
         if self.w is None:
             return np.zeros(len(X))
         Xs = (np.asarray(X, dtype=np.float64) - self.mean) / self.std
-        return 1.0 / (1.0 + np.exp(-(Xs @ self.w + self.b)))
+        logits = Xs @ self.w + self.b
+        logits = np.nan_to_num(logits, nan=0.0, posinf=50.0, neginf=-50.0)
+        return 1.0 / (1.0 + np.exp(-np.clip(logits, -50.0, 50.0)))
 
     def decide(self, X: np.ndarray, threshold: float = 0.5) -> np.ndarray:
         return self.predict_proba(X) >= threshold
