@@ -25,6 +25,7 @@ the GPU samples the next batch.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -156,9 +157,9 @@ class LatentCache:
 class MemoryClipCache(LatentCache):
     """Disk cache of the earlier visit's clip latent, used for video-side memory."""
 
-    def __init__(self, host, directory: str, frames_index: dict, threads: int = 8):
+    def __init__(self, host, directory: str, paths_by_token: dict, threads: int = 8):
         super().__init__(host, directory, threads)
-        self.frames_index = frames_index
+        self.paths_by_token = paths_by_token
 
     def get_many(self, records: list[dict]) -> list[torch.Tensor]:
         clips: list[torch.Tensor | None] = [None] * len(records)
@@ -171,11 +172,10 @@ class MemoryClipCache(LatentCache):
                 missing.append(index)
         if missing:
             def load(index: int) -> list[torch.Tensor]:
-                record = records[index]
-                frames = self.frames_index[record["mem_log"]]
-                start = int(record["mem_k"])
-                indices = list(range(start, min(start + MEMORY_FRAMES, len(frames))))
-                return [self._preprocess_cpu(frames[i]["path"])[0] for i in indices]
+                return [
+                    self._preprocess_cpu(path)[0]
+                    for path in self.paths_by_token[records[index]["token"]]
+                ]
 
             with ThreadPoolExecutor(max_workers=self.threads) as executor:
                 frame_lists = list(executor.map(load, missing))
@@ -261,6 +261,24 @@ def sample_actions(
     return actions.float().cpu().numpy()
 
 
+def compact_memory_paths(records: list[dict], frames_index: dict, num_frames: int = MEMORY_FRAMES) -> dict:
+    """Token -> image paths of the earlier visit's clip.
+
+    Keeping only the paths lets the full clip index (hundreds of MB of frames)
+    be dropped before the scoring workers start, which matters on hosts with a
+    small memory cgroup.
+    """
+    table = {}
+    for record in records:
+        if "mem_log" not in record:
+            continue
+        frames = frames_index[record["mem_log"]]
+        start = int(record["mem_k"])
+        indices = list(range(start, min(start + num_frames, len(frames))))
+        table[record["token"]] = [frames[i]["path"] for i in indices]
+    return table
+
+
 def trainable_records(path: str, limit: int, stratify: bool) -> list[dict]:
     records = json.load(open(path, encoding="utf-8"))
     if limit and len(records) > limit:
@@ -307,12 +325,15 @@ def main() -> None:
         records = records[::step][: args.pool_size]
     if not records:
         raise ValueError("no training records")
-    frames_index = None
+    memory_paths = None
     if args.video_memory:
         if not args.memory_index:
             raise ValueError("--video-memory requires --memory-index")
-        frames_index = json.load(open(args.memory_index, encoding="utf-8"))
-    log(f"eligible records={len(records)} video_memory={bool(frames_index)}")
+        clip_index = json.load(open(args.memory_index, encoding="utf-8"))
+        memory_paths = compact_memory_paths(records, clip_index)
+        del clip_index
+        gc.collect()
+    log(f"eligible records={len(records)} video_memory={bool(memory_paths)}")
 
     raw = np.stack([features_of(record) for record in records]).astype(np.float32)
     if not np.isfinite(raw).all():
@@ -353,12 +374,12 @@ def main() -> None:
     latent_dir = args.latent_cache or os.path.join(args.out, "latents")
     latent_cache = LatentCache(host, latent_dir, args.threads)
     clip_cache = (
-        MemoryClipCache(host, os.path.join(latent_dir, "memory"), frames_index, args.threads)
-        if frames_index is not None
+        MemoryClipCache(host, os.path.join(latent_dir, "memory"), memory_paths, args.threads)
+        if memory_paths is not None
         else None
     )
 
-    gate = PolicyGate(raw.shape[1], bool(frames_index), args.bias_init).to(device=host.cfg.device)
+    gate = PolicyGate(raw.shape[1], bool(memory_paths), args.bias_init).to(device=host.cfg.device)
     gate.set_stats(mean, std)
     optimizer = torch.optim.Adam(gate.parameters(), lr=args.lr)
 
@@ -456,7 +477,7 @@ def main() -> None:
         steps=args.steps,
     )
     out_gate.save(os.path.join(args.out, "alpha.npz"))
-    if frames_index is not None:
+    if memory_paths is not None:
         np.savez(
             os.path.join(args.out, "video_gate.npz"),
             kind=np.array(["video_bias"]),
@@ -468,7 +489,7 @@ def main() -> None:
 
     alpha_all = out_gate.predict_alpha(raw)
     bias_all = None
-    if frames_index is not None:
+    if memory_paths is not None:
         bias_all = ((raw - mean) / std) @ weight[1] + float(gate.linear.bias.detach().cpu()[1])
     by_exposure = {}
     for lo, hi in EXPOSURE_BUCKETS:
@@ -490,7 +511,7 @@ def main() -> None:
         "lr": args.lr,
         "policy_sigma": args.policy_sigma,
         "bias_sigma": args.bias_sigma,
-        "video_memory": bool(frames_index),
+        "video_memory": bool(memory_paths),
         "history": history,
         "val_pdms": validation,
         "alpha_weights": {
@@ -499,7 +520,7 @@ def main() -> None:
         "alpha_bias": round(out_gate.b, 4),
         "alpha_by_exposure": by_exposure,
     }
-    if frames_index is not None:
+    if memory_paths is not None:
         summary["video_weights"] = {
             name: round(float(value), 4) for name, value in zip(FEATURE_NAMES, weight[1])
         }
