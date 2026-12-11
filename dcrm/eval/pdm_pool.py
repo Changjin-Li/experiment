@@ -139,6 +139,9 @@ class PdmPool:
             initializer=_init_worker,
             initargs=(split, num_poses, DEFAULT_INTERVAL),
         )
+        # ``mp.Pool`` hides the process handles behind ``_pool``; the PIDs are
+        # only used to report the resident memory of the scoring side.
+        self.pids = [int(process.pid) for process in self._pool._pool]
 
     def score(self, items: Sequence[tuple]) -> list[float]:
         items = list(items)

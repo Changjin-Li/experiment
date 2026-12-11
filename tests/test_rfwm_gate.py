@@ -6,7 +6,7 @@ from dcrm.rfwm.familiarity.conformal import (
     empirical_coverage,
     split_conformal_threshold,
 )
-from dcrm.rfwm.familiarity.gate import AlphaGate, LogisticGate
+from dcrm.rfwm.familiarity.gate import AlphaGate, BiasGate, LogisticGate
 
 
 def test_conformal_quantile_finite_sample():
@@ -92,5 +92,22 @@ def test_alpha_gate_rejects_other_gate_files(tmp_path):
         mean=np.zeros(2),
         std=np.ones(2),
     )
+    with pytest.raises(ValueError):
+        AlphaGate.load(str(path))
+
+
+def test_bias_gate_roundtrip_and_scaling(tmp_path):
+    gate = BiasGate(
+        w=np.array([2.0, 0.0]),
+        b=-3.0,
+        mean=np.zeros(2),
+        std=np.ones(2),
+    )
+    bias = gate.predict_bias(np.array([[0.0, 1.0], [1.0, 0.0]]))
+    assert bias[1] > bias[0]
+    path = tmp_path / "video_gate.npz"
+    gate.save(str(path))
+    loaded = BiasGate.load(str(path))
+    assert np.allclose(loaded.predict_bias(np.array([[1.0, 1.0]])), [-1.0])
     with pytest.raises(ValueError):
         AlphaGate.load(str(path))

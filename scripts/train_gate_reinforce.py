@@ -44,7 +44,7 @@ from dcrm.eval.pdm_pool import PdmPool
 from dcrm.host import SimWAMHost, SimWAMHostConfig
 from dcrm.rollout.joint import sample_action_from_mix, sample_action_with_memory_kv
 from dcrm.rollout.kv import encode_clip_latents, prefill_memory_batch
-from dcrm.rfwm.familiarity.gate import AlphaGate
+from dcrm.rfwm.familiarity.gate import AlphaGate, BiasGate
 from scripts.gate_pdm import (
     EXPOSURE_BUCKETS,
     FIXED_PROMPT,
@@ -70,6 +70,82 @@ MEMORY_FRAMES = 9
 
 def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+
+def resident_mb(pid: int = 0) -> float:
+    """Resident set size in MB read from /proc (0 means the current process)."""
+    path = f"/proc/{pid}/status" if pid else "/proc/self/status"
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        return float("nan")
+    return float("nan")
+
+
+class RecyclingPool:
+    """PDM pool that respawns its workers every ``refresh`` scored items.
+
+    Each scored item loads that log's scene and map in the worker and NAVSIM
+    keeps part of it, so the workers of a long run grow by a few MB per new log.
+    Respawning bounds that growth; the spawn cost is small next to sampling one
+    batch and PDM scoring itself.
+    """
+
+    def __init__(self, split: str, workers: int, refresh: int):
+        self.split = split
+        self.workers = workers
+        self.refresh = max(int(refresh), 1)
+        self._pool = None
+        self._scored = 0
+
+    def _start(self) -> None:
+        self._pool = PdmPool(self.split, workers=self.workers)
+        self._scored = 0
+
+    def _stop(self) -> None:
+        if self._pool is not None:
+            self._pool.close()
+            self._pool = None
+
+    @property
+    def pids(self) -> list[int]:
+        return self._pool.pids if self._pool is not None else []
+
+    def score(self, items):
+        if self._pool is None:
+            self._start()
+        scores = self._pool.score(items)
+        self._scored += len(items)
+        if self._scored >= self.refresh:
+            self._stop()
+        return scores
+
+    def close(self) -> None:
+        self._stop()
+
+    def __enter__(self) -> "RecyclingPool":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop()
+
+
+def save_gates(
+    gate: PolicyGate, mean: np.ndarray, std: np.ndarray, steps: int, out_dir: str
+) -> AlphaGate:
+    """Write the inference-side copies of the alpha gate and the video bias gate."""
+    weight = gate.linear.weight.detach().cpu().numpy()
+    bias = gate.linear.bias.detach().cpu().numpy()
+    alpha_gate = AlphaGate(w=weight[0], b=float(bias[0]), mean=mean, std=std, steps=steps)
+    alpha_gate.save(os.path.join(out_dir, "alpha.npz"))
+    if gate.video_memory:
+        BiasGate(w=weight[1], b=float(bias[1]), mean=mean, std=std).save(
+            os.path.join(out_dir, "video_gate.npz")
+        )
+    return alpha_gate
 
 
 class PolicyGate(torch.nn.Module):
@@ -111,6 +187,10 @@ class LatentCache:
         self.device = host.cfg.device
         self.directory = directory
         self.threads = max(1, int(threads))
+        # One pool for the whole run: a fresh executor per batch allocates new
+        # glibc arenas per thread and those are never returned, which leaks a
+        # few hundred MB per batch and OOMs a long training run.
+        self._executor = ThreadPoolExecutor(max_workers=self.threads)
         os.makedirs(directory, exist_ok=True)
 
     def _path(self, token: str) -> str:
@@ -141,10 +221,9 @@ class LatentCache:
             else:
                 missing.append(index)
         if missing:
-            with ThreadPoolExecutor(max_workers=self.threads) as executor:
-                images = list(
-                    executor.map(lambda i: self._preprocess_cpu(records[i]["path"]), missing)
-                )
+            images = list(
+                self._executor.map(lambda i: self._preprocess_cpu(records[i]["path"]), missing)
+            )
             with torch.no_grad():
                 for index, image in zip(missing, images):
                     image = image.to(device=self.device, dtype=torch.bfloat16)
@@ -177,8 +256,7 @@ class MemoryClipCache(LatentCache):
                     for path in self.paths_by_token[records[index]["token"]]
                 ]
 
-            with ThreadPoolExecutor(max_workers=self.threads) as executor:
-                frame_lists = list(executor.map(load, missing))
+            frame_lists = list(self._executor.map(load, missing))
             with torch.no_grad():
                 for index, frames in zip(missing, frame_lists):
                     frames = [frame.to(self.device) for frame in frames]
@@ -312,6 +390,7 @@ def main() -> None:
     parser.add_argument("--bias-init", type=float, default=-3.0)
     parser.add_argument("--bias-sigma", type=float, default=1.0)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--pool-refresh", type=int, default=100, help="respawn PDM workers after N scored items")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--log-every", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
@@ -384,7 +463,7 @@ def main() -> None:
     optimizer = torch.optim.Adam(gate.parameters(), lr=args.lr)
 
     history = []
-    with PdmPool(args.split, workers=args.workers) as pool:
+    with RecyclingPool(args.split, args.workers, args.pool_refresh) as pool:
         for epoch in range(args.epochs):
             order = np.random.RandomState(args.seed + epoch).permutation(len(train_index))
             take = args.epoch_samples or len(train_index)
@@ -448,9 +527,11 @@ def main() -> None:
                 optimizer.step()
                 if (start // args.batch + 1) % args.log_every == 0:
                     extra = f" bias={np.mean(biases):.2f}" if biases else ""
+                    workers_ram = " ".join(f"{pid}:{resident_mb(pid):.0f}" for pid in pool.pids)
                     log(
                         f"epoch {epoch + 1} batch {start // args.batch + 1} "
-                        f"reward={np.nanmean(rewards_np):.3f} alpha={np.mean(alphas):.3f}{extra}"
+                        f"reward={np.nanmean(rewards_np):.3f} alpha={np.mean(alphas):.3f}{extra} "
+                        f"ram self={resident_mb():.0f}MB pool=[{workers_ram}]"
                     )
             history.append(
                 {
@@ -462,6 +543,9 @@ def main() -> None:
                 }
             )
             log(f"epoch {epoch + 1}/{args.epochs} {history[-1]}")
+            # Persist after every epoch: a long run can be killed by the host
+            # memory cgroup, and the gates are the only state worth keeping.
+            save_gates(gate, mean, std, args.steps, args.out)
 
         validation = evaluate(
             host, records, val_index, latent_cache, clip_cache, priors, noises, pool, gate, feats, args
@@ -469,23 +553,7 @@ def main() -> None:
     log(f"val {validation}")
 
     weight = gate.linear.weight.detach().cpu().numpy()
-    out_gate = AlphaGate(
-        w=weight[0],
-        b=float(gate.linear.bias.detach().cpu()[0]),
-        mean=mean,
-        std=std,
-        steps=args.steps,
-    )
-    out_gate.save(os.path.join(args.out, "alpha.npz"))
-    if memory_paths is not None:
-        np.savez(
-            os.path.join(args.out, "video_gate.npz"),
-            kind=np.array(["video_bias"]),
-            w=weight[1],
-            b=float(gate.linear.bias.detach().cpu()[1]),
-            mean=mean,
-            std=std,
-        )
+    out_gate = save_gates(gate, mean, std, args.steps, args.out)
 
     alpha_all = out_gate.predict_alpha(raw)
     bias_all = None

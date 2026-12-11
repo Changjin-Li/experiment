@@ -122,3 +122,47 @@ class AlphaGate:
         if "steps" in data:
             gate.steps = int(data["steps"][0])
         return gate
+
+
+@dataclass
+class BiasGate:
+    """Additive attention bias for the video-side memory K/V.
+
+    ``b = w . f + b0`` scales the logits of the memory columns appended to the
+    action attention: ``b -> -inf`` hides the visual memory, ``b > 0`` raises its
+    weight. Trained jointly with :class:`AlphaGate` by REINFORCE.
+    """
+
+    w: Optional[np.ndarray] = None
+    b: float = 0.0
+    mean: Optional[np.ndarray] = None
+    std: Optional[np.ndarray] = None
+
+    def predict_bias(self, X: np.ndarray) -> np.ndarray:
+        if self.w is None:
+            return np.zeros(len(X))
+        Xs = (np.asarray(X, dtype=np.float64) - self.mean) / self.std
+        bias = Xs @ self.w + self.b
+        return np.nan_to_num(bias, nan=0.0, posinf=50.0, neginf=-50.0)
+
+    def save(self, path: str) -> None:
+        np.savez(
+            path,
+            kind=np.array(["video_bias"]),
+            w=self.w,
+            b=np.array([self.b]),
+            mean=self.mean,
+            std=self.std,
+        )
+
+    @classmethod
+    def load(cls, path: str) -> "BiasGate":
+        data = np.load(path)
+        if "kind" in data and str(data["kind"][0]) != "video_bias":
+            raise ValueError(f"{path} holds a {str(data['kind'][0])!r} gate, not a video bias gate")
+        gate = cls()
+        gate.w = data["w"]
+        gate.b = float(data["b"][0])
+        gate.mean = data["mean"]
+        gate.std = data["std"]
+        return gate
