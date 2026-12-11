@@ -485,11 +485,12 @@ def sample_action_with_memory_kv(
 
     action_len = int(prior.shape[1])
     total = video_seq_len + memory_seq_len + action_len
-    mask = torch.full((batch, action_len, total), float("-inf"), device=device)
-    mask[:, :, :first_frame_tokens] = 0.0
-    mask[:, :, video_seq_len + memory_seq_len :] = 0.0
-    bias = memory_bias.reshape(batch, 1, 1).to(device=device, dtype=mask.dtype)
-    mask[:, :, video_seq_len : video_seq_len + memory_seq_len] = bias
+    # SDPA expects [B, head, L, S]; a 3D mask would be read as the head dimension.
+    mask = torch.full((batch, 1, action_len, total), float("-inf"), device=device)
+    mask[:, :, :, :first_frame_tokens] = 0.0
+    mask[:, :, :, video_seq_len + memory_seq_len :] = 0.0
+    bias = memory_bias.reshape(batch, 1, 1, 1).to(device=device, dtype=mask.dtype)
+    mask[:, :, :, video_seq_len : video_seq_len + memory_seq_len] = bias
     mask = mask.to(dtype=dtype)
 
     sigma0 = 1.0 - alpha.reshape(batch)

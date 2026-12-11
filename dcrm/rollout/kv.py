@@ -112,6 +112,7 @@ def encode_clip_latents(
     while len(tensors) < num_frames:
         tensors.append(tensors[-1])
     video = torch.stack(tensors[:num_frames], dim=1)
+    video = video.to(device=getattr(model, "device", video.device), dtype=getattr(model, "torch_dtype", video.dtype))
     with torch.no_grad():
         latent = model._encode_video_latents([video])
     if isinstance(latent, list):
