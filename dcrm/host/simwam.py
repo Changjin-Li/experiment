@@ -118,9 +118,25 @@ class SimWAMHost:
         # full model worth of host memory, which small containers do not have.
         payload = torch.load(self.cfg.checkpoint, map_location=self.cfg.device)
         report = model.mot.load_state_dict(payload["mot"], strict=False)
+        # The proprio encoder lives outside the MoT experts. Without loading it the
+        # ego-state/command conditioning would be a fresh random linear layer per
+        # process, which silently changes every sampled trajectory.
+        loaded_extra = []
+        if "proprio_encoder" in payload:
+            if model.proprio_encoder is None:
+                raise ValueError("checkpoint has `proprio_encoder` but the model has none")
+            proprio_report = model.proprio_encoder.load_state_dict(
+                payload["proprio_encoder"], strict=False
+            )
+            if proprio_report.missing_keys:
+                raise ValueError(
+                    f"proprio_encoder missing keys: {proprio_report.missing_keys}"
+                )
+            loaded_extra.append("proprio_encoder")
         print(
             "[SimWAMHost] checkpoint loaded: "
-            f"missing={len(report.missing_keys)} unexpected={len(report.unexpected_keys)}"
+            f"missing={len(report.missing_keys)} unexpected={len(report.unexpected_keys)} "
+            f"extra={loaded_extra}"
         )
         del payload
         self._model = model.eval()
