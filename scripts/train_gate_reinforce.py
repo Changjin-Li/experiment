@@ -1,23 +1,25 @@
-"""Train the memory injection gate by direct PDMS policy optimization.
+"""Train the memory injection gates by direct PDMS policy optimization.
 
-The gate outputs the mean of a logit-normal policy over the injection strength
-``alpha``: ``z = mu(f) + sigma * eps``, ``alpha = sigmoid(z)`` and
+Two gates share one feature vector (memory reliability descriptors):
 
-    x_start = alpha * memory_trajectory + (1 - alpha) * noise.
+* ``alpha = sigmoid(mu_a + sigma_a * eps)`` sets the action-flow initialization
+  ``x_start = alpha * memory_trajectory + (1 - alpha) * noise``;
+* ``b = mu_b + sigma_b * eps`` is an additive attention bias for the video memory
+  K/V of the earlier visit, so ``b -> -inf`` hides the visual memory.
 
 PDMS is not differentiable, so the parameters are updated with the score
 function estimator (REINFORCE):
 
-    loss = -mean_i (R_i - b_i) * log pi(z_i | f_i)
+    loss = -mean_i (R_i - b_i) * [log pi(z_i) + log pi(b_i)]
 
-where ``R_i`` is the PDMS of the sampled trajectory and ``b_i`` a baseline. The
-default baseline is the batch mean reward (no extra sampling); ``--baseline
-base`` instead uses the plain sampler PDMS of each visit, cached on disk.
+where ``R_i`` is the PDMS of the sampled trajectory and the baseline is the
+batch mean reward. The sampled latents must be detached in the log-prob terms;
+otherwise autograd sees log N(z; mu, sigma) as constant in mu.
 
 The loop is streaming so the whole NAVSIM v1 training split is reachable: only
-features, first-frame latents (cached to disk) and the optional baseline values
-are kept, batches are built on the fly, and PDM scoring runs in a process pool
-while the GPU samples the next batch.
+features, priors and first-frame / memory-clip latents (cached to disk) are
+kept, batches are built on the fly, and PDM scoring runs in a process pool while
+the GPU samples the next batch.
 """
 
 from __future__ import annotations
@@ -39,7 +41,8 @@ sys.path.insert(0, str(PROJECT_ROOT / "third_party" / "SimWAM" / "src"))
 
 from dcrm.eval.pdm_pool import PdmPool
 from dcrm.host import SimWAMHost, SimWAMHostConfig
-from dcrm.rollout.joint import sample_action_from_mix
+from dcrm.rollout.joint import sample_action_from_mix, sample_action_with_memory_kv
+from dcrm.rollout.kv import encode_clip_latents, prefill_memory_batch
 from dcrm.rfwm.familiarity.gate import AlphaGate
 from scripts.gate_pdm import (
     EXPOSURE_BUCKETS,
@@ -61,6 +64,7 @@ FEATURE_NAMES = (
     "speed",
     "accel",
 )
+MEMORY_FRAMES = 9
 
 
 def log(message: str) -> None:
@@ -68,22 +72,29 @@ def log(message: str) -> None:
 
 
 class PolicyGate(torch.nn.Module):
-    """Linear mean of a logit-normal injection policy."""
+    """Linear means of the logit-normal alpha policy and the Gaussian bias policy."""
 
-    def __init__(self, dim: int):
+    def __init__(self, dim: int, video_memory: bool, bias_init: float = -3.0):
         super().__init__()
-        self.linear = torch.nn.Linear(dim, 1)
+        self.video_memory = bool(video_memory)
+        self.linear = torch.nn.Linear(dim, 2 if video_memory else 1)
         self.register_buffer("mean", torch.zeros(dim))
         self.register_buffer("std", torch.ones(dim))
+        if video_memory:
+            with torch.no_grad():
+                self.linear.bias[1] = bias_init
 
     def set_stats(self, mean: np.ndarray, std: np.ndarray) -> None:
         self.mean.copy_(torch.from_numpy(np.asarray(mean, dtype=np.float32)))
         self.std.copy_(torch.from_numpy(np.asarray(std, dtype=np.float32)))
 
-    def mu(self, feats: torch.Tensor) -> torch.Tensor:
-        # Keep the policy mean inside sigmoid(+-3) so a single noisy batch cannot
-        # drive the injection strength to a saturated 0 or 1.
-        return self.linear((feats - self.mean) / self.std).reshape(-1).clamp(-3.0, 3.0)
+    def forward(self, feats: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        out = self.linear((feats - self.mean) / self.std)
+        # Keep the policy means bounded so a noisy batch cannot saturate them.
+        alpha_mu = out[:, 0].clamp(-3.0, 3.0)
+        if not self.video_memory:
+            return alpha_mu, None
+        return alpha_mu, out[:, 1].clamp(-10.0, 10.0)
 
 
 class LatentCache:
@@ -142,6 +153,41 @@ class LatentCache:
         return torch.cat(latents, dim=0)
 
 
+class MemoryClipCache(LatentCache):
+    """Disk cache of the earlier visit's clip latent, used for video-side memory."""
+
+    def __init__(self, host, directory: str, frames_index: dict, threads: int = 8):
+        super().__init__(host, directory, threads)
+        self.frames_index = frames_index
+
+    def get_many(self, records: list[dict]) -> list[torch.Tensor]:
+        clips: list[torch.Tensor | None] = [None] * len(records)
+        missing = []
+        for index, record in enumerate(records):
+            path = self._path(record["token"])
+            if os.path.exists(path):
+                clips[index] = torch.load(path, map_location=self.device, weights_only=True)
+            else:
+                missing.append(index)
+        if missing:
+            def load(index: int) -> list[torch.Tensor]:
+                record = records[index]
+                frames = self.frames_index[record["mem_log"]]
+                start = int(record["mem_k"])
+                indices = list(range(start, min(start + MEMORY_FRAMES, len(frames))))
+                return [self._preprocess_cpu(frames[i]["path"])[0] for i in indices]
+
+            with ThreadPoolExecutor(max_workers=self.threads) as executor:
+                frame_lists = list(executor.map(load, missing))
+            with torch.no_grad():
+                for index, frames in zip(missing, frame_lists):
+                    frames = [frame.to(self.device) for frame in frames]
+                    clip = encode_clip_latents(self.model, frames, MEMORY_FRAMES).cpu()
+                    torch.save(clip, self._path(records[index]["token"]))
+                    clips[index] = clip.to(self.device)
+        return clips
+
+
 def build_context(host, records: list[dict]) -> tuple[torch.Tensor, torch.Tensor]:
     model = host._model
     proprio = torch.from_numpy(
@@ -167,6 +213,54 @@ def actions_to_traj(actions: np.ndarray) -> np.ndarray:
     return np.stack([action_to_traj(item) for item in np.asarray(actions, dtype=np.float64)])
 
 
+def sample_actions(
+    host,
+    records: list[dict],
+    latents,
+    clips,
+    priors,
+    noises,
+    alpha,
+    bias,
+    steps: int,
+) -> np.ndarray:
+    """Sample one trajectory per record with optional video-side memory K/V."""
+    context, mask = build_context(host, records)
+    prior = torch.stack([priors[record["token"]] for record in records]).to(
+        device=host.cfg.device, dtype=torch.bfloat16
+    )
+    noise = torch.stack([noises[record["token"]] for record in records]).to(
+        device=host.cfg.device, dtype=torch.bfloat16
+    )
+    with torch.no_grad():
+        if clips is None:
+            actions = sample_action_from_mix(
+                host._model,
+                image_latents=latents,
+                context=context,
+                context_mask=mask,
+                prior=prior,
+                noise=noise,
+                alpha=alpha,
+                steps=steps,
+            )
+        else:
+            memory_kv = prefill_memory_batch(host._model, clips, context, mask)
+            actions = sample_action_with_memory_kv(
+                host._model,
+                image_latents=latents,
+                context=context,
+                context_mask=mask,
+                memory_kv=memory_kv,
+                memory_bias=bias,
+                prior=prior,
+                noise=noise,
+                alpha=alpha,
+                steps=steps,
+            )
+    return actions.float().cpu().numpy()
+
+
 def trainable_records(path: str, limit: int, stratify: bool) -> list[dict]:
     records = json.load(open(path, encoding="utf-8"))
     if limit and len(records) > limit:
@@ -190,11 +284,15 @@ def main() -> None:
     parser.add_argument("--checkpoint", default="")
     parser.add_argument("--out", required=True)
     parser.add_argument("--latent-cache", default="")
+    parser.add_argument("--video-memory", action="store_true")
+    parser.add_argument("--memory-index", default="")
     parser.add_argument("--steps", type=int, default=10)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--lr", type=float, default=0.01)
     parser.add_argument("--policy-sigma", type=float, default=0.8)
+    parser.add_argument("--bias-init", type=float, default=-3.0)
+    parser.add_argument("--bias-sigma", type=float, default=1.0)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--log-every", type=int, default=20)
@@ -209,7 +307,12 @@ def main() -> None:
         records = records[::step][: args.pool_size]
     if not records:
         raise ValueError("no training records")
-    log(f"eligible records={len(records)}")
+    frames_index = None
+    if args.video_memory:
+        if not args.memory_index:
+            raise ValueError("--video-memory requires --memory-index")
+        frames_index = json.load(open(args.memory_index, encoding="utf-8"))
+    log(f"eligible records={len(records)} video_memory={bool(frames_index)}")
 
     raw = np.stack([features_of(record) for record in records]).astype(np.float32)
     if not np.isfinite(raw).all():
@@ -217,17 +320,20 @@ def main() -> None:
     mean, std = raw.mean(axis=0), np.maximum(raw.std(axis=0), 1e-6)
     feats = torch.from_numpy((raw - mean) / std)
 
-    priors = torch.from_numpy(
-        np.stack([traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32)) for record in records])
-    )
-    noises = torch.from_numpy(
-        np.stack(
-            [
-                np.random.RandomState(int(record["token"][:8], 16) % (2**31)).randn(H, 3).astype(np.float32)
-                for record in records
-            ]
+    priors = {
+        record["token"]: torch.from_numpy(
+            traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32))
         )
-    )
+        for record in records
+    }
+    noises = {
+        record["token"]: torch.from_numpy(
+            np.random.RandomState(int(record["token"][:8], 16) % (2**31))
+            .randn(H, 3)
+            .astype(np.float32)
+        )
+        for record in records
+    }
 
     places = sorted({record["place"] for record in records})
     val_places = set(places[::5])
@@ -240,14 +346,19 @@ def main() -> None:
     if args.checkpoint:
         cfg.checkpoint = args.checkpoint
     host = SimWAMHost(cfg).load()
-    model = host._model
-    for parameter in model.parameters():
+    for parameter in host._model.parameters():
         parameter.requires_grad_(False)
     log("model ready (frozen)")
 
-    latent_cache = LatentCache(host, args.latent_cache or os.path.join(args.out, "latents"), args.threads)
+    latent_dir = args.latent_cache or os.path.join(args.out, "latents")
+    latent_cache = LatentCache(host, latent_dir, args.threads)
+    clip_cache = (
+        MemoryClipCache(host, os.path.join(latent_dir, "memory"), frames_index, args.threads)
+        if frames_index is not None
+        else None
+    )
 
-    gate = PolicyGate(raw.shape[1]).to(device=host.cfg.device)
+    gate = PolicyGate(raw.shape[1], bool(frames_index), args.bias_init).to(device=host.cfg.device)
     gate.set_stats(mean, std)
     optimizer = torch.optim.Adam(gate.parameters(), lr=args.lr)
 
@@ -257,51 +368,56 @@ def main() -> None:
             order = np.random.RandomState(args.seed + epoch).permutation(len(train_index))
             take = args.epoch_samples or len(train_index)
             order = order[: min(take, len(order))]
-            rewards, alphas = [], []
+            rewards, alphas, biases = [], [], []
             for start in range(0, len(order), args.batch):
                 chunk = [train_index[i] for i in order[start : start + args.batch]]
                 batch_records = [records[i] for i in chunk]
                 latents = latent_cache.get_many(batch_records)
-                context, mask = build_context(host, batch_records)
-                prior = priors[chunk].to(device=host.cfg.device, dtype=torch.bfloat16)
-                noise = noises[chunk].to(device=host.cfg.device, dtype=torch.bfloat16)
+                clips = clip_cache.get_many(batch_records) if clip_cache is not None else None
 
-                mu = gate.mu(feats[chunk].to(host.cfg.device))
-                eps = torch.randn(len(chunk), device=host.cfg.device)
-                z = mu + args.policy_sigma * eps
+                alpha_mu, bias_mu = gate(feats[chunk].to(host.cfg.device))
+                eps_a = torch.randn(len(chunk), device=host.cfg.device)
+                z = alpha_mu + args.policy_sigma * eps_a
                 alpha = torch.sigmoid(z)
-                with torch.no_grad():
-                    actions = sample_action_from_mix(
-                        model,
-                        image_latents=latents,
-                        context=context,
-                        context_mask=mask,
-                        prior=prior,
-                        noise=noise,
-                        alpha=alpha,
-                        steps=args.steps,
-                    ).float().cpu().numpy()
-                trajs = actions_to_traj(actions)
+                if bias_mu is None:
+                    bias = None
+                else:
+                    eps_b = torch.randn(len(chunk), device=host.cfg.device)
+                    bias = bias_mu + args.bias_sigma * eps_b
+                actions = sample_actions(
+                    host,
+                    batch_records,
+                    latents,
+                    clips,
+                    priors,
+                    noises,
+                    alpha,
+                    bias,
+                    args.steps,
+                )
                 scores = pool.score(
                     [
                         (record["log"], record["token"], traj)
-                        for record, traj in zip(batch_records, trajs)
+                        for record, traj in zip(batch_records, actions_to_traj(actions))
                     ]
                 )
                 rewards.extend(scores)
                 alphas.extend(alpha.detach().float().cpu().tolist())
+                if bias is not None:
+                    biases.extend(bias.detach().float().cpu().tolist())
                 rewards_np = np.asarray(scores)
                 valid = np.isfinite(rewards_np)
                 if not valid.any():
                     continue
-                # Batch mean reward as the baseline: no extra sampling, and the
-                # advantage is still centred per update.
                 advantage = np.where(valid, rewards_np - np.nanmean(rewards_np), 0.0)
                 scale = float(np.std(advantage[valid])) + 1e-6
-                # Score function: z is the sampled action, so it must be detached.
-                # With z = mu + sigma * eps attached, autograd would see
-                # log N(z; mu, sigma) as constant in mu and produce a zero gradient.
-                logp = torch.distributions.Normal(mu, args.policy_sigma).log_prob(z.detach())
+                # Score function: sampled latents must be detached, otherwise
+                # log N(z; mu, sigma) is constant in mu and the gradient vanishes.
+                logp = torch.distributions.Normal(alpha_mu, args.policy_sigma).log_prob(z.detach())
+                if bias_mu is not None:
+                    logp = logp + torch.distributions.Normal(bias_mu, args.bias_sigma).log_prob(
+                        bias.detach()
+                    )
                 loss = -torch.sum(
                     torch.as_tensor(advantage / scale, device=logp.device, dtype=logp.dtype) * logp
                 )
@@ -310,43 +426,58 @@ def main() -> None:
                 torch.nn.utils.clip_grad_norm_(gate.parameters(), 1.0)
                 optimizer.step()
                 if (start // args.batch + 1) % args.log_every == 0:
+                    extra = f" bias={np.mean(biases):.2f}" if biases else ""
                     log(
                         f"epoch {epoch + 1} batch {start // args.batch + 1} "
-                        f"reward={np.nanmean(rewards_np):.3f} alpha={np.mean(alphas):.3f}"
+                        f"reward={np.nanmean(rewards_np):.3f} alpha={np.mean(alphas):.3f}{extra}"
                     )
             history.append(
                 {
                     "epoch": epoch + 1,
                     "reward": round(float(np.nanmean(rewards)), 4),
                     "alpha_mean": round(float(np.mean(alphas)), 3),
+                    "bias_mean": round(float(np.mean(biases)), 3) if biases else None,
                     "samples": len(rewards),
                 }
             )
             log(f"epoch {epoch + 1}/{args.epochs} {history[-1]}")
 
         validation = evaluate(
-            host, records, val_index, latent_cache, pool, gate, feats, priors, noises, args
+            host, records, val_index, latent_cache, clip_cache, priors, noises, pool, gate, feats, args
         )
     log(f"val {validation}")
 
+    weight = gate.linear.weight.detach().cpu().numpy()
     out_gate = AlphaGate(
-        w=gate.linear.weight.detach().cpu().numpy().reshape(-1),
-        b=float(gate.linear.bias.detach().cpu()),
+        w=weight[0],
+        b=float(gate.linear.bias.detach().cpu()[0]),
         mean=mean,
         std=std,
         steps=args.steps,
     )
     out_gate.save(os.path.join(args.out, "alpha.npz"))
+    if frames_index is not None:
+        np.savez(
+            os.path.join(args.out, "video_gate.npz"),
+            kind=np.array(["video_bias"]),
+            w=weight[1],
+            b=float(gate.linear.bias.detach().cpu()[1]),
+            mean=mean,
+            std=std,
+        )
 
     alpha_all = out_gate.predict_alpha(raw)
+    bias_all = None
+    if frames_index is not None:
+        bias_all = ((raw - mean) / std) @ weight[1] + float(gate.linear.bias.detach().cpu()[1])
     by_exposure = {}
     for lo, hi in EXPOSURE_BUCKETS:
         subset = [i for i, record in enumerate(records) if lo <= record["exposure"] <= hi]
         if subset:
-            by_exposure[f"{lo}-{hi if hi < 10**9 else 'inf'}"] = {
-                "n": len(subset),
-                "alpha_mean": round(float(np.mean(alpha_all[subset])), 3),
-            }
+            entry = {"n": len(subset), "alpha_mean": round(float(np.mean(alpha_all[subset])), 3)}
+            if bias_all is not None:
+                entry["bias_mean"] = round(float(np.mean(bias_all[subset])), 3)
+            by_exposure[f"{lo}-{hi if hi < 10**9 else 'inf'}"] = entry
     summary = {
         "records": len(records),
         "train_pool": len(train_index),
@@ -358,6 +489,8 @@ def main() -> None:
         "epoch_samples": args.epoch_samples or len(train_index),
         "lr": args.lr,
         "policy_sigma": args.policy_sigma,
+        "bias_sigma": args.bias_sigma,
+        "video_memory": bool(frames_index),
         "history": history,
         "val_pdms": validation,
         "alpha_weights": {
@@ -366,53 +499,59 @@ def main() -> None:
         "alpha_bias": round(out_gate.b, 4),
         "alpha_by_exposure": by_exposure,
     }
+    if frames_index is not None:
+        summary["video_weights"] = {
+            name: round(float(value), 4) for name, value in zip(FEATURE_NAMES, weight[1])
+        }
+        summary["video_bias"] = round(float(gate.linear.bias.detach().cpu()[1]), 4)
     with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as handle:
         json.dump(summary, handle, indent=1)
     log(json.dumps(summary, indent=1))
 
 
-def evaluate(host, records, index, latent_cache, pool, gate, feats, priors, noises, args) -> dict:
-    """PDMS of the learned policy and fixed references on held-out places."""
+def evaluate(host, records, index, latent_cache, clip_cache, priors, noises, pool, gate, feats, args) -> dict:
+    """PDMS of the learned gates and fixed references on held-out places."""
     if not index:
         return {}
-    gate_alpha = torch.sigmoid(gate.mu(feats[index].to(host.cfg.device))).detach().cpu().numpy()
+    alpha_mu, bias_mu = gate(feats[index].to(host.cfg.device))
+    gate_alpha = torch.sigmoid(alpha_mu).detach().cpu().numpy()
+    gate_bias = bias_mu.detach().cpu().numpy() if bias_mu is not None else None
+    policies = [("policy", gate_alpha, gate_bias)]
+    policies.append(("action_only", gate_alpha, None))
+    policies.append(("replay", np.ones(len(index)), None))
     table = {}
-    for name, values in (
-        ("policy", gate_alpha),
-        ("alpha0.6", np.full(len(index), 0.6)),
-        ("alpha1.0", np.full(len(index), 1.0)),
-    ):
+    for name, alpha_values, bias_values in policies:
         scores = []
         for start in range(0, len(index), args.batch):
             chunk = index[start : start + args.batch]
             batch_records = [records[i] for i in chunk]
             latents = latent_cache.get_many(batch_records)
-            context, mask = build_context(host, batch_records)
+            clips = clip_cache.get_many(batch_records) if bias_values is not None else None
             alpha = torch.as_tensor(
-                values[start : start + len(chunk)], device=host.cfg.device, dtype=torch.float32
+                alpha_values[start : start + len(chunk)], device=host.cfg.device, dtype=torch.float32
             )
-            with torch.no_grad():
-                actions = sample_action_from_mix(
-                    host._model,
-                    image_latents=latents,
-                    context=context,
-                    context_mask=mask,
-                    prior=priors[chunk].to(device=host.cfg.device, dtype=torch.bfloat16),
-                    noise=noises[chunk].to(device=host.cfg.device, dtype=torch.bfloat16),
-                    alpha=alpha,
-                    steps=args.steps,
-                ).float().cpu().numpy()
-            trajs = actions_to_traj(actions)
+            bias = (
+                torch.as_tensor(
+                    bias_values[start : start + len(chunk)], device=host.cfg.device, dtype=torch.float32
+                )
+                if bias_values is not None
+                else None
+            )
+            actions = sample_actions(
+                host, batch_records, latents, clips, priors, noises, alpha, bias, args.steps
+            )
             scores.extend(
                 pool.score(
                     [
                         (record["log"], record["token"], traj)
-                        for record, traj in zip(batch_records, trajs)
+                        for record, traj in zip(batch_records, actions_to_traj(actions))
                     ]
                 )
             )
         table[name] = round(float(np.nanmean(scores)), 4)
     table["alpha_mean"] = round(float(np.mean(gate_alpha)), 3)
+    if gate_bias is not None:
+        table["bias_mean"] = round(float(np.mean(gate_bias)), 3)
     table["n"] = len(index)
     return table
 
