@@ -21,6 +21,7 @@ import torch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from dcrm.eval.pdm_pool import PdmPool, build_pdm_scorer
 from dcrm.rollout import infer_action_with_prior
 from dcrm.rfwm.familiarity.gate import AlphaGate
 from scripts.gate_pdm import (
@@ -29,7 +30,6 @@ from scripts.gate_pdm import (
     H,
     N_SAMPLES,
     action_to_traj,
-    build_metric_cache_helpers,
     features_of,
     load_model,
     stratified_sample,
@@ -52,6 +52,7 @@ def main() -> None:
     parser.add_argument("--alphas", default="0.3,0.6,0.9,1.0")
     parser.add_argument("--seeds", type=int, default=4)
     parser.add_argument("--steps", type=int, default=10)
+    parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -66,80 +67,87 @@ def main() -> None:
     alphas = [float(part) for part in args.alphas.split(",") if part.strip()]
 
     host = load_model(prompt=FIXED_PROMPT, checkpoint=args.checkpoint)
-    scorer = build_metric_cache_helpers(args.split)
+    # The main-process scorer warms each metric cache sequentially; policy
+    # scores then run in the pool without two workers racing on one token.
+    scorer = build_pdm_scorer(args.split)
     model = host._model
     gate = AlphaGate.load(args.alpha_model) if args.alpha_model else None
     log(f"ready records={len(records)} alphas={alphas} seeds={args.seeds}")
 
     rows = []
-    for number, record in enumerate(records):
-        image = host._preprocess(record["path"])
-        proprio = torch.from_numpy(
-            np.concatenate(
-                [
-                    np.asarray(record["ego"], dtype=np.float32),
-                    np.asarray(record["command"], dtype=np.float32),
-                ]
-            )
-        ).to(device=host.cfg.device)
-        context = host._context[None]
-        context_mask = host._context_mask[None]
-        prior = torch.from_numpy(traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32)))
+    with PdmPool(args.split, workers=args.workers) as pool:
+        for number, record in enumerate(records):
+            image = host._preprocess(record["path"])
+            proprio = torch.from_numpy(
+                np.concatenate(
+                    [
+                        np.asarray(record["ego"], dtype=np.float32),
+                        np.asarray(record["command"], dtype=np.float32),
+                    ]
+                )
+            ).to(device=host.cfg.device)
+            context = host._context[None]
+            context_mask = host._context_mask[None]
+            prior = torch.from_numpy(traj_to_action(np.asarray(record["mem_traj"], dtype=np.float32)))
 
-        with torch.no_grad():
-            base = np.asarray(
-                model.infer_action(
-                    prompt=None,
-                    input_image=image,
-                    action_horizon=H,
-                    proprio=proprio,
-                    context=context,
-                    context_mask=context_mask,
-                    num_inference_steps=BASE_STEPS,
-                    seed=0,
-                    num_samples=N_SAMPLES,
-                )["action"],
-                dtype=np.float32,
-            )
-        base_scores = [
-            scorer.score(record["log"], record["token"], action_to_traj(item)) for item in base
-        ]
-        row = {
-            "token": record["token"],
-            "exposure": record["exposure"],
-            "base": float(np.mean(base_scores)),
-        }
-        policies = {f"alpha{alpha:g}": alpha for alpha in alphas}
-        if gate is not None:
-            policies["policy"] = float(gate.predict_alpha(features_of(record)[None, :])[0])
-        for name, alpha in policies.items():
-            scores = []
-            for seed in range(args.seeds):
-                with torch.no_grad():
-                    action = np.asarray(
-                        infer_action_with_prior(
-                            model,
-                            image,
-                            context,
-                            context_mask,
-                            priors=[prior],
-                            start_sigmas=[1.0 - alpha],
-                            steps=args.steps,
-                            proprio=proprio,
-                            seed=seed,
-                        )[0].float().cpu(),
-                        dtype=np.float32,
-                    )
-                scores.append(scorer.score(record["log"], record["token"], action_to_traj(action)))
-            row[name] = float(np.mean(scores))
-            row[f"{name}_alpha"] = alpha
-        rows.append(row)
-        with open(os.path.join(args.out, f"{record['token']}.json"), "w", encoding="utf-8") as handle:
-            json.dump(row, handle)
-        summary = {"n": len(rows), "base": round(float(np.mean([r["base"] for r in rows])), 4)}
-        for name in policies:
-            summary[name] = round(float(np.mean([r[name] for r in rows])), 4)
-        log(f"{number + 1}/{len(records)} {summary}")
+            with torch.no_grad():
+                base = np.asarray(
+                    model.infer_action(
+                        prompt=None,
+                        input_image=image,
+                        action_horizon=H,
+                        proprio=proprio,
+                        context=context,
+                        context_mask=context_mask,
+                        num_inference_steps=BASE_STEPS,
+                        seed=0,
+                        num_samples=N_SAMPLES,
+                    )["action"],
+                    dtype=np.float32,
+                )
+            base_scores = [
+                scorer.score(record["log"], record["token"], action_to_traj(item)) for item in base
+            ]
+            row = {
+                "token": record["token"],
+                "exposure": record["exposure"],
+                "base": float(np.mean(base_scores)),
+            }
+            policies = {f"alpha{alpha:g}": alpha for alpha in alphas}
+            if gate is not None:
+                policies["policy"] = float(gate.predict_alpha(features_of(record)[None, :])[0])
+            requests, names = [], []
+            for name, alpha in policies.items():
+                for seed in range(args.seeds):
+                    with torch.no_grad():
+                        action = np.asarray(
+                            infer_action_with_prior(
+                                model,
+                                image,
+                                context,
+                                context_mask,
+                                priors=[prior],
+                                start_sigmas=[1.0 - alpha],
+                                steps=args.steps,
+                                proprio=proprio,
+                                seed=seed,
+                            )[0].float().cpu(),
+                            dtype=np.float32,
+                        )
+                    requests.append((record["log"], record["token"], action_to_traj(action)))
+                    names.append(name)
+            scores = pool.score(requests)
+            for name, alpha in policies.items():
+                values = [score for score, key in zip(scores, names) if key == name]
+                row[name] = float(np.nanmean(values))
+                row[f"{name}_alpha"] = alpha
+            rows.append(row)
+            with open(os.path.join(args.out, f"{record['token']}.json"), "w", encoding="utf-8") as handle:
+                json.dump(row, handle)
+            summary = {"n": len(rows), "base": round(float(np.mean([r["base"] for r in rows])), 4)}
+            for name in policies:
+                summary[name] = round(float(np.mean([r[name] for r in rows])), 4)
+            log(f"{number + 1}/{len(records)} {summary}")
 
     names = [key for key in rows[0] if key.startswith(("alpha", "policy")) and not key.endswith("_alpha")]
     summary = {"n": len(rows), "seeds": args.seeds, "steps": args.steps}

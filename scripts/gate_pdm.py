@@ -22,7 +22,6 @@ import argparse
 import json
 import math
 import os
-import pickle
 import sys
 import time
 from pathlib import Path
@@ -31,12 +30,8 @@ import numpy as np
 import torch
 
 from dcrm.eval.metrics import ade as trajectory_ade
-from dcrm.paths import (
-    NAVSIM_DATA_ROOT,
-    NAVSIM_METRIC_CACHE,
-    NAVSIM_V1_ROOT,
-    SIMWAM_SRC,
-)
+from dcrm.eval.pdm_pool import build_pdm_scorer
+from dcrm.paths import NAVSIM_V1_ROOT, SIMWAM_SRC
 from dcrm.rfwm.familiarity.gate import AlphaGate, LogisticGate
 
 sys.path.insert(0, NAVSIM_V1_ROOT)
@@ -95,14 +90,6 @@ def action_to_traj(action: np.ndarray) -> np.ndarray:
     x = (action[:, 0] + 1.0) / 2.0 * 66.74 - 1.57
     y = (action[:, 1] + 1.0) / 2.0 * 42.0 - 19.68
     return np.stack([x, y], axis=-1)
-
-
-def waypoints_to_poses(waypoints: np.ndarray) -> np.ndarray:
-    w = np.asarray(waypoints, dtype=np.float64)
-    prev = np.vstack([np.zeros((1, 2)), w[:-1]])
-    delta = w - prev
-    heading = np.arctan2(delta[:, 1], delta[:, 0])
-    return np.concatenate([w, heading[:, None]], axis=1).astype(np.float32)
 
 
 def build_visits(place_info: dict, index: dict, frames_by_token: dict) -> list[dict]:
@@ -337,74 +324,6 @@ def stratified_sample(records: list[dict], limit: int) -> list[dict]:
     return picked
 
 
-def build_metric_cache_helpers(split: str):
-    os.environ.setdefault("NUPLAN_MAPS_ROOT", os.path.join(NAVSIM_DATA_ROOT, "maps"))
-    from navsim.common.dataclasses import SceneFilter, SensorConfig, Trajectory
-    from navsim.common.dataloader import SceneLoader
-    from navsim.evaluate.pdm_score import pdm_score
-    from navsim.planning.metric_caching.metric_cache_processor import MetricCacheProcessor
-    from navsim.planning.scenario_builder.navsim_scenario import NavSimScenario
-    from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_scorer import PDMScorer
-    from navsim.planning.simulation.planner.pdm_planner.simulation.pdm_simulator import PDMSimulator
-    from nuplan.planning.simulation.trajectory.trajectory_sampling import TrajectorySampling
-
-    meta = os.path.join(NAVSIM_DATA_ROOT, "navsim_logs", split)
-    maps = os.path.join(NAVSIM_DATA_ROOT, "maps")
-    sampling = TrajectorySampling(num_poses=H, interval_length=0.5)
-    simulator = PDMSimulator(sampling)
-    scorer = PDMScorer(sampling)
-    processor = MetricCacheProcessor(cache_path=NAVSIM_METRIC_CACHE, force_feature_computation=False)
-
-    class Scorer:
-        def __init__(self):
-            self._loader = None
-            self._tokens = set()
-
-        def _ensure(self, log_name: str, token: str):
-            if self._loader is None or log_name not in self._loader_logs:
-                scene_filter = SceneFilter(
-                    num_history_frames=4,
-                    num_future_frames=10,
-                    frame_interval=1,
-                    has_route=True,
-                    log_names=[log_name],
-                )
-                self._loader = SceneLoader(
-                    data_path=Path(meta),
-                    sensor_blobs_path=None,
-                    scene_filter=scene_filter,
-                    sensor_config=SensorConfig.build_no_sensors(),
-                )
-                self._loader_logs = {log_name}
-                self._tokens = set(self._loader.tokens)
-
-        def score(self, log_name: str, token: str, waypoints: np.ndarray) -> float:
-            self._ensure(log_name, token)
-            if token not in self._tokens:
-                raise KeyError(token)
-            scene = self._loader.get_scene_from_token(token)
-            scenario = NavSimScenario(scene, map_root=maps, map_version="nuplan-maps-v1.0")
-            processor.compute_metric_cache(scenario)
-            hits = list(Path(NAVSIM_METRIC_CACHE).rglob(f"{token}/metric_cache.pkl"))
-            if not hits:
-                raise RuntimeError(f"metric cache missing for {token}")
-            import lzma
-
-            with open(hits[0], "rb") as handle:
-                metric_cache = pickle.loads(lzma.decompress(handle.read()))
-            poses = waypoints_to_poses(np.asarray(waypoints, dtype=np.float32))
-            result = pdm_score(
-                metric_cache,
-                Trajectory(poses=poses, trajectory_sampling=sampling),
-                sampling,
-                simulator,
-                scorer,
-            )
-            return float(result.score)
-
-    return Scorer()
-
-
 def load_model(size=(384, 672), prompt: str = FIXED_PROMPT, checkpoint: str = ""):
     from dcrm.host import SimWAMHost, SimWAMHostConfig
 
@@ -425,7 +344,7 @@ def open_host_scorer(args):
         prompt="" if args.no_text_encoder else args.prompt,
         checkpoint=args.checkpoint,
     )
-    scorer = build_metric_cache_helpers(args.split)
+    scorer = build_pdm_scorer(args.split)
     log(f"model+scorer ready records={args.limit or 'all'}")
     return host, scorer
 

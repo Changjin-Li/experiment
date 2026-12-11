@@ -28,6 +28,7 @@ import torch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from dcrm.eval.pdm_pool import build_pdm_scorer
 from dcrm.rollout.joint import sample_action_with_memory_kv
 from dcrm.rollout.kv import encode_clip_latents, prefill_video_kv
 from dcrm.rfwm.familiarity.gate import AlphaGate
@@ -37,7 +38,6 @@ from scripts.gate_pdm import (
     H,
     N_SAMPLES,
     action_to_traj,
-    build_metric_cache_helpers,
     features_of,
     load_model,
     stratified_sample,
@@ -86,7 +86,7 @@ def main() -> None:
     biases = [float(part) for part in args.video_bias.split(",") if part.strip()]
 
     host = load_model(prompt=FIXED_PROMPT, checkpoint=args.checkpoint)
-    scorer = build_metric_cache_helpers(args.split)
+    scorer = build_pdm_scorer(args.split)
     model = host._model
     gate = AlphaGate.load(args.alpha_model) if args.alpha_model else None
     log(f"ready records={len(records)} biases={biases}")
