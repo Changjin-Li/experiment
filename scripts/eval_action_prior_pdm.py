@@ -64,7 +64,6 @@ from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_scorer import PD
 from navsim.planning.simulation.planner.pdm_planner.simulation.pdm_simulator import PDMSimulator
 from nuplan.planning.simulation.trajectory.trajectory_sampling import TrajectorySampling
 
-from dcrm.adapters.openscene import ObservedFrame
 from dcrm.eval.metrics import ade as trajectory_ade
 from dcrm.host import SimWAMHost, SimWAMHostConfig
 from dcrm.rollout import infer_action_with_prior
@@ -231,8 +230,6 @@ def main() -> None:
                 raise RuntimeError("metric cache missing")
 
             fr = frames_by_token[(s["log"], s["token"])]
-            recs = records(s["log"])
-            i = int(fr["i"])
             image = host._preprocess(fr["path"])
             ego8 = np.concatenate([np.asarray(fr["ego"], dtype=np.float32), np.asarray(fr["cmd"], dtype=np.float32)])
             proprio = torch.from_numpy(ego8).to(device=device)

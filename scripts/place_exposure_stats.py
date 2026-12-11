@@ -11,12 +11,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import time
 from datetime import datetime, timezone
 
 
-from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
+from dcrm.data import NavsimSceneSource, load_scene_filter, split_spec
 from dcrm.experiments.provenance import save_json
 from dcrm.paths import result_path
 from dcrm.rfwm.route.matcher import grid_place_id

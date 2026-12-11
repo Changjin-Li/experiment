@@ -14,7 +14,7 @@ To wire SimWAM:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, Protocol, Sequence
 
 import numpy as np

@@ -9,13 +9,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 
 
-from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
+from dcrm.data import NavsimSceneSource, load_scene_filter, split_spec
 from dcrm.experiments.provenance import save_json
 from dcrm.paths import clip_index_path, place_index_path
 from dcrm.rfwm.route.matcher import grid_place_id

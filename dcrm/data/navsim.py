@@ -25,7 +25,6 @@ from dcrm.data.devkit import (
     NavsimVersion,
     SplitSpec,
     devkit_root,
-    load_scene_filter,
     make_scene_filter,
     make_scene_loader,
     make_sensor_config,

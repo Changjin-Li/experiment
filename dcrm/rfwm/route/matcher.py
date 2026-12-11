@@ -7,7 +7,7 @@ map-free fallback that is stable across logs in the same city.
 
 from __future__ import annotations
 
-from typing import Callable, List, Sequence
+from typing import List, Sequence
 
 import numpy as np
 

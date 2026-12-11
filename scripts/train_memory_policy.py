@@ -19,13 +19,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import sys
 
 import numpy as np
 
 
-from dcrm.data.navsim import NavsimSceneSource, load_scene_filter, split_spec
+from dcrm.data import NavsimSceneSource, load_scene_filter, split_spec
 from dcrm.eval.metrics import ade_fde
 from dcrm.experiments.config import apply_defaults
 from dcrm.experiments.memory import (
