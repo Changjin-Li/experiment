@@ -72,6 +72,7 @@ def summarize(rows: list[dict], names: list[str], partial: bool) -> dict:
             "wins": int((delta > 0).sum()),
             "losses": int((delta < 0).sum()),
             "n": int(valid.sum()),
+            "nan": int((~np.isfinite(values)).sum()),
         }
         if name == "memory":
             out["policies"][name]["alpha_mean"] = round(float(np.mean([row["alpha"] for row in rows])), 3)

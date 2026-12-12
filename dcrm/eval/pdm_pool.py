@@ -142,6 +142,12 @@ def _score_item(item) -> float:
         return _WORKER_SCORER.score(log_name, token, waypoints)
     except KeyError:
         return float("nan")
+    except Exception as error:
+        # A single damaged scene file (e.g. a corrupt map gpkg) previously raised
+        # through mp.Pool.map and aborted a whole evaluation, so it is reported
+        # and scored as NaN instead.
+        print(f"[pdm] {token} unscored: {type(error).__name__}: {error}", flush=True)
+        return float("nan")
 
 
 class PdmPool:
