@@ -12,7 +12,7 @@ from typing import Optional, Sequence, Tuple
 
 import torch
 
-from .kv import VideoKV
+from .kv import VideoKV, prefill_video_kv
 
 
 @torch.no_grad()
@@ -119,6 +119,7 @@ def denoise_joint_with_memory(
     adapter=None,
     init_latents_video: Optional[torch.Tensor] = None,
     start_sigma: Optional[float] = None,
+    context_latents: Optional[torch.Tensor] = None,
 ):
     """Jointly denoise video and one action sample, with optional video memory.
 
@@ -127,6 +128,11 @@ def denoise_joint_with_memory(
     of Gaussian noise; ``start_sigma`` then defines the diffusion level to
     integrate from (e.g. 0.3 for a few-step fast path).  Returns
     ``{"action": [T,3], "latents_video": [...], "latents_action": [...]}``.
+
+    ``context_latents`` is the earlier visit's latent clip ``[1, C, T, h, w]``:
+    it is prefilled once at timestep 0 and appended as fixed context columns, so
+    the generated video -- and therefore the action that attends it -- is built
+    with the remembered scene in view.
     """
     ve = model.video_expert
     ae = model.action_expert
@@ -134,6 +140,8 @@ def denoise_joint_with_memory(
     device = first_frame_latents.device
     dtype = first_frame_latents.dtype
     active = [m for m in (memory or []) if m is not None and m.gate > 0.0]
+    if context_latents is not None:
+        active = active + [prefill_video_kv(model, context_latents, context, context_mask)]
 
     latent_t = (num_frames - 1) // vae.temporal_downsample_factor + 1
     latent_h = height // vae.upsampling_factor

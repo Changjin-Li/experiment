@@ -8,8 +8,12 @@ Conditions (all share the same current frame and seed):
   timestep 0 and appended as fixed attention context, so every generated frame
   can attend it while the clip itself is never updated.
 
+This is the "unfamiliar scene starts from noise, familiar scene starts from the
+remembered clip" contrast, measured on the world model's own rollout.
+
 Metrics per sample: future-latent rel-L2 / cosine against the VAE encoding of the
-real clip, decoded last-frame PSNR, a temporal-difference ratio, and wall clock.
+real clip, decoded last-frame PSNR and SSIM, temporal difference, optical-flow
+warp error and wall clock.
 """
 
 from __future__ import annotations
@@ -49,6 +53,41 @@ def log(message: str) -> None:
 def psnr(a: np.ndarray, b: np.ndarray) -> float:
     mse = float(np.mean((a.astype(np.float32) - b.astype(np.float32)) ** 2))
     return float(10.0 * np.log10(255.0**2 / max(mse, 1e-8)))
+
+
+def ssim(a: np.ndarray, b: np.ndarray) -> float:
+    from skimage.metrics import structural_similarity
+
+    return float(structural_similarity(a, b, channel_axis=2, data_range=255))
+
+
+def warp_error(frames: list[Image.Image]) -> float:
+    """Mean photometric error after warping a frame by the flow to the previous one.
+
+    No ground-truth flow is available, so the flow is estimated with Farneback and
+    the residual is used as a temporal-consistency proxy: lower means the generated
+    clip moves coherently instead of flickering.
+    """
+    import cv2
+
+    arrays = [np.asarray(frame, dtype=np.uint8) for frame in frames]
+    residuals = []
+    for index in range(len(arrays) - 1):
+        previous = cv2.cvtColor(arrays[index], cv2.COLOR_RGB2GRAY)
+        current = cv2.cvtColor(arrays[index + 1], cv2.COLOR_RGB2GRAY)
+        flow = cv2.calcOpticalFlowFarneback(
+            previous, current, None, 0.5, 3, 15, 3, 5, 1.2, 0
+        )
+        height, width = previous.shape
+        grid_x, grid_y = np.meshgrid(np.arange(width), np.arange(height))
+        warped = cv2.remap(
+            arrays[index + 1],
+            (grid_x + flow[..., 0]).astype(np.float32),
+            (grid_y + flow[..., 1]).astype(np.float32),
+            cv2.INTER_LINEAR,
+        )
+        residuals.append(float(np.abs(warped.astype(np.float32) - arrays[index]).mean()))
+    return float(np.mean(residuals)) if residuals else 0.0
 
 
 def prepare_frame(host, path: str) -> torch.Tensor:
@@ -196,10 +235,14 @@ def main() -> None:
                         "token": token,
                         "condition": name,
                         "steps": spec["steps"],
+                        "exposure": record.get("exposure"),
+                        "mem_ade": record.get("mem_ade"),
                         "latent_rel_l2": rel_l2(latent, real_latent),
                         "latent_cosine": cosine(latent, real_latent),
                         "last_psnr": psnr(last, real_last),
+                        "last_ssim": ssim(last, real_last),
                         "temporal_diff": temporal_diff(frames),
+                        "warp_error": warp_error(frames),
                         "latency_s": latency,
                     }
                 )
@@ -224,7 +267,9 @@ def main() -> None:
             "latent_rel_l2": round(float(np.mean([row["latent_rel_l2"] for row in subset])), 4),
             "latent_cosine": round(float(np.mean([row["latent_cosine"] for row in subset])), 4),
             "last_psnr": round(float(np.mean([row["last_psnr"] for row in subset])), 3),
+            "last_ssim": round(float(np.mean([row["last_ssim"] for row in subset])), 4),
             "temporal_diff": round(float(np.mean([row["temporal_diff"] for row in subset])), 3),
+            "warp_error": round(float(np.mean([row["warp_error"] for row in subset])), 3),
             "latency_s": round(float(np.mean([row["latency_s"] for row in subset])), 3),
         }
     with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as handle:
