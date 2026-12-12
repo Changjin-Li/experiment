@@ -69,11 +69,13 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=1500)
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--sigmas", default="0.5,0.7,0.85")
+    parser.add_argument("--sigmas", default="", help="unused; the starting level is predicted")
     parser.add_argument("--w-direct", type=float, default=1.0)
     parser.add_argument("--w-cons", type=float, default=1.0)
+    parser.add_argument("--w-level", type=float, default=1.0)
     parser.add_argument("--w-anchor", type=float, default=0.1)
     parser.add_argument("--w-gate", type=float, default=1e-3)
+    parser.add_argument("--w-entropy", type=float, default=1e-2)
     parser.add_argument("--teacher-grad", action="store_true")
     parser.add_argument("--no-warm-cache", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
@@ -84,7 +86,6 @@ def main() -> None:
     os.makedirs(args.out, exist_ok=True)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    sigmas = [float(value) for value in args.sigmas.split(",")]
 
     records = json.load(open(args.records, encoding="utf-8"))[:: args.stride][: args.limit]
     index = json.load(open(args.index, encoding="utf-8"))
@@ -134,7 +135,6 @@ def main() -> None:
     log(f"gate parameters={gate.n_parameters}")
     def load_sample(record) -> dict:
         token = record["token"]
-        first = prepare(host, model, args.latent_cache, "", token, [record["path"]])
         key = positions[(record["log"], record["token"])]
         future = prepare(
             host,
@@ -144,6 +144,9 @@ def main() -> None:
             token,
             clip_paths(index, record["log"], key, args.frames),
         )
+        # The VAE is causal in time, so the 1-frame condition latent equals the
+        # clip's first frame; that is exactly what ``infer_action`` encodes.
+        first = future[:, :, 0:1]
         mem_key = memory_positions[(record["mem_log"], str(record["mem_token"]))]
         memory = prepare(
             host,
@@ -177,49 +180,62 @@ def main() -> None:
         context, context_mask = model._append_proprio_to_context(context, context_mask, proprio)
         return memory, first, future, meta, context, context_mask
 
-    def losses(memory, first, future, meta, context, context_mask, generator):
-        prototype, gate_map = gate(memory, first, meta)
+    def losses(memory, first, future, meta, context, context_mask, generator, sampler):
+        prototype, gate_map, level = gate(memory, first, meta)
         batch = prototype.shape[0]
         scale = max(float(future.float().pow(2).mean()), 1e-6)
         direct = (prototype.float() - future.float()).pow(2).mean() / scale
         anchor = (prototype.float() - memory.float()).pow(2).mean() / scale
-        sigma = torch.tensor(
-            [sigmas[int(torch.randint(len(sigmas), (1,), generator=generator))] for _ in range(batch)],
-            device=device,
-            dtype=torch.float32,
-        )
+        del sampler  # the starting level is now predicted, not sampled
         noise = torch.randn(prototype.shape, generator=generator, device=device, dtype=torch.float32)
-        shrink = sigma.view(batch, 1, 1, 1, 1)
-        x_sigma = (1.0 - shrink) * prototype.float() + shrink * noise
-        x_sigma[:, :, 0:1] = first.float()
-        x_sigma = x_sigma.to(dtype=prototype.dtype)
-        timestep = (sigma * float(model.infer_video_scheduler.num_train_timesteps)).to(
-            dtype=prototype.dtype
-        )
-        velocity = video_velocity(
-            model, x_sigma, timestep, context, context_mask, gradient=args.teacher_grad
-        )
-        x0_hat = x_sigma.float() - shrink * velocity.float()
-        if args.teacher_grad:
-            consistency = (x0_hat - future.float()).pow(2).mean() / scale
-        else:
-            # Stop-gradient teacher: keep its Jacobian out of the estimate and
-            # differentiate the linear part ``(1 - sigma) * prototype`` only.
-            target = (x0_hat - future.float()).detach()
-            linear = (1.0 - shrink) * prototype.float()
-            consistency = 2.0 * (target * linear).mean() / scale
+        content = prototype.new_zeros(batch)
+        target_residual = prototype.new_zeros(batch)
+        for index, value in enumerate(gate.levels.tolist()):
+            sigma = torch.full((batch,), float(value), device=device, dtype=torch.float32)
+            shrink = sigma.view(batch, 1, 1, 1, 1)
+            x_sigma = (1.0 - shrink) * prototype.float() + shrink * noise
+            x_sigma[:, :, 0:1] = first.float()
+            x_sigma = x_sigma.to(dtype=prototype.dtype)
+            timestep = (sigma * float(model.infer_video_scheduler.num_train_timesteps)).to(
+                dtype=prototype.dtype
+            )
+            velocity = video_velocity(
+                model, x_sigma, timestep, context, context_mask, gradient=args.teacher_grad
+            )
+            x0_hat = x_sigma.float() - shrink * velocity.float()
+            error = x0_hat - future.float()
+            target_residual = target_residual + level[:, index] * (
+                error.detach().pow(2).flatten(1).mean(1) / scale
+            )
+            if args.teacher_grad:
+                content = content + level[:, index].detach() * (
+                    error.pow(2).flatten(1).mean(1) / scale
+                )
+            else:
+                # Stop-gradient teacher: differentiate the linear part of the
+                # state, ``(1 - sigma) * prototype``, against the frozen residual.
+                content = content + level[:, index].detach() * (
+                    2.0 * (error.detach() * ((1.0 - shrink) * prototype.float())).flatten(1).mean(1) / scale
+                )
+        consistency = content.mean()
+        level_loss = target_residual.mean()
+        entropy = -(level * torch.log(level.clamp_min(1e-8))).sum(dim=-1).mean()
         total = (
             args.w_direct * direct
             + args.w_cons * consistency
+            + args.w_level * level_loss
             + args.w_anchor * anchor
             + args.w_gate * gate_map.float().mean()
+            - args.w_entropy * entropy
         )
         return total, {
             "direct": float(direct.detach()),
             "cons": float(consistency.detach()),
+            "level": float(level_loss.detach()),
             "anchor": float(anchor.detach()),
             "gate": float(gate_map.float().mean().detach()),
-            "sigma": float(sigma.mean()),
+            "sigma": float(gate.injection_level(level).mean()),
+            "probs": [round(float(value), 3) for value in level.mean(dim=0)],
         }
 
     @torch.no_grad()
@@ -227,22 +243,29 @@ def main() -> None:
         if not validation:
             return {}
         rows = []
+        level_mass = []
         for start in range(0, len(validation), args.batch):
             samples = [load_sample(record) for record in validation[start : start + args.batch]]
             memory, first, future, meta, context, context_mask = collate(samples)
-            prototype, gate_map = gate(memory, first, meta)
-            sigma = torch.full((prototype.shape[0],), 0.7, device=device, dtype=torch.float32)
+            prototype, gate_map, level = gate(memory, first, meta)
+            sigma_hat = gate.injection_level(level)
+            level_mass.append(level.mean(dim=0).cpu().numpy())
             generator = torch.Generator(device=device).manual_seed(args.seed)
             noise = torch.randn(
                 prototype.shape, generator=generator, device=device, dtype=torch.float32
             ).to(dtype=prototype.dtype)
-            shrink = sigma.view(-1, 1, 1, 1, 1)
-            timestep = (sigma * float(model.infer_video_scheduler.num_train_timesteps)).to(
-                dtype=prototype.dtype
-            )
-            for name, candidate in (("memory", memory), ("gate", prototype)):
+            fixed = torch.full_like(sigma_hat, 0.7)
+            for name, candidate, sigma in (
+                ("memory@0.7", memory, fixed),
+                ("gate@0.7", prototype, fixed),
+                ("gate@auto", prototype, sigma_hat),
+            ):
+                shrink = sigma.view(-1, 1, 1, 1, 1)
                 x_sigma = ((1.0 - shrink) * candidate.float() + shrink * noise).to(dtype=candidate.dtype)
                 x_sigma[:, :, 0:1] = first
+                timestep = (sigma * float(model.infer_video_scheduler.num_train_timesteps)).to(
+                    dtype=candidate.dtype
+                )
                 velocity = video_velocity(model, x_sigma, timestep, context, context_mask)
                 estimate = x_sigma.float() - shrink * velocity.float()
                 rows.append(
@@ -252,20 +275,19 @@ def main() -> None:
                             (estimate - future.float()).norm()
                             / max(float(future.float().norm()), 1e-6)
                         ),
-                        "latent_rel_l2": float(
-                            (candidate.float() - future.float()).norm()
-                            / max(float(future.float().norm()), 1e-6)
-                        ),
-                        "gate": float(gate_map.float().mean()),
+                        "sigma": float(sigma.mean()),
                     }
                 )
         summary = {}
-        for name in ("memory", "gate"):
+        for name in ("memory@0.7", "gate@0.7", "gate@auto"):
             subset = [row for row in rows if row["name"] == name]
             summary[name] = {
                 "estimate_rel_l2": round(float(np.mean([row["rel_l2"] for row in subset])), 4),
-                "latent_rel_l2": round(float(np.mean([row["latent_rel_l2"] for row in subset])), 4),
+                "sigma": round(float(np.mean([row["sigma"] for row in subset])), 3),
             }
+        summary["level_mass"] = [
+            round(float(value), 3) for value in np.mean(level_mass, axis=0)
+        ]
         return summary
 
     if not args.no_warm_cache:
@@ -281,17 +303,20 @@ def main() -> None:
         optimizer, max_lr=args.lr, total_steps=args.steps, pct_start=0.1
     )
     generator = torch.Generator(device=device).manual_seed(args.seed)
+    sampler = torch.Generator().manual_seed(args.seed)
     history: list[dict] = []
     best = None
     for step in range(1, args.steps + 1):
         batch = [
-            training[int(torch.randint(len(training), (1,), generator=generator))]
+            training[int(torch.randint(len(training), (1,), generator=sampler))]
             for _ in range(args.batch)
         ]
         memory, first, future, meta, context, context_mask = collate(
             [load_sample(record) for record in batch]
         )
-        total, parts = losses(memory, first, future, meta, context, context_mask, generator)
+        total, parts = losses(
+            memory, first, future, meta, context, context_mask, generator, sampler
+        )
         optimizer.zero_grad(set_to_none=True)
         total.backward()
         torch.nn.utils.clip_grad_norm_(gate.parameters(), 1.0)
@@ -304,7 +329,9 @@ def main() -> None:
             log(
                 f"step {step}/{args.steps} loss={parts['loss']:.4f} "
                 f"direct={parts['direct']:.4f} cons={parts['cons']:.4f} "
-                f"anchor={parts['anchor']:.4f} gate={parts['gate']:.3f}"
+                f"level={parts['level']:.4f} anchor={parts['anchor']:.4f} "
+                f"gate={parts['gate']:.3f} sigma={parts['sigma']:.3f} "
+                f"probs={parts['probs']}"
             )
         if step % args.val_every == 0 or step == args.steps:
             summary = evaluate()
@@ -315,12 +342,11 @@ def main() -> None:
                     "state_dict": gate.state_dict(),
                     "step": step,
                     "validation": summary,
-                    "sigmas": sigmas,
                     "args": vars(args),
                 },
                 os.path.join(args.out, "gate.pt"),
             )
-            score = summary.get("gate", {}).get("estimate_rel_l2")
+            score = summary.get("gate@auto", {}).get("estimate_rel_l2")
             if score is not None and (best is None or score < best):
                 best = score
                 torch.save(

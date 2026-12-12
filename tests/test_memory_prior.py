@@ -27,11 +27,15 @@ def make_inputs(batch: int = 2, dtype=torch.float32):
 def test_identity_at_initialization():
     gate = MemoryPriorGate(MemoryPriorConfig(channels=CHANNELS, frames=FRAMES, hidden=32))
     memory, first, meta = make_inputs()
-    prototype, gate_map = gate(memory, first, meta)
+    prototype, gate_map, level = gate(memory, first, meta)
     assert prototype.shape == memory.shape
     assert torch.allclose(prototype[:, :, 0], first[:, :, 0])
     assert torch.allclose(prototype[:, :, 1:], memory[:, :, 1:], atol=1e-6)
     assert float(gate_map.min()) >= 0.0 and float(gate_map.max()) <= 1.0
+    assert torch.allclose(level.sum(dim=-1), torch.ones(level.shape[0]), atol=1e-5)
+    sigma = gate.injection_level(level)
+    assert float(sigma.min()) >= min(gate.config.levels) - 1e-5
+    assert float(sigma.max()) <= max(gate.config.levels) + 1e-5
 
 
 def test_parameter_budget_is_small_but_not_trivial():
@@ -47,8 +51,9 @@ def test_gradients_reach_every_parameter():
         gate.delta.weight.normal_(0.0, 1e-3)
     memory, first, meta = make_inputs()
     meta = torch.randn_like(meta)
-    prototype, _ = gate(memory, first, meta)
-    (prototype[:, :, 1:] - 1.0).pow(2).mean().backward()
+    prototype, _, level = gate(memory, first, meta)
+    loss = (prototype[:, :, 1:] - 1.0).pow(2).mean() + level.pow(2).mean()
+    loss.backward()
     missing = [
         name
         for name, parameter in gate.named_parameters()
@@ -60,9 +65,10 @@ def test_gradients_reach_every_parameter():
 def test_bf16_input_roundtrip():
     gate = MemoryPriorGate(MemoryPriorConfig(channels=CHANNELS, frames=FRAMES, hidden=32))
     memory, first, meta = make_inputs(dtype=torch.bfloat16)
-    prototype, gate_map = gate(memory, first, meta)
+    prototype, gate_map, level = gate(memory, first, meta)
     assert prototype.dtype == torch.bfloat16
     assert gate_map.dtype == torch.float32
+    assert level.dtype == torch.float32
 
 
 def test_meta_features():

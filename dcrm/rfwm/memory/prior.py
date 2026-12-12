@@ -33,6 +33,10 @@ META_NAMES = (
     "accel",
 )
 
+# Candidate starting noise levels the level head chooses among.  1.0 is pure
+# noise (the memory is ignored), small values keep most of the remembered clip.
+LEVELS = (0.5, 0.7, 0.85, 1.0)
+
 
 @dataclass
 class MemoryPriorConfig:
@@ -42,6 +46,7 @@ class MemoryPriorConfig:
     frames: int = 3
     hidden: int = 128
     meta_dim: int = len(META_NAMES)
+    levels: Tuple[float, ...] = LEVELS
 
 
 def meta_features(record: Dict) -> np.ndarray:
@@ -91,6 +96,15 @@ class MemoryPriorGate(nn.Module):
     features ``meta`` ``[B, meta_dim]``.  The output has the same shape as
     ``z_mem`` with frame 0 replaced by ``z_first``, which is what the frozen
     model treats as the condition frame.
+
+    Two gates are predicted from the same trunk:
+
+    * ``gate`` ``[B, C, T, h, w]`` -- per-site trust map on the residual, i.e.
+      *which content* of the memory needs correcting;
+    * ``level`` ``[B, K]`` -- a distribution over the starting noise levels, i.e.
+      *how much memory to keep* at all.  How familiar the scene looks decides
+      this, so it cannot be a fixed constant: a low-familiarity retrieval should
+      fall back towards pure noise instead of being copy-pasted into the ODE.
     """
 
     def __init__(self, config: Optional[MemoryPriorConfig] = None) -> None:
@@ -105,12 +119,20 @@ class MemoryPriorGate(nn.Module):
         self.delta = nn.Conv3d(hidden, channels, 1)
         self.gate_channel = nn.Conv3d(hidden, channels, 1)
         self.gate_spatial = nn.Conv3d(hidden, 1, 1)
+        self.level_head = nn.Sequential(
+            nn.Linear(hidden, 64),
+            nn.SiLU(),
+            nn.Linear(64, len(self.config.levels)),
+        )
         nn.init.zeros_(self.delta.weight)
         nn.init.zeros_(self.delta.bias)
+        self.register_buffer(
+            "levels", torch.tensor(self.config.levels, dtype=torch.float32), persistent=False
+        )
 
     def forward(
         self, z_mem: torch.Tensor, z_first: torch.Tensor, meta: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         dtype = z_mem.dtype
         memory = z_mem.float()
         condition = z_first.float().expand(-1, -1, memory.shape[2], -1, -1)
@@ -122,7 +144,13 @@ class MemoryPriorGate(nn.Module):
         gate = torch.sigmoid(self.gate_channel(x) + self.gate_spatial(x))
         prototype = memory + gate * delta
         prototype = torch.cat([z_first.float(), prototype[:, :, 1:]], dim=2)
-        return prototype.to(dtype=dtype), gate
+        pooled = x.mean(dim=(2, 3, 4))
+        level = torch.softmax(self.level_head(pooled), dim=-1)
+        return prototype.to(dtype=dtype), gate, level
+
+    def injection_level(self, level: torch.Tensor) -> torch.Tensor:
+        """Expected starting noise level ``sigma_hat`` per sample, shape ``[B]``."""
+        return (level.float() * self.levels.to(level.device)).sum(dim=-1)
 
     @property
     def n_parameters(self) -> int:

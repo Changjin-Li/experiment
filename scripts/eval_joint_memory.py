@@ -64,6 +64,8 @@ def parse_condition(name: str):
         return {"context_latents": False, "start_sigma": float(level), "use_prototype": True}
     if head == "prior_gate":
         return {"context_latents": False, "start_sigma": float(level), "use_gate": True}
+    if head == "prior_gate_auto":
+        return {"context_latents": False, "start_sigma": None, "use_gate": True, "auto_sigma": True}
     if head == "warm":
         return {"context_latents": False, "start_sigma": float(level)}
     raise ValueError(f"unknown condition {name}")
@@ -179,11 +181,14 @@ def main() -> None:
 
             row = {"token": token, "log": record["log"], "exposure": record["exposure"]}
             prototype = None
+            sigma_hat = None
             if gate is not None:
                 meta = torch.from_numpy(meta_features(record))[None].to(device=host.cfg.device)
                 with torch.no_grad():
-                    prototype, gate_map = gate(memory_latent, first_latent, meta)
+                    prototype, gate_map, level = gate(memory_latent, first_latent, meta)
+                    sigma_hat = float(gate.injection_level(level))
                 row["gate_mean"] = float(gate_map.float().mean())
+                row["gate_sigma"] = sigma_hat
             start = time.time()
             action = base_action(
                 model, image, proprio, context, context_mask, args.steps, args.seed
@@ -212,7 +217,7 @@ def main() -> None:
                             if spec.get("use_gate")
                             else (memory_latent if spec.get("use_prototype") else None)
                         ),
-                        start_sigma=spec["start_sigma"],
+                        start_sigma=sigma_hat if spec.get("auto_sigma") else spec["start_sigma"],
                         num_inference_steps=args.steps,
                         seed=args.seed,
                         action_horizon=H,
