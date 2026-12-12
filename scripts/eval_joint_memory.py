@@ -10,11 +10,17 @@ Conditions (same record, same seed):
 * ``action``: the deployed action-only path (``infer_action``), i.e. the model
   deciding without any remembered video;
 * ``joint``: joint video+action rollout without memory;
-* ``joint_mem``: joint rollout whose video attends the remembered clip.
+* ``joint_mem``: joint rollout whose video attends the remembered clip;
+* ``prior@<sigma>``: joint rollout whose *video starts from* the remembered
+  clip noised to ``<sigma>`` instead of Gaussian noise -- the memory prior
+  replaces the noise, the action keeps its own full-noise schedule;
+* ``warm@<sigma>``: control for ``prior@<sigma>``: the video starts at the same
+  noise level without any memory.
 
-``joint`` vs ``joint_mem`` isolates the memory effect; ``action`` is the reference
-that the memory path has to beat. PDMS is computed with the official 40-pose
-proposal sampling.
+``joint`` vs ``joint_mem`` isolates the memory effect; ``prior`` vs ``warm`` at
+the same sigma isolates "memory as the starting point" from "start at a lower
+noise level"; ``action`` is the reference the memory path has to beat. PDMS is
+computed with the official 40-pose proposal sampling.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from dcrm.eval.pdm_pool import build_pdm_scorer
 from dcrm.host import SimWAMHost, SimWAMHostConfig
 from dcrm.paths import clip_index_path
+from dcrm.rfwm.memory.prior import load_gate, meta_features
 from dcrm.rollout.joint import denoise_joint_with_memory
 from scripts.eval_video_init import FIXED_PROMPT, encode_and_cache
 from scripts.gate_pdm import H, action_to_traj
@@ -44,6 +51,22 @@ CLIP_FRAMES = 9
 
 def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+
+def parse_condition(name: str):
+    """Map a condition label onto ``denoise_joint_with_memory`` arguments."""
+    head, _, level = name.partition("@")
+    if head == "joint":
+        return {"context_latents": False, "start_sigma": None}
+    if head == "joint_mem":
+        return {"context_latents": True, "start_sigma": None}
+    if head == "prior":
+        return {"context_latents": False, "start_sigma": float(level), "use_prototype": True}
+    if head == "prior_gate":
+        return {"context_latents": False, "start_sigma": float(level), "use_gate": True}
+    if head == "warm":
+        return {"context_latents": False, "start_sigma": float(level)}
+    raise ValueError(f"unknown condition {name}")
 
 
 def base_action(model, image, proprio, context, context_mask, steps: int, seed: int) -> np.ndarray:
@@ -72,6 +95,7 @@ def main() -> None:
     parser.add_argument("--split", default="test")
     parser.add_argument("--conditions", default="joint,joint_mem")
     parser.add_argument("--mask-mode", default="action_attends_video")
+    parser.add_argument("--gate-checkpoint", default="")
     parser.add_argument("--steps", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--limit", type=int, default=48)
@@ -102,6 +126,12 @@ def main() -> None:
     host = SimWAMHost(cfg).load()
     model = host._model
     scorer = build_pdm_scorer(args.split)
+    gate = None
+    if any(parse_condition(name).get("use_gate") for name in conditions if name != "action"):
+        if not args.gate_checkpoint:
+            raise ValueError("``prior_gate`` conditions need --gate-checkpoint")
+        gate = load_gate(args.gate_checkpoint, device=host.cfg.device)
+        log(f"gate loaded: {args.gate_checkpoint} ({gate.n_parameters} parameters)")
     log("model ready")
 
     rows_path = os.path.join(args.out, "rows.jsonl")
@@ -148,6 +178,12 @@ def main() -> None:
             memory_latent = memory_latent.to(device=host.cfg.device, dtype=torch.bfloat16)
 
             row = {"token": token, "log": record["log"], "exposure": record["exposure"]}
+            prototype = None
+            if gate is not None:
+                meta = torch.from_numpy(meta_features(record))[None].to(device=host.cfg.device)
+                with torch.no_grad():
+                    prototype, gate_map = gate(memory_latent, first_latent, meta)
+                row["gate_mean"] = float(gate_map.float().mean())
             start = time.time()
             action = base_action(
                 model, image, proprio, context, context_mask, args.steps, args.seed
@@ -158,35 +194,39 @@ def main() -> None:
                 np.linalg.norm(action_to_traj(action) - np.asarray(record["future"], dtype=np.float64), axis=1).mean()
             )
 
-            if "joint" in conditions or "joint_mem" in conditions:
-                for name in ("joint", "joint_mem"):
-                    if name not in conditions:
-                        continue
-                    start = time.time()
-                    with torch.no_grad():
-                        out = denoise_joint_with_memory(
-                            model,
-                            first_latent,
-                            num_frames=CLIP_FRAMES,
-                            height=384,
-                            width=672,
-                            context=context_proprio,
-                            context_mask=mask_proprio,
-                            context_latents=memory_latent if name == "joint_mem" else None,
-                            num_inference_steps=args.steps,
-                            seed=args.seed,
-                            action_horizon=H,
-                        )
-                    row[f"{name}_s"] = time.time() - start
-                    action = np.asarray(out["action"], dtype=np.float32)
-                    row[name] = scorer.score(record["log"], token, action_to_traj(action))
-                    row[f"{name}_ade"] = float(
-                        np.linalg.norm(action_to_traj(action) - np.asarray(record["future"], dtype=np.float64), axis=1).mean()
+            for name in [label for label in conditions if label != "action"]:
+                spec = parse_condition(name)
+                start = time.time()
+                with torch.no_grad():
+                    out = denoise_joint_with_memory(
+                        model,
+                        first_latent,
+                        num_frames=CLIP_FRAMES,
+                        height=384,
+                        width=672,
+                        context=context_proprio,
+                        context_mask=mask_proprio,
+                        context_latents=memory_latent if spec["context_latents"] else None,
+                        init_latents_video=(
+                            prototype
+                            if spec.get("use_gate")
+                            else (memory_latent if spec.get("use_prototype") else None)
+                        ),
+                        start_sigma=spec["start_sigma"],
+                        num_inference_steps=args.steps,
+                        seed=args.seed,
+                        action_horizon=H,
                     )
-                    log(
-                        f"{number + 1}/{len(records)} {name} pdms={row[name]:.4f} "
-                        f"latency={row[f'{name}_s']:.2f}s"
-                    )
+                row[f"{name}_s"] = time.time() - start
+                action = np.asarray(out["action"], dtype=np.float32)
+                row[name] = scorer.score(record["log"], token, action_to_traj(action))
+                row[f"{name}_ade"] = float(
+                    np.linalg.norm(action_to_traj(action) - np.asarray(record["future"], dtype=np.float64), axis=1).mean()
+                )
+                log(
+                    f"{number + 1}/{len(records)} {name} pdms={row[name]:.4f} "
+                    f"latency={row[f'{name}_s']:.2f}s"
+                )
             rows.append(row)
             handle.write(json.dumps(row) + "\n")
             handle.flush()
@@ -195,7 +235,7 @@ def main() -> None:
             continue
     handle.close()
 
-    names = ["action"] + [name for name in ("joint", "joint_mem") if name in conditions]
+    names = ["action"] + [label for label in conditions if label != "action"]
     summary = {"n": len(rows), "mask_mode": args.mask_mode, "steps": args.steps}
     for name in names:
         values = np.asarray([row[name] for row in rows], dtype=np.float64)
@@ -204,22 +244,30 @@ def main() -> None:
             "ade": round(float(np.mean([row[f"{name}_ade"] for row in rows])), 4),
             "latency_s": round(float(np.mean([row[f"{name}_s"] for row in rows])), 3),
         }
+
+    def paired(better: str, reference: str) -> dict:
+        delta = np.asarray(
+            [row[better] - row[reference] for row in rows], dtype=np.float64
+        )
+        return {
+            "mean": round(float(np.nanmean(delta)), 4),
+            "se": round(float(np.nanstd(delta, ddof=1) / np.sqrt(len(delta))), 4),
+            "wins": int(np.nansum(delta > 0)),
+            "losses": int(np.nansum(delta < 0)),
+        }
+
     if "joint" in names and "joint_mem" in names:
-        delta = np.asarray([row["joint_mem"] - row["joint"] for row in rows], dtype=np.float64)
-        summary["memory_gain"] = {
-            "mean": round(float(np.nanmean(delta)), 4),
-            "se": round(float(np.nanstd(delta, ddof=1) / np.sqrt(len(delta))), 4),
-            "wins": int(np.nansum(delta > 0)),
-            "losses": int(np.nansum(delta < 0)),
-        }
-    if "action" in names and "joint_mem" in names:
-        delta = np.asarray([row["joint_mem"] - row["action"] for row in rows], dtype=np.float64)
-        summary["vs_action"] = {
-            "mean": round(float(np.nanmean(delta)), 4),
-            "se": round(float(np.nanstd(delta, ddof=1) / np.sqrt(len(delta))), 4),
-            "wins": int(np.nansum(delta > 0)),
-            "losses": int(np.nansum(delta < 0)),
-        }
+        summary["memory_gain"] = paired("joint_mem", "joint")
+    for name in names:
+        if name == "action":
+            continue
+        summary[f"{name}_vs_action"] = paired(name, "action")
+    for name in names:
+        if not name.startswith("prior@"):
+            continue
+        control = "warm@" + name.split("@", 1)[1]
+        if control in names:
+            summary[f"{name}_vs_warm"] = paired(name, control)
     with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as summary_handle:
         json.dump(summary, summary_handle, indent=1)
     log(json.dumps(summary, indent=1))
