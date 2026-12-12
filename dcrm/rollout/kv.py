@@ -44,6 +44,41 @@ class VideoKV:
         return int(self.layers[0]["k"].shape[1]) if self.layers else 0
 
 
+def suffix_schedule(
+    scheduler,
+    num_inference_steps: int,
+    start_sigma: float,
+    device: torch.device,
+    dtype: torch.dtype,
+    sigma_shift: Optional[float] = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Scheduler steps that start at ``start_sigma`` instead of 1.
+
+    The scheduler grid (its shift included) defines the noise levels the model is
+    run at, so the fast path slices that grid rather than building an unshifted
+    linear one; the deltas are the sigma differences of the sliced grid.
+    """
+    timesteps, _ = scheduler.build_inference_schedule(
+        num_inference_steps=num_inference_steps,
+        device=device,
+        dtype=dtype,
+        shift_override=sigma_shift,
+    )
+    scale = float(getattr(scheduler, "num_train_timesteps", 1000.0))
+    levels = [float(value) / scale for value in timesteps.detach().float().cpu().tolist()]
+    if levels[-1] > 1e-6:
+        levels.append(0.0)
+    start = min(float(start_sigma), levels[0])
+    levels = [start] + [level for level in levels if level < start - 1e-6]
+    steps = torch.tensor([level * scale for level in levels[:-1]], device=device, dtype=dtype)
+    deltas = torch.tensor(
+        [levels[index + 1] - levels[index] for index in range(len(levels) - 1)],
+        device=device,
+        dtype=dtype,
+    )
+    return steps, deltas
+
+
 @torch.no_grad()
 def prefill_video_kv(
     model,
@@ -158,7 +193,9 @@ def denoise_video(
     context: torch.Tensor,
     context_mask: torch.Tensor,
     memory: Optional[Sequence[VideoKV]] = None,
+    context_latents: Optional[torch.Tensor] = None,
     num_inference_steps: int = 10,
+    start_sigma: Optional[float] = None,
     seed: int = 0,
     rand_device: str = "cpu",
     sigma_shift: Optional[float] = None,
@@ -168,6 +205,17 @@ def denoise_video(
 
     Mirrors the video branch of ``SimWAM.infer_joint`` (isolated attention mode)
     and appends gated memory K/V to every self-attention layer.
+
+    ``context_latents`` is the earlier visit's clip ``[1, C, T, h, w]`` in VAE
+    latent space. It is prefilled once at timestep 0 and appended as *fixed*
+    context columns, so every generated frame attends the remembered clip but the
+    clip itself is never updated. The memory frames cannot be prepended as extra
+    latents: ``pre_dit`` hardcodes timestep 0 and the VAE-embedding fusion to
+    latent frame 0, which must stay the current observation.
+
+    ``start_sigma`` starts the ODE at a lower noise level on the scheduler's own
+    grid (shift included), which is what makes the few-step fast path comparable
+    with the full schedule.
     """
     ve = model.video_expert
     mot = model.mot
@@ -189,12 +237,26 @@ def denoise_video(
     latents[:, :, 0:1] = first_frame_latents.clone()
 
     active_memory = [m for m in (memory or []) if m is not None and m.gate > 0.0]
-    timesteps, deltas = model.infer_video_scheduler.build_inference_schedule(
-        num_inference_steps=num_inference_steps,
-        device=device,
-        dtype=latents.dtype,
-        shift_override=sigma_shift,
-    )
+    if context_latents is not None:
+        active_memory = active_memory + [
+            prefill_video_kv(model, context_latents, context, context_mask)
+        ]
+    if start_sigma is None:
+        timesteps, deltas = model.infer_video_scheduler.build_inference_schedule(
+            num_inference_steps=num_inference_steps,
+            device=device,
+            dtype=latents.dtype,
+            shift_override=sigma_shift,
+        )
+    else:
+        timesteps, deltas = suffix_schedule(
+            model.infer_video_scheduler,
+            num_inference_steps,
+            float(start_sigma),
+            device,
+            latents.dtype,
+            sigma_shift,
+        )
     for step_t, step_delta in zip(timesteps, deltas):
         timestep = step_t.unsqueeze(0).to(dtype=dtype, device=device)
         pre = ve.pre_dit(
