@@ -1,15 +1,7 @@
 """Host adapters: how the frozen world-action model enters the pipeline.
 
 ``MockHost`` uses the synthetic frame itself, so the whole pipeline runs with no
-GPU and no checkpoint. ``SimWAMHost`` documents the integration points for the
-real backbone; it deliberately imports nothing heavy until implemented.
-
-To wire SimWAM:
-  1. clone https://github.com/H-EmbodVis/SimWAM and install navsim / navsim_v2;
-  2. download the released weights (HuggingFace H-EmbodVis/SimWAM);
-  3. expose (a) the action DiT's current-observation hidden states as
-     ``scene_tokens`` and (b) N SDE-sampled trajectories as ``candidates``;
-  4. compute per-candidate outcomes with the NAVSIM metric cache.
+GPU and no checkpoint. The real backbone adapter lives in :mod:`dcrm.host.simwam`.
 """
 
 from __future__ import annotations
@@ -54,41 +46,6 @@ class MockHost:
             )
             ego = ego + self._rng.normal(0.0, self.noise_std, size=ego.shape).astype(np.float32)
         return HostOutput(scene_tokens=tokens, ego=ego, candidates=frame.candidates)
-
-
-class SimWAMHost:
-    """Adapter stub for the real backbone.
-
-    The real implementation should:
-      * load the frozen checkpoint once and put it in eval mode;
-      * run the action expert to obtain observation hidden states;
-      * sample N trajectories with the marginal-preserving SDE sampler used by
-        FlowGRPO (group size is a config knob there);
-      * attach offline outcomes from the NAVSIM metric cache.
-
-    Keeping this class free of imports means the rest of the project stays
-    runnable on machines without the backbone installed.
-    """
-
-    def __init__(
-        self,
-        repo_root: str | None = None,
-        checkpoint: str | None = None,
-        n_samples: int = 8,
-        device: str = "cuda",
-    ) -> None:
-        if repo_root is None:
-            raise ValueError("repo_root is required, e.g. 'third_party/SimWAM'")
-        self.repo_root = repo_root
-        self.checkpoint = checkpoint
-        self.n_samples = int(n_samples)
-        self.device = device
-
-    def run(self, frame: FrameRecord) -> HostOutput:
-        raise NotImplementedError(
-            "Wire the frozen SimWAM action expert here: return observation hidden "
-            "states and N SDE-sampled candidates. See the module docstring."
-        )
 
 
 def describe_host(output: HostOutput) -> Dict[str, Any]:
