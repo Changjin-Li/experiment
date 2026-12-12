@@ -42,9 +42,9 @@ from dcrm.eval.pdm_pool import build_pdm_scorer
 from dcrm.host import SimWAMHost, SimWAMHostConfig
 from dcrm.paths import clip_index_path
 from dcrm.rfwm.memory.prior import load_gate, meta_features
+from dcrm.rollout.action_space import H, action_to_traj
 from dcrm.rollout.joint import denoise_joint_with_memory
 from scripts.eval_video_init import FIXED_PROMPT, encode_and_cache
-from scripts.gate_pdm import H, action_to_traj
 
 CLIP_FRAMES = 9
 
