@@ -23,6 +23,13 @@ from dcrm.paths import NAVSIM_DATA_ROOT, NAVSIM_METRIC_CACHE, NAVSIM_V1_ROOT
 
 DEFAULT_POSES = 8
 DEFAULT_INTERVAL = 0.5
+# The model emits 8 poses at 0.5 s, but the official PDM evaluation simulates and
+# scores at 40 poses at 0.1 s and passes that sampling as ``future_sampling``
+# (see navsim_v2 run_pdm_score: ``future_sampling=simulator.proposal_sampling``).
+# Using the 8/0.5 grid for the simulator truncates the closed-loop rollout and
+# makes every PDMS number incomparable with the published results.
+DEFAULT_PROPOSAL_POSES = 40
+DEFAULT_PROPOSAL_INTERVAL = 0.1
 
 
 def waypoints_to_poses(waypoints: np.ndarray) -> np.ndarray:
@@ -38,6 +45,8 @@ def build_pdm_scorer(
     split: str,
     num_poses: int = DEFAULT_POSES,
     interval_length: float = DEFAULT_INTERVAL,
+    proposal_poses: int = DEFAULT_PROPOSAL_POSES,
+    proposal_interval: float = DEFAULT_PROPOSAL_INTERVAL,
 ):
     """Return an object with ``score(log_name, token, waypoints) -> float``."""
     if NAVSIM_V1_ROOT not in sys.path:
@@ -56,8 +65,11 @@ def build_pdm_scorer(
     meta = os.path.join(NAVSIM_DATA_ROOT, "navsim_logs", split)
     maps = os.path.join(NAVSIM_DATA_ROOT, "maps")
     sampling = TrajectorySampling(num_poses=num_poses, interval_length=interval_length)
-    simulator = PDMSimulator(sampling)
-    scorer = PDMScorer(sampling)
+    proposal = TrajectorySampling(
+        num_poses=proposal_poses, interval_length=proposal_interval
+    )
+    simulator = PDMSimulator(proposal)
+    scorer = PDMScorer(proposal)
     processor = MetricCacheProcessor(cache_path=NAVSIM_METRIC_CACHE, force_feature_computation=False)
 
     class Scorer:
@@ -99,7 +111,7 @@ def build_pdm_scorer(
             result = pdm_score(
                 metric_cache,
                 Trajectory(poses=poses, trajectory_sampling=sampling),
-                sampling,
+                proposal,
                 simulator,
                 scorer,
             )
@@ -111,9 +123,17 @@ def build_pdm_scorer(
 _WORKER_SCORER = None
 
 
-def _init_worker(split: str, num_poses: int, interval_length: float) -> None:
+def _init_worker(
+    split: str,
+    num_poses: int,
+    interval_length: float,
+    proposal_poses: int,
+    proposal_interval: float,
+) -> None:
     global _WORKER_SCORER
-    _WORKER_SCORER = build_pdm_scorer(split, num_poses, interval_length)
+    _WORKER_SCORER = build_pdm_scorer(
+        split, num_poses, interval_length, proposal_poses, proposal_interval
+    )
 
 
 def _score_item(item) -> float:
@@ -132,12 +152,25 @@ class PdmPool:
     sending the same token to two workers at once (score it sequentially first).
     """
 
-    def __init__(self, split: str, workers: int = 4, num_poses: int = DEFAULT_POSES):
+    def __init__(
+        self,
+        split: str,
+        workers: int = 4,
+        num_poses: int = DEFAULT_POSES,
+        proposal_poses: int = DEFAULT_PROPOSAL_POSES,
+        proposal_interval: float = DEFAULT_PROPOSAL_INTERVAL,
+    ):
         self.workers = max(1, int(workers))
         self._pool = mp.get_context("spawn").Pool(
             self.workers,
             initializer=_init_worker,
-            initargs=(split, num_poses, DEFAULT_INTERVAL),
+            initargs=(
+                split,
+                num_poses,
+                DEFAULT_INTERVAL,
+                proposal_poses,
+                proposal_interval,
+            ),
         )
         # ``mp.Pool`` hides the process handles behind ``_pool``; the PIDs are
         # only used to report the resident memory of the scoring side.

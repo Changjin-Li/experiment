@@ -173,8 +173,11 @@ def main() -> None:
     log(f"pdm-valid queries={len(picked)}")
 
     sampling = TrajectorySampling(num_poses=8, interval_length=0.5)
-    simulator = PDMSimulator(sampling)
-    scorer = PDMScorer(sampling)
+    # The closed-loop simulation and scoring run on the official 40 poses at
+    # 0.1 s grid; using the 8/0.5 model grid truncates the rollout.
+    proposal = TrajectorySampling(num_poses=40, interval_length=0.1)
+    simulator = PDMSimulator(proposal)
+    scorer = PDMScorer(proposal)
     processor = MetricCacheProcessor(cache_path=MCACHE, force_feature_computation=False)
 
     host = SimWAMHost(
@@ -198,7 +201,7 @@ def main() -> None:
 
     def score_wp(mc, wp):
         poses = waypoints_to_poses(np.asarray(wp, dtype=np.float32))
-        res = pdm_score(mc, Trajectory(poses=poses, trajectory_sampling=sampling), sampling, simulator, scorer)
+        res = pdm_score(mc, Trajectory(poses=poses, trajectory_sampling=sampling), proposal, simulator, scorer)
         comp = [
             float(res.no_at_fault_collisions),
             float(res.drivable_area_compliance),
