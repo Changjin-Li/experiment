@@ -183,6 +183,56 @@ def prefill_memory_batch(
     ]
 
 
+def video_velocity(
+    model,
+    latents: torch.Tensor,
+    timestep: torch.Tensor,
+    context: torch.Tensor,
+    context_mask: torch.Tensor,
+    gradient: bool = False,
+) -> torch.Tensor:
+    """Evaluate the frozen video velocity field on a batch of noised latents.
+
+    Mirrors the inner body of :func:`denoise_video` without the scheduler step,
+    so it can serve as a (differentiable) teacher: ``x0_hat = x_t - t * v`` is
+    the flow-matching posterior mean of the clean clip given ``x_t``.
+    """
+    ve = model.video_expert
+    mot = model.mot
+    manager = torch.enable_grad() if gradient else torch.no_grad()
+    with manager:
+        pre = ve.pre_dit(
+            x=latents,
+            timestep=timestep,
+            context=context,
+            context_mask=context_mask,
+            fuse_vae_embedding_in_latents=True,
+        )
+        x = pre["tokens"]
+        seq_len = int(x.shape[1])
+        mask = ve.build_video_to_video_mask(
+            seq_len, int(pre["meta"]["tokens_per_frame"]), x.device
+        )
+        for layer_idx in range(mot.num_layers):
+            block = ve.blocks[layer_idx]
+            q, k, v, residual_x, gate_msa, shift_mlp, scale_mlp, gate_mlp, use_gc = (
+                mot._build_expert_attention_io(ve, block, x, pre["freqs"], pre["t_mod"])
+            )
+            mixed = mot._mixed_attention(q_cat=q, k_cat=k, v_cat=v, attention_mask=mask)
+            x = mot._apply_post_with_optional_checkpoint(
+                block=block,
+                residual_x=residual_x,
+                gate_msa=gate_msa,
+                shift_mlp=shift_mlp,
+                scale_mlp=scale_mlp,
+                gate_mlp=gate_mlp,
+                use_gradient_checkpointing=use_gc,
+                mixed_slice=mixed,
+                context_payload={"context": pre["context"], "mask": pre["context_mask"]},
+            )
+        return ve.post_dit(x, pre)
+
+
 @torch.no_grad()
 def denoise_video(
     model,
