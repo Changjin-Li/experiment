@@ -6,8 +6,7 @@ place. Two gates are fitted on the training split:
 * ``LogisticGate`` predicts whether injecting memory beats the plain sampler.
 * ``AlphaGate`` outputs a continuous injection strength ``alpha``
   (``x_start = alpha * prior + (1 - alpha) * noise``); its parameters are
-  trained by ``scripts/train_gate_alpha.py`` (trajectory surrogate) or
-  ``scripts/train_gate_reinforce.py`` (direct PDMS policy gradient).
+  trained by ``scripts/train_gate_reinforce.py`` (direct PDMS policy gradient).
 
 Modes
 -----
@@ -519,7 +518,7 @@ def main() -> None:
     parser.add_argument("--max-dyaw-deg", type=float, default=10.0)
     parser.add_argument("--checkpoint", default="", help="override SimWAM checkpoint path")
     parser.add_argument("--threshold", type=float, default=None, help="gate decision threshold (default: from gate_meta.json)")
-    parser.add_argument("--strength-model", default="", help="AlphaGate npz trained by scripts/train_gate_alpha.py")
+    parser.add_argument("--strength-model", default="", help="AlphaGate npz trained by scripts/train_gate_reinforce.py")
     parser.add_argument("--stratify", action="store_true", help="sample records evenly over exposure buckets")
     parser.add_argument("--rows", default="", help="refit from cached per-visit rows instead of scoring again")
     parser.add_argument("--prompt", default=FIXED_PROMPT)

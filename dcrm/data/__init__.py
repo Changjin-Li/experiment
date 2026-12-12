@@ -18,7 +18,6 @@ from dcrm.data.metric_cache import (
     V1_METRIC_NAMES,
     V2_METRIC_NAMES,
     detect_layout,
-    metric_names,
 )
 from dcrm.data.navsim import (
     FrameView,
@@ -49,7 +48,6 @@ __all__ = [
     "make_scene_filter",
     "make_scene_loader",
     "make_sensor_config",
-    "metric_names",
     "normalize_version",
     "resolve_camera_path",
     "split_spec",

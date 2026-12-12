@@ -37,10 +37,6 @@ V2_METRIC_NAMES = (
 )
 
 
-def metric_names(version: str | None = None) -> tuple[str, ...]:
-    return V2_METRIC_NAMES if normalize_version(version).value == "v2" else V1_METRIC_NAMES
-
-
 def detect_layout(root: str) -> CacheLayout:
     metadata_dir = os.path.join(root, "metadata")
     if os.path.isdir(metadata_dir) and glob.glob(os.path.join(metadata_dir, "*.csv")):

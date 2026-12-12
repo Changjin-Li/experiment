@@ -42,7 +42,3 @@ def empirical_coverage(scores: Sequence[float], threshold: float) -> float:
         return 0.0
     return float((s <= threshold).mean())
 
-
-def risk_control_threshold(losses: Sequence[float], delta: float = 0.1) -> float:
-    """Largest threshold with empirical risk <= delta (conservative quantile)."""
-    return conformal_quantile(losses, delta)

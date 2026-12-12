@@ -29,10 +29,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from dcrm.eval.metrics import ade as trajectory_ade
 from dcrm.rfwm.familiarity.gate import AlphaGate, BiasGate
-from scripts.eval_alpha_policies import noise_for
 from scripts.gate_pdm import (
     EXPOSURE_BUCKETS,
     FIXED_PROMPT,
+    H,
     features_of,
     load_model,
     traj_to_action,
@@ -50,6 +50,12 @@ from scripts.train_gate_reinforce import (
 
 def log(message: str) -> None:
     print(message, flush=True)
+
+
+def noise_for(token: str, seed: int) -> torch.Tensor:
+    """Deterministic start noise per (token, seed) so all policies stay paired."""
+    state = np.random.RandomState((int(token[:8], 16) + 7919 * seed) % (2**31))
+    return torch.from_numpy(state.randn(H, 3).astype(np.float32))
 
 
 def summarize(rows: list[dict], names: list[str], partial: bool) -> dict:

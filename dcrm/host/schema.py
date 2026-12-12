@@ -98,43 +98,6 @@ class FrameRecord:
 
 
 @dataclass(frozen=True, eq=False)
-class FrameKeys:
-    """Encoded keys of one frame on each index column.
-
-    scene         : pooled scene vector, diagnostics only
-    pose_frame    : frame-level pose key (used when pose_query is ego/scene)
-    decision      : (C, D) per-candidate decision key
-    pose_endpoint : (C, D) per-candidate endpoint-pose key (pose_query=endpoint)
-    """
-
-    scene: np.ndarray
-    pose_frame: np.ndarray
-    decision: np.ndarray
-    pose_endpoint: Optional[np.ndarray] = None
-
-    def __post_init__(self) -> None:
-        scene = np.asarray(self.scene, dtype=np.float32)
-        pose = np.asarray(self.pose_frame, dtype=np.float32)
-        decision = np.asarray(self.decision, dtype=np.float32)
-        if scene.ndim != 1 or pose.ndim != 1:
-            raise ValueError("scene / pose_frame must be 1-D")
-        if decision.ndim != 2 or decision.shape[0] < 1:
-            raise ValueError(f"decision expected (C>=1, D), got {decision.shape}")
-        object.__setattr__(self, "scene", scene)
-        object.__setattr__(self, "pose_frame", pose)
-        object.__setattr__(self, "decision", decision)
-        if self.pose_endpoint is not None:
-            endpoint = np.asarray(self.pose_endpoint, dtype=np.float32)
-            if endpoint.shape[0] != decision.shape[0]:
-                raise ValueError("pose_endpoint and decision have different candidate counts")
-            object.__setattr__(self, "pose_endpoint", endpoint)
-
-    @property
-    def n_candidates(self) -> int:
-        return self.decision.shape[0]
-
-
-@dataclass(frozen=True, eq=False)
 class MemoryEntry:
     """One memory record: a (frame, candidate) pair.
 
@@ -176,15 +139,3 @@ class MemoryEntry:
 
     def with_updates(self, **kwargs: object) -> "MemoryEntry":
         return replace(self, **kwargs)
-
-
-@dataclass(frozen=True)
-class RetrievedEntry:
-    """One retrieval hit."""
-
-    entry_id: int
-    sim: float
-    weight: float
-    result: np.ndarray
-    n: int
-    sigma: float

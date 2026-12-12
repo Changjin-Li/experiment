@@ -1,4 +1,4 @@
-﻿"""Build a video memory bank and real-future reference clips with the frozen VAE.
+"""Build a video memory bank and real-future reference clips with the frozen VAE.
 
 Sources: 9-frame real clips ``[t, t+1, ..., t+8]`` encoded to latents, plus a pooled
 scene token for retrieval.  Queries: one frame per log whose real future is encoded
