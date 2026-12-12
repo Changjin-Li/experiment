@@ -32,6 +32,7 @@ from dcrm.eval.metrics import ade as trajectory_ade
 from dcrm.eval.pdm_pool import build_pdm_scorer
 from dcrm.paths import NAVSIM_V1_ROOT, SIMWAM_SRC
 from dcrm.rfwm.familiarity.gate import AlphaGate, LogisticGate
+from dcrm.rfwm.memory.retime import retime_trajectory
 
 sys.path.insert(0, NAVSIM_V1_ROOT)
 sys.path.insert(0, SIMWAM_SRC)
@@ -188,14 +189,23 @@ def collect_records(
                     to_global(np.asarray(memory["future"], dtype=np.float64), memory["pose"]),
                     target["pose"],
                 )
+                # The remembered waypoints are spaced in that visit's time, so
+                # rescale them to the current speed before using them as a prior.
+                retimed = retime_trajectory(traj, ratio)
                 past.append(
                     {
-                        "traj": traj.tolist(),
+                        "traj": retimed.tolist(),
+                        "traj_raw": traj.tolist(),
                         "dpos": dpos,
                         "dyaw": dyaw,
                         "dt": dt,
                         "speed_ratio": ratio,
-                        "ade": float(np.linalg.norm(traj - np.asarray(target["future"]), axis=1).mean()),
+                        "ade": float(
+                            np.linalg.norm(retimed - np.asarray(target["future"]), axis=1).mean()
+                        ),
+                        "ade_raw": float(
+                            np.linalg.norm(traj - np.asarray(target["future"]), axis=1).mean()
+                        ),
                         "log": memory["log"],
                         "token": memory["token"],
                         "k": memory["k"],
@@ -223,6 +233,7 @@ def collect_records(
                     "speed_ratio": best["speed_ratio"],
                     "mem_traj": best["traj"],
                     "mem_ade": best["ade"],
+                    "mem_ade_raw": best["ade_raw"],
                     "mem_log": best["log"],
                     "mem_token": best["token"],
                     "mem_k": best["k"],

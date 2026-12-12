@@ -1,12 +1,30 @@
 import numpy as np
 
 from dcrm.rfwm.memory.place_memory import PlaceMemory
+from dcrm.rfwm.memory.retime import retime_trajectory
 from dcrm.rfwm.memory.store import MemoryStore
 from dcrm.rfwm.route.place import PlaceId
 
 
 def _latent(x, y=0.0):
     return np.array([x, y, 0.0, 0.0], dtype=np.float32)
+
+
+def test_retime_trajectory_rescales_arclength():
+    traj = np.stack([np.arange(1, 9) * 2.0, np.zeros(8)], axis=1)
+    assert np.allclose(retime_trajectory(traj, 1.0), traj)
+    faster = retime_trajectory(traj, 2.0)
+    assert np.isclose(np.linalg.norm(faster[-1]), np.linalg.norm(traj[-1]) / 2.0)
+    assert np.allclose(faster[:, 1], 0.0)
+
+
+def test_retime_trajectory_keeps_pacing():
+    # 4 m, 2 m, 2 m per step; a ratio of 2 means the current visit is slower.
+    traj = np.stack([[4.0, 0.0], [6.0, 0.0], [8.0, 0.0]])
+    out = retime_trajectory(traj, 2.0)
+    steps = np.linalg.norm(np.diff(np.vstack([np.zeros((1, 2)), out]), axis=0), axis=1)
+    assert np.allclose(steps, [2.0, 1.0, 1.0])
+
 
 
 def test_place_memory_adds_modes_and_exposures():
