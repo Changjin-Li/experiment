@@ -205,18 +205,29 @@ consistency, and it is indistinguishable from a fixed strength of 0.5
 The reason is a modelling error in the formula, not a bug: `lambda = 1/(1+s^2)`
 weighs the memory against the *Gaussian prior* `N(0, I)`, but the frozen model
 does not predict the prior mean -- conditioned on the current frame and the ego
-state it is a much sharper estimator. With memory error `s_mem^2` and model error
-`s_base^2`, the two-estimator MMSE weight is
+state it is a much sharper estimator. The two-estimator version below replaces
+the prior with the model's own error.
 
-```text
-lambda* = s_base^2 / (s_mem^2 + s_base^2),
-```
+### Scene-conditioned gate (56 test places, 310 training pairs, 4 steps)
 
-which for the measured errors (`s_mem^2 ~ 0.7`, `s_base^2 ~ 0.40`) is about
-0.36, not 0.59. The measured `log s^2_real` therefore over-states the useful
-strength, and a single-estimator calibration cannot discover that. Predicting
-`s_base^2` (one no-grad one-step denoising residual per sample) and supervising
-`lambda` with the two-estimator target is the next required change.
+| condition | rel-L2 | cosine | PSNR | warp |
+|:--|:--|:--|:--|:--|
+| base | 0.6263 | 0.786 | 19.10 | 11.83 |
+| gate, `lambda` in 0.21-0.38 | 0.6208 | 0.791 | **19.48** | **11.14** |
+| best fixed strength (0.2) | **0.6159** | **0.795** | 19.43 | 11.23 |
+
+- The two heads predict the per-scene errors (correlation 0.88 for memory, 0.75
+  for base on trainval), so the strength is genuinely scene conditioned: mean
+  0.295, range 0.205-0.377, correlation -0.44 with the realised memory error.
+- The rollout now beats the base model on every metric (rel-L2 -0.006, cosine
+  +0.005, PSNR +0.38 dB, warp -0.70), but the paired win/loss on rel-L2 is 26/30,
+  so the fidelity gain alone is inside noise.
+- It does not yet beat a tuned constant strength, and the regret against the
+  per-record oracle is 0.024 with the predicted strength barely correlated with
+  the per-record argmin (0.06). The training pairs are trainval-to-trainval while
+  the test pairs take the memory from trainval and the target from navtest, so
+  part of the ordering does not transfer. More pairs and a finer strength grid
+  are the next levers.
 
 ### Strength sweep (fixed lambda, 56 test places, 4 steps, proprio + anchor)
 
