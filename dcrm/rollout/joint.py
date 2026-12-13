@@ -117,28 +117,15 @@ def denoise_joint_with_memory(
     return_latents: bool = False,
     action_sees_memory: bool = False,
     adapter=None,
-    init_latents_video: Optional[torch.Tensor] = None,
-    start_sigma: Optional[float] = None,
     context_latents: Optional[torch.Tensor] = None,
 ):
     """Jointly denoise video and one action sample, with optional video memory.
 
     Requires ``model.mot_attention_mask_mode == "action_attends_video"``.
-
-    Two ways of using the remembered clip, both leaving the planner's own
-    sampling untouched (the action keeps the full noise schedule and its step
-    count):
-
-    * ``context_latents``: the clip is prefilled once and appended as fixed
-      attention columns, so the generated video -- and the action that attends
-      it -- is built with the remembered scene in view;
-    * ``init_latents_video`` + ``start_sigma``: the clip *replaces the Gaussian
-      noise* the video ODE starts from. The prototype latent is noised to
-      ``start_sigma`` (flow matching: ``(1-s)*z0 + s*eps``) and integrated back
-      to zero on the scheduler's own grid, i.e. the scene is reconstructed from
-      memory instead of from scratch. ``start_sigma`` without
-      ``init_latents_video`` is the control: same starting noise level, no
-      memory.
+    ``context_latents`` is the earlier visit's latent clip ``[1, C, T, h, w]``:
+    it is prefilled once and appended as fixed attention columns, so the
+    generated video -- and the action that attends it -- is built with the
+    remembered scene in view.
 
     Returns ``{"action": [T,3], "latents_video": [...], "latents_action": [...]}``.
     """
@@ -157,50 +144,22 @@ def denoise_joint_with_memory(
 
     gen_v = torch.Generator(device=rand_device).manual_seed(seed)
     gen_a = torch.Generator(device=rand_device).manual_seed(seed)
-    if start_sigma is not None and not 0.0 < float(start_sigma) <= 1.0:
-        raise ValueError("start_sigma must be in (0, 1]")
-    if init_latents_video is not None and start_sigma is None:
-        raise ValueError("init_latents_video requires start_sigma")
-    video_level = 1.0 if start_sigma is None else float(start_sigma)
-    noise_video = torch.randn(
+    latents_video = torch.randn(
         (1, vae.model.z_dim, latent_t, latent_h, latent_w),
         generator=gen_v, device=rand_device, dtype=torch.float32,
     ).to(device=device, dtype=dtype)
-    if init_latents_video is not None:
-        prototype = init_latents_video.to(device=device, dtype=dtype)
-        if tuple(prototype.shape[-3:]) != (latent_t, latent_h, latent_w):
-            raise ValueError(
-                f"init latent shape {tuple(prototype.shape)} does not match "
-                f"{(1, vae.model.z_dim, latent_t, latent_h, latent_w)}"
-            )
-        latents_video = (1.0 - video_level) * prototype + video_level * noise_video
-    else:
-        latents_video = noise_video * video_level
+    latents_video[:, :, 0:1] = first_frame_latents.clone()
     latents_action = torch.randn(
         (1, action_horizon, ae.action_dim),
         generator=gen_a, device=rand_device, dtype=torch.float32,
     ).to(device=device, dtype=dtype)
-    latents_video[:, :, 0:1] = first_frame_latents.clone()
 
-    if start_sigma is None:
-        ts_v, ds_v = model.infer_video_scheduler.build_inference_schedule(
-            num_inference_steps=num_inference_steps,
-            device=device,
-            dtype=latents_video.dtype,
-            shift_override=sigma_shift,
-        )
-    else:
-        # Same step count as the action, just starting at the prior's noise
-        # level: a uniform sigma grid down to zero, so the memory path and the
-        # plain path differ only in where the video ODE starts.
-        sigmas = torch.linspace(
-            float(start_sigma), 0.0, num_inference_steps + 1,
-            device=device, dtype=torch.float32,
-        )
-        ts_v = (sigmas[:-1] * float(model.infer_video_scheduler.num_train_timesteps)).to(
-            dtype=latents_video.dtype
-        )
-        ds_v = (sigmas[1:] - sigmas[:-1]).to(dtype=latents_video.dtype)
+    ts_v, ds_v = model.infer_video_scheduler.build_inference_schedule(
+        num_inference_steps=num_inference_steps,
+        device=device,
+        dtype=latents_video.dtype,
+        shift_override=sigma_shift,
+    )
     ts_a, ds_a = model.infer_action_scheduler.build_inference_schedule(
         num_inference_steps=num_inference_steps,
         device=device,

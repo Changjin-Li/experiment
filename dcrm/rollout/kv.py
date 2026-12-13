@@ -44,41 +44,6 @@ class VideoKV:
         return int(self.layers[0]["k"].shape[1]) if self.layers else 0
 
 
-def suffix_schedule(
-    scheduler,
-    num_inference_steps: int,
-    start_sigma: float,
-    device: torch.device,
-    dtype: torch.dtype,
-    sigma_shift: Optional[float] = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Scheduler steps that start at ``start_sigma`` instead of 1.
-
-    The scheduler grid (its shift included) defines the noise levels the model is
-    run at, so the fast path slices that grid rather than building an unshifted
-    linear one; the deltas are the sigma differences of the sliced grid.
-    """
-    timesteps, _ = scheduler.build_inference_schedule(
-        num_inference_steps=num_inference_steps,
-        device=device,
-        dtype=dtype,
-        shift_override=sigma_shift,
-    )
-    scale = float(getattr(scheduler, "num_train_timesteps", 1000.0))
-    levels = [float(value) / scale for value in timesteps.detach().float().cpu().tolist()]
-    if levels[-1] > 1e-6:
-        levels.append(0.0)
-    start = min(float(start_sigma), levels[0])
-    levels = [start] + [level for level in levels if level < start - 1e-6]
-    steps = torch.tensor([level * scale for level in levels[:-1]], device=device, dtype=dtype)
-    deltas = torch.tensor(
-        [levels[index + 1] - levels[index] for index in range(len(levels) - 1)],
-        device=device,
-        dtype=dtype,
-    )
-    return steps, deltas
-
-
 @torch.no_grad()
 def prefill_video_kv(
     model,
@@ -183,56 +148,6 @@ def prefill_memory_batch(
     ]
 
 
-def video_velocity(
-    model,
-    latents: torch.Tensor,
-    timestep: torch.Tensor,
-    context: torch.Tensor,
-    context_mask: torch.Tensor,
-    gradient: bool = False,
-) -> torch.Tensor:
-    """Evaluate the frozen video velocity field on a batch of noised latents.
-
-    Mirrors the inner body of :func:`denoise_video` without the scheduler step,
-    so it can serve as a (differentiable) teacher: ``x0_hat = x_t - t * v`` is
-    the flow-matching posterior mean of the clean clip given ``x_t``.
-    """
-    ve = model.video_expert
-    mot = model.mot
-    manager = torch.enable_grad() if gradient else torch.no_grad()
-    with manager:
-        pre = ve.pre_dit(
-            x=latents,
-            timestep=timestep,
-            context=context,
-            context_mask=context_mask,
-            fuse_vae_embedding_in_latents=True,
-        )
-        x = pre["tokens"]
-        seq_len = int(x.shape[1])
-        mask = ve.build_video_to_video_mask(
-            seq_len, int(pre["meta"]["tokens_per_frame"]), x.device
-        )
-        for layer_idx in range(mot.num_layers):
-            block = ve.blocks[layer_idx]
-            q, k, v, residual_x, gate_msa, shift_mlp, scale_mlp, gate_mlp, use_gc = (
-                mot._build_expert_attention_io(ve, block, x, pre["freqs"], pre["t_mod"])
-            )
-            mixed = mot._mixed_attention(q_cat=q, k_cat=k, v_cat=v, attention_mask=mask)
-            x = mot._apply_post_with_optional_checkpoint(
-                block=block,
-                residual_x=residual_x,
-                gate_msa=gate_msa,
-                shift_mlp=shift_mlp,
-                scale_mlp=scale_mlp,
-                gate_mlp=gate_mlp,
-                use_gradient_checkpointing=use_gc,
-                mixed_slice=mixed,
-                context_payload={"context": pre["context"], "mask": pre["context_mask"]},
-            )
-        return ve.post_dit(x, pre)
-
-
 @torch.no_grad()
 def denoise_video(
     model,
@@ -245,7 +160,6 @@ def denoise_video(
     memory: Optional[Sequence[VideoKV]] = None,
     context_latents: Optional[torch.Tensor] = None,
     num_inference_steps: int = 10,
-    start_sigma: Optional[float] = None,
     seed: int = 0,
     rand_device: str = "cpu",
     sigma_shift: Optional[float] = None,
@@ -262,10 +176,6 @@ def denoise_video(
     clip itself is never updated. The memory frames cannot be prepended as extra
     latents: ``pre_dit`` hardcodes timestep 0 and the VAE-embedding fusion to
     latent frame 0, which must stay the current observation.
-
-    ``start_sigma`` starts the ODE at a lower noise level on the scheduler's own
-    grid (shift included), which is what makes the few-step fast path comparable
-    with the full schedule.
     """
     ve = model.video_expert
     mot = model.mot
@@ -291,22 +201,12 @@ def denoise_video(
         active_memory = active_memory + [
             prefill_video_kv(model, context_latents, context, context_mask)
         ]
-    if start_sigma is None:
-        timesteps, deltas = model.infer_video_scheduler.build_inference_schedule(
-            num_inference_steps=num_inference_steps,
-            device=device,
-            dtype=latents.dtype,
-            shift_override=sigma_shift,
-        )
-    else:
-        timesteps, deltas = suffix_schedule(
-            model.infer_video_scheduler,
-            num_inference_steps,
-            float(start_sigma),
-            device,
-            latents.dtype,
-            sigma_shift,
-        )
+    timesteps, deltas = model.infer_video_scheduler.build_inference_schedule(
+        num_inference_steps=num_inference_steps,
+        device=device,
+        dtype=latents.dtype,
+        shift_override=sigma_shift,
+    )
     for step_t, step_delta in zip(timesteps, deltas):
         timestep = step_t.unsqueeze(0).to(dtype=dtype, device=device)
         pre = ve.pre_dit(

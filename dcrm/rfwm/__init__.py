@@ -11,8 +11,6 @@ from .memory.store import MemoryStore
 from .familiarity.features import FEATURE_NAMES, familiarity_features
 from .familiarity.gate import LogisticGate
 from .familiarity.conformal import conformal_quantile, split_conformal_threshold
-from .rollout.prototype_init import add_noise, warm_start
-from .rollout.fast_path import fast_rollout
 from .decision.hazard_prior import HazardEvent, HazardPrior
 from .decision.risk_ranking import cvar, rank_candidates, risk_adjusted_scores
 
@@ -29,9 +27,6 @@ __all__ = [
     "LogisticGate",
     "conformal_quantile",
     "split_conformal_threshold",
-    "add_noise",
-    "warm_start",
-    "fast_rollout",
     "HazardEvent",
     "HazardPrior",
     "cvar",
