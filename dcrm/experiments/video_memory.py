@@ -8,8 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
-from PIL import Image
-from torchvision import transforms
 
 from dcrm.paths import SIMWAM_ASSETS, SIMWAM_ROOT, SIMWAM_SRC
 
@@ -50,19 +48,21 @@ def build_vae(device: str = "cuda"):
 
 
 def preprocess(path: str, size: tuple[int, int]) -> torch.Tensor:
-    image = Image.open(path)
-    # Let libjpeg decode at a reduced DCT scale; the frames are much larger than
-    # the 384x672 rollout and full-size decoding dominates the encode wall clock.
-    image.draft("RGB", (int(size[1]), int(size[0])))
-    image = image.convert("RGB")
-    tensor = transforms.functional.to_tensor(image)
-    tensor = transforms.functional.resize(
-        tensor,
-        list(size),
-        interpolation=transforms.functional.InterpolationMode.BILINEAR,
-        antialias=True,
-    )
-    return transforms.functional.normalize(tensor, [0.5] * 3, [0.5] * 3)
+    """Decode one frame to a normalised ``[3, H, W]`` float tensor.
+
+    OpenCV is used instead of PIL because it releases the GIL during decoding and
+    resizing; with PIL the encoder was pinned to a single core no matter how many
+    decode threads were configured.
+    """
+    import cv2
+
+    image = cv2.imread(path, cv2.IMREAD_COLOR)
+    if image is None:
+        raise FileNotFoundError(f"cannot decode frame: {path}")
+    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    image = cv2.resize(image, (int(size[1]), int(size[0])), interpolation=cv2.INTER_AREA)
+    tensor = torch.from_numpy(image).permute(2, 0, 1).float() / 255.0
+    return (tensor - 0.5) / 0.5
 
 
 def preprocess_many(items, size: tuple[int, int], workers: int = 8):
