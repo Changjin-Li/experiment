@@ -75,9 +75,9 @@ def build_conditions(steps: list[int], fixed_sigmas: list[float]) -> list[dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pairs", required=True)
-    parser.add_argument("--checkpoint", required=True, help="trained gate.pt")
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--pairs", default="")
+    parser.add_argument("--checkpoint", default="", help="trained gate.pt")
+    parser.add_argument("--out", default="")
     parser.add_argument("--simwam-checkpoint", default=SIMWAM_CHECKPOINT)
     parser.add_argument("--steps", default="2,4")
     parser.add_argument("--fixed-sigmas", default="0.3,0.5")
@@ -102,6 +102,10 @@ def main() -> None:
     if args.config:
         apply_defaults(parser, args.config)
         args = parser.parse_args()
+    if not args.pairs or not args.checkpoint or not args.out:
+        raise SystemExit(
+            "--pairs, --checkpoint and --out are required (directly or through --config)"
+        )
 
     steps = [int(value) for value in args.steps.split(",") if value]
     fixed_sigmas = [float(value) for value in args.fixed_sigmas.split(",") if value]

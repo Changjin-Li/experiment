@@ -61,8 +61,8 @@ def normalized_error(prediction: torch.Tensor, real: torch.Tensor) -> torch.Tens
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pairs", required=True)
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--pairs", default="")
+    parser.add_argument("--out", default="")
     parser.add_argument("--labels", default="")
     parser.add_argument("--stage", choices=("labels", "fit", "all"), default="all")
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
@@ -86,6 +86,8 @@ def main() -> None:
     if args.config:
         apply_defaults(parser, args.config)
         args = parser.parse_args()
+    if not args.pairs or not args.out:
+        raise SystemExit("--pairs and --out are required (directly or through --config)")
 
     os.makedirs(args.out, exist_ok=True)
     payload = json.load(open(args.pairs, "r", encoding="utf-8"))
