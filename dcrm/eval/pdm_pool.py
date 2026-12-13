@@ -76,6 +76,21 @@ def build_pdm_scorer(
         def __init__(self):
             self._loader = None
             self._tokens = set()
+            self._cache_index: dict[str, Path] | None = None
+
+        def _metric_cache_path(self, token: str) -> Path | None:
+            """Index every ``<log>/<token>/metric_cache.pkl`` once per worker.
+
+            Building the cache requires the scene and its map, but scoring an
+            already-cached scene does not; indexing once turns the per-scene
+            ``rglob`` (15k+ directories) into a dict lookup.
+            """
+            if self._cache_index is None:
+                self._cache_index = {
+                    path.parent.name: path
+                    for path in Path(NAVSIM_METRIC_CACHE).rglob("metric_cache.pkl")
+                }
+            return self._cache_index.get(token)
 
         def _ensure(self, log_name: str, token: str):
             if self._loader is None or log_name not in self._loader_logs:
@@ -96,18 +111,42 @@ def build_pdm_scorer(
                 self._tokens = set(self._loader.tokens)
 
         def score(self, log_name: str, token: str, waypoints: np.ndarray) -> float:
-            self._ensure(log_name, token)
-            if token not in self._tokens:
-                raise KeyError(token)
-            scene = self._loader.get_scene_from_token(token)
-            scenario = NavSimScenario(scene, map_root=maps, map_version="nuplan-maps-v1.0")
-            processor.compute_metric_cache(scenario)
-            hits = list(Path(NAVSIM_METRIC_CACHE).rglob(f"{token}/metric_cache.pkl"))
-            if not hits:
-                raise RuntimeError(f"metric cache missing for {token}")
-            with open(hits[0], "rb") as handle:
+            return self.score_details(log_name, token, waypoints)["pdms"]
+
+        def score_details(
+            self,
+            log_name: str,
+            token: str,
+            waypoints: np.ndarray | None = None,
+            poses: np.ndarray | None = None,
+        ) -> dict:
+            """Official PDM sub-scores for one trajectory.
+
+            ``poses`` ([T, 3] x, y, heading) is used as-is when given; otherwise
+            the heading is derived from the ``waypoints`` ([T, 2]) deltas.
+            """
+            cache_path = self._metric_cache_path(token)
+            if cache_path is None:
+                self._ensure(log_name, token)
+                if token not in self._tokens:
+                    raise KeyError(token)
+                scene = self._loader.get_scene_from_token(token)
+                scenario = NavSimScenario(scene, map_root=maps, map_version="nuplan-maps-v1.0")
+                processor.compute_metric_cache(scenario)
+                cache_path = next(
+                    Path(NAVSIM_METRIC_CACHE).rglob(f"{token}/metric_cache.pkl"), None
+                )
+                if cache_path is None:
+                    raise RuntimeError(f"metric cache missing for {token}")
+                if self._cache_index is not None:
+                    self._cache_index[token] = cache_path
+            with open(cache_path, "rb") as handle:
                 metric_cache = pickle.loads(lzma.decompress(handle.read()))
-            poses = waypoints_to_poses(np.asarray(waypoints, dtype=np.float32))
+            poses = (
+                waypoints_to_poses(np.asarray(waypoints, dtype=np.float32))
+                if poses is None
+                else np.asarray(poses, dtype=np.float32)
+            )
             result = pdm_score(
                 metric_cache,
                 Trajectory(poses=poses, trajectory_sampling=sampling),
@@ -115,7 +154,15 @@ def build_pdm_scorer(
                 simulator,
                 scorer,
             )
-            return float(result.score)
+            return {
+                "pdms": float(result.score),
+                "nc": float(result.no_at_fault_collisions),
+                "dac": float(result.drivable_area_compliance),
+                "ep": float(result.ego_progress),
+                "ttc": float(result.time_to_collision_within_bound),
+                "comfort": float(result.comfort),
+                "ddc": float(result.driving_direction_compliance),
+            }
 
     return Scorer()
 
@@ -136,18 +183,34 @@ def _init_worker(
     )
 
 
-def _score_item(item) -> float:
-    log_name, token, waypoints = item
+def _score_item(item) -> dict:
+    log_name, token = item[0], item[1]
+    waypoints = item[2] if len(item) > 2 else None
+    poses = item[3] if len(item) > 3 else None
     try:
-        return _WORKER_SCORER.score(log_name, token, waypoints)
+        return _WORKER_SCORER.score_details(
+            log_name, token, waypoints=waypoints, poses=poses
+        )
     except KeyError:
-        return float("nan")
+        return _empty_scores()
     except Exception as error:
         # A single damaged scene file (e.g. a corrupt map gpkg) previously raised
         # through mp.Pool.map and aborted a whole evaluation, so it is reported
         # and scored as NaN instead.
         print(f"[pdm] {token} unscored: {type(error).__name__}: {error}", flush=True)
-        return float("nan")
+        return _empty_scores()
+
+
+def _empty_scores() -> dict:
+    return {
+        "pdms": float("nan"),
+        "nc": float("nan"),
+        "dac": float("nan"),
+        "ep": float("nan"),
+        "ttc": float("nan"),
+        "comfort": float("nan"),
+        "ddc": float("nan"),
+    }
 
 
 class PdmPool:
@@ -182,7 +245,7 @@ class PdmPool:
         # only used to report the resident memory of the scoring side.
         self.pids = [int(process.pid) for process in self._pool._pool]
 
-    def score(self, items: Sequence[tuple]) -> list[float]:
+    def score(self, items: Sequence[tuple]) -> list[dict]:
         items = list(items)
         if not items:
             return []

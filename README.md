@@ -171,6 +171,68 @@ An optional `--scene-filter path/to/scene_filter.yaml` applies the official scen
 filter. v2 PDM scoring is not implemented yet; the metric-cache index only
 resolves tokens and cached payloads.
 
+## Official SimWAM evaluation
+
+Base-model numbers come from the released SimWAM entry point, never from a
+hand-rolled rollout: the dataset, action normalisation and PDM scorer have to be
+the official ones, otherwise the trajectories are not comparable with the paper.
+
+```bash
+# trajectories: official eval_navsim.py (navtest, action-only, 20 steps, seed 0)
+bash scripts/run_official_navtest_eval.sh        # 4 token chunks -> pred_actions/
+
+# PDMS: official PDM scorer (trajectory 8 x 0.5 s, proposals 40 x 0.1 s)
+python scripts/warm_pdm_cache.py --workers 20    # one-off metric-cache warm-up
+python scripts/score_official_pdm.py \
+  --eval-dir outputs/official_eval/navtest --workers 8
+```
+
+- `run_official_navtest_eval.sh` only sets paths and calls
+  `third_party/SimWAM/experiments/navsim/eval_navsim.py` unchanged. Scenes are
+  enumerated by the official `SceneLoader` with the `navtest.yaml` scene filter
+  (4 history / 10 future frames, interval 1, routes) intersected with the split's
+  `test_logs`, i.e. the official 12,146 scenes over 136 logs. The token list is
+  split into four chunk filters so a crash costs one chunk, not the run;
+  `SKIP_DONE=1` leaves out scenes that already have a prediction, so a restart
+  resumes.
+- `EVAL_IO_MODE=current_only` (default) sets `video_frame_mode=current_only,
+  num_frames=1`. Action-only inference consumes `video[:, 0]` only, so the saved
+  trajectories are bit-identical to the official nine-frame configuration
+  (verified on navtest scenes) while the dataset reads 1/9 of the images; the
+  shared filesystem, not the GPU, is the bottleneck here. Set
+  `EVAL_IO_MODE=official` to load all nine frames.
+- Predictions are written as ego-frame `[8, 3]` x, y, heading through
+  `dataset.denormalize_action`, exactly what the PDM simulator consumes.
+- `score_official_pdm.py` re-scores those poses with `navsim.evaluate.pdm_score`
+  because the released evaluator only reports ADE/FDE. It keeps the predicted
+  heading (not a x/y delta heading) and reads the official metric cache, which
+  `warm_pdm_cache.py` builds log-by-log so each map is loaded once per worker.
+
+Two environment traps:
+
+- `OMP_NUM_THREADS` must be set (the launcher uses 8). With 255 visible cores
+  torch spawns 255 threads and a 1080p `to_tensor` takes 1.4 s instead of 17 ms,
+  which makes the data loader, not the GPU, the bottleneck.
+- The text context must be the official cached T5 prompt embedding
+  (`NAVSIM_TEXT_EMBED_CACHE`, built by `scripts/precompute_navsim_text_embeds.py`).
+  A zero context drops PDMS to 0.73-0.77 instead of ~0.90.
+
+Token chunk filters must quote the tokens: OmegaConf reads an unquoted token such
+as `02015675e4585611` as a float, and those scenes then silently disappear from
+the dataset (21 scenes here).
+
+### Released-checkpoint result (`navtest`, 12,146 / 12,146 scenes)
+
+| Checkpoint | NC | DAC | EP | TTC | C | PDMS |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SimWAM.pt` (supervised, step 44000), reproduced | 98.6 | 97.9 | 83.9 | 95.6 | 99.98 | **90.05** |
+| Paper, "+ future-video supervision" (supervised) | 98.6 | 98.0 | 84.0 | 95.8 | 99.9 | 90.3 |
+| Paper, "+ RL" (`SimWAM-RL.pt`, headline) | 98.5 | 99.1 | 86.5 | 96.1 | 99.8 | 91.9 |
+
+ADE 0.575 m / FDE 1.376 m over the 9,466 scenes whose chunk summary was written.
+`outputs/rfwm/results/official_navtest/` holds `summary_pdm.json`, the per-scene
+`rows.jsonl` and the four chunk summaries.
+
 ## Status
 
 - Core package: `dcrm/rfwm` (numpy-first, unit-tested): place unit, static
