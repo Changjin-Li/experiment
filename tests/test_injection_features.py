@@ -6,28 +6,50 @@ from dcrm.rfwm.injection.features import (
     feature_vector,
     normalize_features,
     place_consistency,
+    pose_residual,
+    speed_ratio,
 )
 
 
 def test_feature_vector_matches_names():
     vector = feature_vector(
-        exposures=4,
-        n_logs=3,
-        kappa=0.8,
-        retrieval_sim=0.7,
+        cos_mem_cur=0.7,
+        dpos=0.15,
+        dyaw=0.05,
+        log_ratio=0.3,
         gap_seconds=2 * 86400.0,
-        same_log=False,
-        command_match=True,
-        memory_speed=8.0,
+        exposures=4,
+        kappa=0.8,
         target_speed=6.0,
+        command_match=True,
     )
     assert vector.shape == (len(FEATURE_NAMES),)
     assert vector.dtype == np.float32
     assert np.isfinite(vector).all()
-    assert vector[0] == np.float32(np.log1p(4))
-    assert vector[5] == 0.0
-    assert vector[6] == 1.0
-    assert np.isclose(vector[7], 0.2)
+    assert vector[0] == np.float32(0.7)
+    assert vector[7] == np.float32(0.6)
+    assert vector[8] == 1.0
+
+
+def test_pose_residual_is_zero_for_identical_pose():
+    pose = np.array([10.0, 20.0, 0.3])
+    dpos, dyaw = pose_residual(pose, pose)
+    assert abs(dpos) < 1e-9
+    assert abs(dyaw) < 1e-9
+
+
+def test_pose_residual_measures_forward_offset():
+    target = np.array([0.0, 0.0, 0.0])
+    memory = np.array([10.0, 0.0, 0.0])
+    dpos, dyaw = pose_residual(memory, target)
+    assert np.isclose(dpos, 1.0)
+    assert np.isclose(dyaw, 0.0)
+
+
+def test_speed_ratio_is_logarithmic_and_clipped():
+    assert np.isclose(speed_ratio(10.0, 5.0), np.log(2.0))
+    assert np.isclose(speed_ratio(100.0, 1.0), np.log(5.0))
+    assert np.isclose(speed_ratio(0.01, 10.0), np.log(0.2))
 
 
 def test_place_consistency_ignores_single_visit():

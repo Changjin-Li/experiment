@@ -59,9 +59,10 @@ Descriptor (fixed order):
 ## 3. Injection formula
 
 Let `z0` be the true future clip and `m` the latent clip of an earlier visit to
-the same place. Write the memory error as `m - z0 ~ N(0, s^2 I)` and the base
-sampler's prior as `N(0, I)` (latents have near-unit variance after the VAE's
-normalisation, and the calibration below is scale free). Rectified flow defines
+the same place. Two estimators of `z0` are available when the rollout starts: the
+remembered clip `m + delta`, and the frozen model conditioned on the current
+frame and ego state. Write their errors as `s_mem^2` and `s_base^2`. Rectified
+flow defines
 
 ```text
 x_sigma = (1 - sigma) z0 + sigma eps,        eps ~ N(0, I),
@@ -73,53 +74,71 @@ so a state built from the memory clip is
 x_sigma = (1 - sigma) (m + delta) + sigma eps = lambda (m + delta) + (1 - lambda) eps,
 ```
 
-with `lambda = 1 - sigma`. Two independent unbiased estimates of `z0` are
-available, `N(m + delta, s^2 I)` from memory and `N(0, I)` from the prior. Their
-inverse-variance (MMSE) combination gives the memory weight
+with `lambda = 1 - sigma`. The inverse-variance (MMSE) combination of the two
+unbiased estimators gives the memory weight
 
 ```text
-lambda = (1 / s^2) / (1 / s^2 + 1) = 1 / (1 + s^2),      sigma = s^2 / (1 + s^2).
+lambda = (1 / s_mem^2) / (1 / s_mem^2 + 1 / s_base^2)
+       = s_base^2 / (s_mem^2 + s_base^2)
+       = sigmoid(log s_base^2 - log s_mem^2).
 ```
 
-This is the minimiser of `E || z0 - lambda (m + delta) - (1 - lambda) eps ||^2`
-for unbiased estimates. It has the two limits the problem needs: `s -> 0` gives
-`lambda -> 1` (trust the memory completely, start almost clean) and `s -> inf`
-gives `lambda -> 0` (fall back to the base model). The gate predicts
-`r = log s^2` and applies `lambda = sigmoid(-r)`, clipped to `r in [-4, 4]` so the
-rollout never fully loses the stochastic prior.
+This is the standard inverse-variance weighting of two estimators; it has the two
+limits the problem needs (`s_mem -> 0` gives `lambda -> 1`, an untrustworthy memory
+gives `lambda -> 0`, i.e. the base model). The previous version weighted the
+memory against the sampler prior `N(0, I)`; the conditioned model is a far
+sharper estimator than that prior, which is why the prior-based formula asked for
+0.59 while the measured optimum is 0.2-0.3.
 
-`delta` is a low-rank spatio-temporal correction produced by the second head. It
-is deliberately low-frequency: a `4 x 6` code is trilinearly upsampled to the
-latent grid and mapped to channels by a `1x1x1` convolution, whose weights are
-zero-initialised so step 0 equals the raw memory. The frozen DiT supplies the
-detail; the memory only has to supply the schema.
+Both log-variances are predicted per scene from the descriptor of section 2, so
+`lambda` is an output of the gate, not a hyper-parameter. It is clipped to
+`[0.02, 0.5]` (the measured optimum never exceeded 0.4) and the heads are
+initialised to `lambda = 0.2`, inside the empirically useful range.
+
+`delta` is a low-rank spatio-temporal correction produced by a second head. It is
+deliberately low-frequency: a `4 x 6` code is trilinearly upsampled to the latent
+grid and mapped to channels by a `1x1x1` convolution, whose weights are
+zero-initialised so step 0 equals the raw memory.
 
 Parameter count at the default width (`hidden=256`, `rank=16`, `4x6` grid,
-`C=48`): **168,370** trainable parameters, all in the gate.
+`C=48`): **168,371** trainable parameters, all in the gate.
 
 ## 4. Training objective
 
-With `K` Euler steps of the frozen DiT starting from `x_sigma`:
+Three measurements are collected once per training pair, without gradients
+(`--stage labels`):
 
 ```text
-L = || x_K - z_real ||^2                                  (truncated rollout)
-  + beta  * ( log s2_pred - log s2_real )^2                (reliability calibration)
-  + gamma * mean(delta^2)                                  (correction energy)
-
-s2_real = mean((m - z_real)^2) / mean(z_real^2)            (frames >= 1)
+e_mem  = mean((m - z_real)^2) / mean(z_real^2)            memory error
+e_base = mean((x_base - z_real)^2) / mean(z_real^2)       base model error, K steps
+E_a, E_b                                                  rollout error at lambda_a, lambda_b
 ```
 
-The first term is the quantity we care about and is the only reason the gate can
-learn *when* to inject: at `lambda -> 1` the rollout is the raw memory (error =
-memory error), at `lambda -> 0` it is the base model. The calibration term ties
-`log s^2` to the realised memory error, which is what gives `lambda` its MMSE
-meaning and keeps the head from drifting to a constant. The energy term keeps
-`delta` small until it earns its place.
+The heads are fitted (`--stage fit`) with two losses that are standard for their
+purpose:
 
-Gradients flow through `K` frozen DiT forwards; only gate parameters require
-grad. The timestep fed to the model is taken from `sigma` without a gradient
-(the state `x_sigma` carries the same information and differentiating the
-sinusoidal embedding adds bf16 noise for no benefit).
+```text
+L_var  = mean(log s2_mem + e_mem / s2_mem) + mean(log s2_base + e_base / s2_base)
+         (Gaussian negative log-likelihood with zero mean, Nix & Weigend 1994)
+L_pref = BCE((E_b - E_a) / tau, 1[E_a < E_b])
+         (paired preference; the pair shares the noise sample, so the scene
+          difficulty cancels and only the ordering of the two strengths matters)
+```
+
+`L_var` gives `lambda` its decision-theoretic meaning; `L_pref` corrects the
+analytic formula against the real, non-Gaussian error curve. `tau` is the median
+`|E_a - E_b|` over the training pairs.
+
+Finally `delta` is trained with the differentiable rollout loss at the predicted
+strength:
+
+```text
+L_delta = || x_K(lambda, delta) - z_real ||^2 + gamma * mean(delta^2)
+```
+
+The timestep fed to the model is taken from `sigma` without a gradient (the state
+`x_sigma` carries the same information and differentiating the sinusoidal
+embedding adds bf16 noise for no benefit).
 
 ## 5. Evaluation protocol
 
@@ -136,7 +155,9 @@ sample:
 Reported: latent rel-L2 and cosine over frames `>= 1`, decoded last-frame PSNR /
 SSIM, temporal difference, flow-warp error and latency. The summary also
 contains the strength distribution, its correlation with the realised memory
-error, and a split-conformal block: the threshold on
+error, a *decision* block (per-record regret against the best of the fixed-strength
+grid and the base, plus the correlation between the predicted strength and the
+per-record argmin), and a split-conformal block: the threshold on
 `E_gate - E_base - epsilon` calibrated on half the test places and the coverage
 achieved on the other half.
 

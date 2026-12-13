@@ -94,7 +94,7 @@ def main() -> None:
     parser.add_argument(
         "--anchor",
         type=int,
-        default=0,
+        default=1,
         help="re-anchor the memory clip on the current first frame before injection",
     )
     parser.add_argument("--config", default="")
@@ -181,9 +181,10 @@ def main() -> None:
             "place": record["place"],
             "exposure": record["exposure"],
             "strength": strength,
-            "log_s2": float(gate_out["log_s2"]),
+            "log_var_mem": float(gate_out["log_var_mem"]),
+            "log_var_base": float(gate_out["log_var_base"]),
             "memory_error": float(
-                torch.mean((memory[:, :, 1:].float() - real[:, :, 1:].float()) ** 2)
+                torch.mean((memory_inj[:, :, 1:].float() - real[:, :, 1:].float()) ** 2)
             ),
         }
         for condition in conditions:
@@ -287,6 +288,34 @@ def main() -> None:
             "threshold": round(float(threshold), 4),
             "coverage": round(empirical_coverage(deltas, threshold), 4),
         }
+
+    if len(fixed_sigmas) >= 2:
+        lambdas = np.asarray([1.0 - sigma for sigma in fixed_sigmas], dtype=np.float64)
+        decision = {}
+        for step in steps:
+            gate_error = np.asarray([row[f"gate@{step}"]["rel_l2"] for row in rows])
+            base_error = np.asarray([row[f"base@{step}"]["rel_l2"] for row in rows])
+            grid = np.asarray(
+                [
+                    [row[f"fixed{sigma}@{step}"]["rel_l2"] for sigma in fixed_sigmas]
+                    for row in rows
+                ]
+            )
+            oracle = np.minimum(grid.min(axis=1), base_error)
+            argmin = lambdas[grid.argmin(axis=1)]
+            correlation = (
+                float(np.corrcoef(strengths, argmin)[0, 1])
+                if strengths.std() > 0 and argmin.std() > 0
+                else 0.0
+            )
+            decision[f"gate@{step}"] = {
+                "oracle_rel_l2": round(float(oracle.mean()), 4),
+                "gate_rel_l2": round(float(gate_error.mean()), 4),
+                "regret": round(float((gate_error - oracle).mean()), 4),
+                "beats_base": int((gate_error < base_error).sum()),
+                "strength_argmin_correlation": round(correlation, 4),
+            }
+        summary["decision"] = decision
     save_json(os.path.join(args.out, "summary.json"), summary, config=vars(args))
     log(json.dumps(summary["paired"], indent=1))
 

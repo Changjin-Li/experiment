@@ -1,11 +1,22 @@
-"""Static, place-level descriptor used to initialise the video rollout.
+"""Scenario descriptor: how compatible is the remembered clip with *this* frame.
 
-The descriptor never touches the target visit's future (or even its current
-frame latent): it is built from the place index, the revisit metadata and the
-memory clips only.  That is deliberate.  The base model already pins the current
-observation as latent frame 0, so the initialisation only has to supply a prior
-over the *future*, and a prior that is a function of the place -- not of the
-frame -- is the analogue of a driver's route schema.
+The strength of the memory injection has to depend on the decision scene, not on
+a fixed constant, so the descriptor is built from quantities that are available
+before the rollout starts:
+
+* the pooled latent of the memory clip's first frame against the pooled latent of
+  the current observation (``cos_mem_cur``);
+* the ego-pose residual between the two visits, expressed in the current frame
+  (``dpos``, ``dyaw``);
+* the speed ratio ``v_mem / v_cur`` (a 4 s memory clip covers a different
+  distance when the speeds differ);
+* the revisit gap, the place exposure and its internal consistency ``kappa``.
+
+None of these look at the current visit's future, so the gate cannot leak the
+answer it is scored on.  The earlier place-only descriptor (exposure, kappa,
+gap, speeds) was measured to carry almost no information about the per-scene
+error; ``speed_diff`` and ``retrieval_sim`` were the only features with signal,
+which is what motivated moving the descriptor to the memory-current pair.
 """
 
 from __future__ import annotations
@@ -13,20 +24,22 @@ from __future__ import annotations
 import numpy as np
 
 FEATURE_NAMES = [
-    "log_exposure",
-    "log_n_logs",
-    "kappa",
-    "retrieval_sim",
+    "cos_mem_cur",
+    "dpos",
+    "dyaw",
+    "log_speed_ratio",
     "log_gap_days",
-    "same_log",
-    "command_match",
-    "speed_diff",
+    "log_exposure",
+    "kappa",
     "speed",
-    "memory_speed",
+    "command_match",
 ]
 
 SPEED_SCALE = 10.0
+POS_SCALE = 10.0
 _DAY_SECONDS = 86400.0
+_SPEED_RATIO_MIN = 0.2
+_SPEED_RATIO_MAX = 5.0
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -40,12 +53,7 @@ def cosine(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def place_consistency(signatures: list[np.ndarray]) -> float:
-    """Mean pairwise cosine of a place's visit signatures (``kappa``).
-
-    High values mean the revisits look alike, i.e. the consolidated place schema
-    is stable and a prototype is worth injecting; low values mean the place is
-    multimodal and the memory should be trusted less.
-    """
+    """Mean pairwise cosine of a place's visit signatures (``kappa``)."""
     if len(signatures) < 2:
         return 1.0
     sims = []
@@ -55,39 +63,60 @@ def place_consistency(signatures: list[np.ndarray]) -> float:
     return float(np.mean(sims))
 
 
+def pose_residual(memory_pose: np.ndarray, target_pose: np.ndarray) -> tuple[float, float]:
+    """Translation and heading of the memory visit in the current ego frame.
+
+    Both poses are ``[x, y, yaw]`` in the shared map frame.  The residual is
+    rotated into the target frame so ``dpos`` is a metric distance and ``dyaw`` a
+    signed heading offset, both normalised to O(1).
+    """
+    m = np.asarray(memory_pose, dtype=np.float64)
+    t = np.asarray(target_pose, dtype=np.float64)
+    delta = m[:2] - t[:2]
+    yaw = float(t[2])
+    rotation = np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])
+    local = rotation @ delta
+    dyaw = float(np.arctan2(np.sin(m[2] - yaw), np.cos(m[2] - yaw)))
+    return float(np.linalg.norm(local) / POS_SCALE), float(dyaw / np.pi)
+
+
+def speed_ratio(memory_speed: float, target_speed: float) -> float:
+    """``log(v_mem / v_cur)``, clipped so a stopped ego cannot blow it up."""
+    ratio = float(memory_speed) / max(float(target_speed), 1e-3)
+    ratio = min(max(ratio, _SPEED_RATIO_MIN), _SPEED_RATIO_MAX)
+    return float(np.log(ratio))
+
+
 def feature_vector(
     *,
-    exposures: int,
-    n_logs: int,
-    kappa: float,
-    retrieval_sim: float,
+    cos_mem_cur: float,
+    dpos: float,
+    dyaw: float,
+    log_ratio: float,
     gap_seconds: float,
-    same_log: bool,
-    command_match: bool,
-    memory_speed: float,
+    exposures: int,
+    kappa: float,
     target_speed: float,
+    command_match: bool,
 ) -> np.ndarray:
-    """Return the fixed-order static descriptor for one (place, memory, target) triple."""
+    """Return the fixed-order scenario descriptor for one (place, memory, target) triple."""
     return np.array(
         [
-            float(np.log1p(max(int(exposures), 1))),
-            float(np.log1p(max(int(n_logs), 1))),
-            float(kappa),
-            float(retrieval_sim),
+            float(cos_mem_cur),
+            float(dpos),
+            float(dyaw),
+            float(log_ratio),
             float(np.log1p(abs(float(gap_seconds)) / _DAY_SECONDS)),
-            1.0 if same_log else 0.0,
-            1.0 if command_match else 0.0,
-            abs(float(memory_speed) - float(target_speed)) / SPEED_SCALE,
+            float(np.log1p(max(int(exposures), 1))),
+            float(kappa),
             float(target_speed) / SPEED_SCALE,
-            float(memory_speed) / SPEED_SCALE,
+            1.0 if command_match else 0.0,
         ],
         dtype=np.float32,
     )
 
 
-def normalize_features(
-    features: np.ndarray, mean: np.ndarray, std: np.ndarray
-) -> np.ndarray:
+def normalize_features(features: np.ndarray, mean: np.ndarray, std: np.ndarray) -> np.ndarray:
     """Standardise a descriptor with statistics fitted on the training split."""
     features = np.asarray(features, dtype=np.float64)
     mean = np.asarray(mean, dtype=np.float64)

@@ -1,10 +1,12 @@
-# Test-set comparison: memory-initialised rollout vs the frozen base model.
+# Test-set comparison with the strength grid used for the regret baseline.
 pairs: outputs/rfwm/data/schema_pairs_test_mem-trainval.json
-checkpoint: outputs/rfwm/results/schema_gate/train/gate.pt
-out: outputs/rfwm/results/schema_gate/eval_test
-steps: "2,4"
-fixed_sigmas: "0.3,0.5"
+checkpoint: outputs/rfwm/results/schema_gate/train_scene/gate.pt
+out: outputs/rfwm/results/schema_gate/eval_scene
+steps: "4"
+fixed_sigmas: "0.9,0.8,0.7,0.6,0.5,0.4,0.3"
 limit: 0
 stride: 1
 seed: 0
 decoded_metrics: 1
+proprio: 1
+anchor: 1

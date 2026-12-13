@@ -1,13 +1,20 @@
-# Train the static-schema gate on trainval revisits.
+# Train the scene-conditioned gate on trainval revisits.
 pairs: outputs/rfwm/data/schema_pairs_trainval_mem-trainval.json
-out: outputs/rfwm/results/schema_gate/train
+out: outputs/rfwm/results/schema_gate/train_scene
+labels: ""
+stage: all
 rollout_steps: 2
-epochs: 10
+label_strengths: "0.1,0.4"
+head_epochs: 300
+head_lr: 0.001
+var_weight: 1.0
+pref_weight: 0.5
+delta_epochs: 1
 lr: 0.0003
 weight_decay: 0.01
-beta: 0.1
 gamma: 0.001
 max_pairs: 0
 seed: 0
 log_every: 25
-save_every: 1
+proprio: 1
+anchor: 1

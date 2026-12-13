@@ -33,6 +33,8 @@ from dcrm.rfwm.injection.features import (
     cosine,
     feature_vector,
     place_consistency,
+    pose_residual,
+    speed_ratio,
 )
 
 
@@ -156,13 +158,20 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     records = []
     skipped = {"no_bank": 0, "no_meta": 0}
+    signature_cache: dict[tuple[str, str], np.ndarray] = {}
+
+    def cached_signature(key: tuple[str, str]) -> np.ndarray:
+        if key not in signature_cache:
+            signature_cache[key] = signature(bank[key])
+        return signature_cache[key]
+
     for key in keys:
         target_visits = gather_visits(target_data[key], bank)[: args.max_visits_per_place]
         memory_visits = gather_visits(memory_data[key], bank)[: args.max_visits_per_place]
         if not target_visits or not memory_visits:
             skipped["no_bank"] += 1
             continue
-        signatures = {visit["key"]: signature(bank[visit["key"]]) for visit in memory_visits}
+        signatures = {visit["key"]: cached_signature(visit["key"]) for visit in memory_visits}
         mean_signature = np.mean(list(signatures.values()), axis=0)
         kappa = place_consistency(list(signatures.values()))
         ordered = list(target_visits)
@@ -191,22 +200,27 @@ def main() -> None:
                 skipped["no_meta"] += 1
                 continue
             gap = abs(memory_meta["ts"] - target_meta["ts"]) if target_meta["ts"] else 0.0
+            dpos, dyaw = pose_residual(memory["pose"], target["pose"])
+            memory_signature = signatures[memory["key"]]
+            target_signature = cached_signature(target["key"])
             features = feature_vector(
-                exposures=int(memory_data[key]["exposures"]),
-                n_logs=len(memory_data[key]["logs"]),
-                kappa=kappa,
-                retrieval_sim=cosine(signatures[memory["key"]], mean_signature),
+                cos_mem_cur=cosine(memory_signature, target_signature),
+                dpos=dpos,
+                dyaw=dyaw,
+                log_ratio=speed_ratio(memory_meta["speed"], target_meta["speed"]),
                 gap_seconds=gap,
-                same_log=memory["log"] == target["log"],
-                command_match=memory_meta["cmd"] == target_meta["cmd"],
-                memory_speed=memory_meta["speed"],
+                exposures=int(memory_data[key]["exposures"]),
+                kappa=kappa,
                 target_speed=target_meta["speed"],
+                command_match=memory_meta["cmd"] == target_meta["cmd"],
             )
             records.append(
                 {
                     "place": key,
                     "exposure": int(memory_data[key]["exposures"]),
                     "kappa": round(float(kappa), 4),
+                    "dpos": round(float(dpos), 4),
+                    "dyaw": round(float(dyaw), 4),
                     "memory": {
                         "log": memory["log"],
                         "token": memory["token"],

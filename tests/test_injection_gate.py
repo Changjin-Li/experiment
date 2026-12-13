@@ -16,22 +16,42 @@ class _Model:
 
 
 def test_gate_output_shapes_and_zero_init_delta():
-    gate = SchemaGate(n_features=10, channels=4, rank=4, grid=(2, 3))
-    out = gate(torch.zeros(2, 10), latent_shape=(4, 3, 8, 12))
+    gate = SchemaGate(n_features=9, channels=4, rank=4, grid=(2, 3))
+    out = gate(torch.zeros(2, 9), latent_shape=(4, 3, 8, 12))
     assert out["delta"].shape == (2, 4, 3, 8, 12)
     assert torch.allclose(out["delta"], torch.zeros_like(out["delta"]))
     assert out["strength"].shape == (2,)
     assert bool((out["strength"] > 0).all() and (out["strength"] < 1).all())
 
 
-def test_strength_is_inverse_variance_of_log_s2():
-    gate = SchemaGate(n_features=10)
+def test_strength_is_inverse_variance_weight_and_starts_at_init():
+    gate = SchemaGate(n_features=9, init_strength=0.2)
     with torch.no_grad():
-        gate.strength_head.weight.zero_()
-        gate.strength_head.bias.zero_()
-    out = gate(torch.zeros(3, 10))
-    assert torch.allclose(out["log_s2"], torch.zeros(3))
-    assert torch.allclose(out["strength"], torch.full((3,), 0.5))
+        gate.mem_head.weight.zero_()
+        gate.base_head.weight.zero_()
+    out = gate(torch.zeros(3, 9))
+    assert torch.allclose(out["strength"], torch.full((3,), 0.2), atol=1e-6)
+    # lambda = sigmoid(log var base - log var mem)
+    with torch.no_grad():
+        gate.mem_head.bias.fill_(-1.0)
+        gate.base_head.bias.fill_(-1.0)
+    out = gate(torch.zeros(1, 9))
+    expected = torch.sigmoid(torch.tensor(-1.0) - torch.tensor(-1.0))
+    assert torch.allclose(out["strength"], expected.reshape(1), atol=1e-6)
+
+
+def test_strength_is_bounded():
+    gate = SchemaGate(n_features=9)
+    with torch.no_grad():
+        gate.mem_head.weight.zero_()
+        gate.base_head.weight.zero_()
+        gate.mem_head.bias.fill_(-50.0)
+        gate.base_head.bias.fill_(50.0)
+    assert float(gate(torch.zeros(1, 9))["strength"]) <= gate.LAMBDA_MAX + 1e-6
+    with torch.no_grad():
+        gate.mem_head.bias.fill_(50.0)
+        gate.base_head.bias.fill_(-50.0)
+    assert float(gate(torch.zeros(1, 9))["strength"]) >= gate.LAMBDA_MIN - 1e-6
 
 
 def test_memory_initial_state_is_convex_and_pins_frame_zero():
@@ -39,14 +59,10 @@ def test_memory_initial_state_is_convex_and_pins_frame_zero():
     delta = torch.zeros_like(memory)
     noise = torch.zeros_like(memory)
     first = torch.full((1, 4, 1, 2, 2), 7.0)
-    state = memory_initial_state(
-        memory, delta, torch.ones(1), first, noise
-    )
+    state = memory_initial_state(memory, delta, torch.ones(1), first, noise)
     assert torch.allclose(state[:, :, 1:], memory[:, :, 1:])
     assert torch.allclose(state[:, :, 0:1], first)
-    state = memory_initial_state(
-        memory, delta, torch.zeros(1), first, noise
-    )
+    state = memory_initial_state(memory, delta, torch.zeros(1), first, noise)
     assert torch.allclose(state[:, :, 1:], noise[:, :, 1:])
 
 
