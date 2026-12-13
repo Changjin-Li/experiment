@@ -8,6 +8,10 @@
 # The server root defaults to /opt/data/private/experiment and can be
 # overridden with -RemoteRoot or the RFWM_SERVER_ROOT environment variable.
 # Sync direction is server -> local; same-name files are overwritten.
+#
+# Only source code and result JSON/log files are kept locally.  Latent banks,
+# checkpoints and pickles are regenerable artifacts: they stay on the server so
+# a results pull does not copy bulk data onto a local disk.
 [CmdletBinding()]
 param(
     [ValidateSet("code", "results", "all")]
@@ -111,6 +115,19 @@ function Remove-LocalPycache {
     }
 }
 
+function Remove-BulkArtifacts {
+    param([string]$RelativePath)
+    $root = Join-Path $LocalRoot $RelativePath
+    if (-not (Test-Path $root)) { return }
+    $extensions = @(".npz", ".npy", ".pkl", ".pt", ".ptc")
+    $files = Get-ChildItem $root -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $extensions -contains $_.Extension.ToLower() }
+    if (-not $files) { return }
+    $mb = [math]::Round((($files | Measure-Object -Property Length -Sum).Sum) / 1MB, 2)
+    $files | Remove-Item -Force -ErrorAction SilentlyContinue
+    Write-Host ("  pruned {0} bulk artifacts ({1} MB) under {2}" -f $files.Count, $mb, $RelativePath)
+}
+
 Write-Host "Syncing from ${RemoteHost}:${RemoteRoot} to $LocalRoot (mode: $What)"
 
 if ($What -eq "code" -or $What -eq "all") {
@@ -128,6 +145,7 @@ if ($What -eq "results" -or $What -eq "all") {
     Write-Host "[results]"
     foreach ($dir in $ResultDirs) {
         Invoke-Pull $dir -Directory | Out-Null
+        Remove-BulkArtifacts $dir
     }
 }
 
