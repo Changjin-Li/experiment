@@ -197,6 +197,21 @@ strength, and a single-estimator calibration cannot discover that. Predicting
 `s_base^2` (one no-grad one-step denoising residual per sample) and supervising
 `lambda` with the two-estimator target is the next required change.
 
+### Strength sweep (fixed lambda, 56 test places, 4 steps, proprio + anchor)
+
+| lambda | 0 (base) | 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
+|:--|:--|:--|:--|:--|:--|:--|:--|:--|:--|
+| rel-L2 | 0.626 | 0.621 | **0.616** | 0.623 | 0.647 | 0.690 | 0.747 | 0.809 | 0.862 |
+| warp | 11.83 | 11.58 | 11.23 | **11.10** | 11.09 | 11.36 | 11.88 | 12.55 | 13.19 |
+
+The optimum is interior but small (0.2-0.3 in fidelity, 0.3-0.4 in consistency),
+so a head initialised at 0.5 is guaranteed to look harmful. Per-record argmin:
+rel-L2 0.604 and warp 10.64, beating the base model on 34 and 47 of 56 records
+respectively. That is the ceiling a gate can reach; the argmin correlates only
+-0.21 with exposure and -0.24 with the memory error, so the static descriptor
+explains a small part of the per-record optimum. Alignment residuals
+(`dpos`, `dyaw`, `speed_ratio`) are the missing features.
+
 ## 7. Falsification
 
 | Question | Signal that would falsify the claim |
