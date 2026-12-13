@@ -140,7 +140,31 @@ error, and a split-conformal block: the threshold on
 `E_gate - E_base - epsilon` calibrated on half the test places and the coverage
 achieved on the other half.
 
-## 6. Falsification
+## 6. Pilot result
+
+56 test places, 310 training pairs from 155 places, one epoch, 384x672, 9 frames.
+Paired latent rel-L2 on the same noise sample:
+
+| Comparison | delta rel-L2 | SE | wins / losses |
+|:--|:--|:--|:--|
+| `gate@2` vs `base@2` | -0.0247 | 0.0101 | 36 / 20 |
+| `gate@4` vs `base@4` | -0.0501 | 0.0101 | 40 / 16 |
+| `gate@4` vs `fixed0.5@4` | +0.0093 | 0.0049 | 23 / 33 |
+
+Latent cosine rises from 0.654 to 0.707 at 4 steps and last-frame PSNR from 16.51
+to 16.83, while SSIM is flat and the flow-warp consistency proxy gets worse
+(7.65 -> 11.34): the remembered clip improves static fidelity but not temporal
+coherence, because it is stitched onto a different first frame. Split-conformal
+coverage at `epsilon = 0.05` is 0.93 for `gate@4`.
+
+The gate learned the right *direction* -- the predicted strength correlates
+-0.37 with the realised memory error -- but its mean (0.516) is still its
+initialisation and `delta` is ~0, so a fixed 0.5 is marginally better. One epoch
+over 310 pairs cannot fit 168k parameters; the correction head additionally
+started with a zero convolution and a 0.1 output scale, which throttled its
+gradient by 10x (now 1.0).
+
+## 7. Falsification
 
 | Question | Signal that would falsify the claim |
 |:--|:--|
@@ -149,7 +173,7 @@ achieved on the other half.
 | Is the strength meaningful? | predicted `s^2` uncorrelated with the realised memory error |
 | Is it just the extra stochasticity? | `base@K` with matched start sigma matches `gate@K` |
 
-## 7. Risks
+## 8. Risks
 
 | Risk | Early signal | Mitigation |
 |:--|:--|:--|
@@ -157,9 +181,10 @@ achieved on the other half.
 | Memory clip misaligned in time | `delta` saturates | encode a fixed offset from place entry, or retime |
 | Gate overfits place identity | train loss << held-out | drop `exposure`/`kappa` or add dropout |
 | Frozen model ignores the state | all conditions equal | check `sigma_schedule` against the base grid |
+| Temporal coherence drops | warp error rises | align the memory clip's motion, or inject only the low frequencies |
 | Compute | encoding dominates | batch clips, cap visits per place |
 
-## 8. Commands
+## 9. Commands
 
 ```bash
 # data (server, once)

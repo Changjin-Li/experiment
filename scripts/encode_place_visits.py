@@ -9,6 +9,7 @@ builder reads the signatures, the training and evaluation read the latents.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import time
@@ -23,6 +24,22 @@ OUT = PLACE_LATENTS_DIR
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def release_memory() -> None:
+    """Return freed heap pages to the OS.
+
+    Encoding hundreds of clips fragments the Python/torch allocator badly enough
+    to hit the container memory cgroup, so the allocator is trimmed after every
+    batch instead of waiting for process exit.
+    """
+    gc.collect()
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except OSError:
+        pass
 
 
 def bank_name(log_name: str, token: str, stride: int) -> str:
@@ -56,12 +73,19 @@ def main() -> None:
 
     index_path = args.index or clip_index_path(args.split, args.version)
     place_path = args.place_index or place_index_path(args.split, args.version)
-    index = json.load(open(index_path, "r", encoding="utf-8"))
+    raw = json.load(open(index_path, "r", encoding="utf-8"))
+    # Keep only the image paths: the full frame records cost several GB on the
+    # trainval index and the container has a hard memory cgroup limit.
+    paths_by_log = {
+        log_name: [frame["path"] for frame in frames] for log_name, frames in raw.items()
+    }
     positions = {
         (log_name, str(frame["token"])): k
-        for log_name, frames in index.items()
+        for log_name, frames in raw.items()
         for k, frame in enumerate(frames)
     }
+    del raw
+    gc.collect()
     places = json.load(open(place_path, "r", encoding="utf-8"))["places"]
 
     targets = []
@@ -99,6 +123,7 @@ def main() -> None:
         done += len(encoded)
         batch_paths.clear()
         batch_clips.clear()
+        release_memory()
         log(f"{done}/{len(targets)} {time.time() - start:.1f}s")
 
     for log_name, token in targets:
@@ -110,9 +135,9 @@ def main() -> None:
         if k is None:
             skipped += 1
             continue
-        frames = index[log_name]
+        frames = paths_by_log[log_name]
         clip = [
-            frames[k + j * args.stride]
+            {"path": frames[k + j * args.stride]}
             for j in range(args.frames)
             if k + j * args.stride < len(frames)
         ]

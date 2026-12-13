@@ -73,7 +73,9 @@ class SchemaGate(nn.Module):
         self.strength_head = nn.Linear(hidden, 1)
         self.decoder = nn.Linear(hidden, rank * self.grid[0] * self.grid[1])
         self.to_channels = nn.Conv3d(rank, channels, kernel_size=1)
-        self.delta_scale = nn.Parameter(torch.tensor(0.1))
+        # The scalar starts at 1 so the correction head gets the full gradient; the
+        # zero-initialised convolution already makes ``delta`` exactly 0 at step 0.
+        self.delta_scale = nn.Parameter(torch.tensor(1.0))
 
         # A zero-initialised correction keeps step 0 equal to the raw memory, so the
         # gate first learns *how much* to inject before learning *what* to correct.
