@@ -1,0 +1,12 @@
+# Head-to-head test: memory-gated rollout vs the memory-free base model.
+pairs: outputs/rfwm/data/schema_pairs_test_mem-trainval.json
+checkpoint: outputs/rfwm/results/schema_gate/train_full/gate.pt
+out: outputs/rfwm/results/schema_gate/eval_pair
+steps: "4"
+fixed_sigmas: ""
+limit: 0
+stride: 1
+seed: 0
+decoded_metrics: 1
+proprio: 1
+anchor: 1

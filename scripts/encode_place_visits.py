@@ -14,12 +14,13 @@ import json
 import os
 import time
 
+from dcrm.experiments.config import apply_defaults
 from dcrm.experiments.video_memory import build_vae, encode_clips, save_npz
-from dcrm.paths import PLACE_LATENTS_DIR, clip_index_path, place_index_path
+from dcrm.paths import RFWM_CACHE_ROOT, clip_index_path, place_index_path
 
 INDEX = clip_index_path("mini")
 PLACE = place_index_path("mini")
-OUT = PLACE_LATENTS_DIR
+OUT = os.path.join(RFWM_CACHE_ROOT, "schema_bank")
 
 
 def log(msg: str) -> None:
@@ -67,7 +68,11 @@ def main() -> None:
     ap.add_argument("--max-visits", type=int, default=0, help="cap visits per place (0 = no cap)")
     ap.add_argument("--batch-clips", type=int, default=8)
     ap.add_argument("--workers", type=int, default=32)
+    ap.add_argument("--config", default="")
     args = ap.parse_args()
+    if args.config:
+        apply_defaults(ap, args.config)
+        args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     size = (args.height, args.width)
 
