@@ -23,7 +23,7 @@ the role of memory, and the evaluation target:
 |:--|:--|:--|
 | Unit | frame / episode chunk | place / segment, consolidated across visits |
 | Role | condition the generator | initialize and shortcut imagination |
-| Compute | same 20 steps every frame | fast path on familiar places, slow otherwise |
+| Compute | same 20 steps every frame | starts closer to the answer on familiar places |
 | Evaluation | average fidelity / PDM | speed at matched error, anticipation, learning curve |
 
 # 2. Three falsifiable claims

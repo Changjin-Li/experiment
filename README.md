@@ -10,10 +10,13 @@ every frame from scratch.
 Episodic memory injection makes a rollout more consistent only where the past is
 predictive, and that region has little planning headroom. Human route
 familiarity is different: it is a *consolidated* place-level schema that enables
-recognition-primed, few-step imagination and anticipatory hazard handling. RF-WM
-implements this as a dual-system world model: a **fast path** (place prototype +
-few denoising steps + optional residual adapter) on familiar places, and a
-**slow path** (full rollout) elsewhere, with a conformal familiarity gate.
+recognition-primed, few-step imagination. RF-WM implements it as a **static
+schema initialisation**: a gate maps place-level statistics to an injection
+strength and a low-rank memory correction, and the frozen world model starts its
+rollout from `lambda (m + delta) + (1 - lambda) eps` instead of pure noise, with
+`lambda = 1 / (1 + s^2)` derived from the predicted memory error. The current
+frame is still pinned as latent frame 0, so the gate only supplies the future
+prior.
 
 ## Repository layout
 
