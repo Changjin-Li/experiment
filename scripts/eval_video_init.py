@@ -152,7 +152,6 @@ def main() -> None:
     log(f"records={len(records)}")
 
     cfg = SimWAMHostConfig(
-        n_samples=1,
         video_size=(args.height, args.width),
         load_text_encoder=True,
         prompt=FIXED_PROMPT,

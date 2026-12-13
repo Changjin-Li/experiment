@@ -41,9 +41,6 @@ _NAVSIM_V2_WORKSPACE = os.path.dirname(NAVSIM_V2_DATA_ROOT.rstrip("/\\"))
 NAVSIM_V2_METRIC_CACHE = os.environ.get(
     "NAVSIM_V2_METRIC_CACHE", os.path.join(_NAVSIM_V2_WORKSPACE, "metric_cache")
 )
-NAVSIM_EXP_ROOT = os.environ.get(
-    "NAVSIM_EXP_ROOT", os.path.join(_NAVSIM_WORKSPACE, "eval")
-)
 
 # Heavy intermediates belong on the data disk, not in the code checkout.
 RFWM_CACHE_ROOT = os.environ.get(
@@ -61,7 +58,6 @@ SIMWAM_ASSETS = os.environ.get(
 SIMWAM_CHECKPOINT = os.environ.get(
     "SIMWAM_CHECKPOINT", os.path.join(RFWM_CACHE_ROOT, "simwam_ckpt", "SimWAM.pt")
 )
-QUAL_DIR = os.environ.get("RFWM_QUAL_DIR", os.path.join(RFWM_CACHE_ROOT, "rfwm_qual"))
 
 
 _V1_DATA_SPLITS = {

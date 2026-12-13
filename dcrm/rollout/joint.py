@@ -116,7 +116,6 @@ def denoise_joint_with_memory(
     sigma_shift: Optional[float] = None,
     return_latents: bool = False,
     action_sees_memory: bool = False,
-    adapter=None,
     context_latents: Optional[torch.Tensor] = None,
 ):
     """Jointly denoise video and one action sample, with optional video memory.
@@ -192,10 +191,6 @@ def denoise_joint_with_memory(
             model, video_pre, action_pre, mask, active,
             action_sees_memory=action_sees_memory,
         )
-        if adapter is not None:
-            tokens_a = adapter(
-                tokens_a.float(), video_pre["tokens"].float()
-            ).to(tokens_a.dtype)
         pred_video = ve.post_dit(tokens_v, video_pre)
         pred_action = ae.post_dit(tokens_a, action_pre)
         latents_video = model.infer_video_scheduler.step(pred_video, dv, latents_video)

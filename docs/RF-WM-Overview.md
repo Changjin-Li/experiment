@@ -42,13 +42,21 @@ offline: map/grid place index -> exposure statistics
         PlaceMemory (prototypes, outcomes, hazards, maneuvers)
                      ↓
 online: current frame -> place id -> familiarity gate
-        ├─ familiar: prototype init + K denoising steps + residual adapter
-        └─ unfamiliar: full 20-step rollout
+        ├─ familiar: remembered clip as fixed attention context + K steps
+        └─ unfamiliar: full rollout from noise
                      ↓
         anticipatory decision (hazard timing + CVaR over place outcomes)
                      ↓
         consolidate after every visit (EMA, no base weight updates)
 ```
+
+Implementation status: the place index, `PlaceMemory` consolidation, the
+familiarity gate and the conformal threshold exist as numpy modules; the rollout
+side currently supports the remembered clip as attention context only. Starting
+the video ODE from the remembered latent at a reduced noise level was implemented
+and measured against a matched no-memory control, and it did not separate from
+noise on PDMS, so it is not in the tree (see
+`docs/RF-WM-Implementation.md#53-latent-initialisation-retired`).
 
 # 4. Novelty vs recent work
 

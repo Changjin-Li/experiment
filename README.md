@@ -22,16 +22,12 @@ dcrm/                      # installable package
   paths.py                 # every path, env-overridable
   data/                    # NAVSIM v1/v2 interface (official SceneLoader)
   eval/                    # shared ADE / FDE and latent video metrics
-  experiments/             # reusable pipelines (memory, pairs, video memory)
-  adapters/                # legacy raw frame reader (no devkit, no maps)
-  host/                    # host contract, schema, frozen SimWAM host
+  experiments/             # VAE clip encoding, provenance, YAML presets
+  host/                    # frozen SimWAM host
   rollout/                 # KV / joint rollout primitives
-  rfwm/                    # route / memory / familiarity / rollout / decision
-  host.py, host_simwam.py, schema.py
-  rollout_kv.py, rollout_joint.py, video_adapter.py
+  rfwm/                    # route / memory / familiarity / decision
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points only
-configs/                   # experiment presets (YAML)
 tests/                     # unit tests
 docs/                      # design notes
 outputs/                   # local artifacts, git-ignored (see below)
@@ -80,13 +76,10 @@ export RFWM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
 - Result files written through `dcrm.experiments.provenance.save_json` carry a
   `meta` block with the git commit (and dirty flag), python/torch/CUDA versions,
   the full config and the split size (logs / sensor directories).
-- Experiment presets live in `configs/`. Scripts with config support accept
-  `--config`; explicit CLI flags override YAML values:
-
-```bash
-python scripts/train_memory_policy.py \
-  --config configs/memory_policy/trainval.yaml --exclude-same-log
-```
+- `dcrm.experiments.config` merges a YAML preset into an argparse parser, so a
+  script can accept `--config path/to/preset.yaml` and explicit CLI flags still
+  override YAML values. Presets land next to the experiment that first uses
+  them; every evaluation script also prints its arguments into the run log.
 
 ## Dataset preparation
 
@@ -132,9 +125,14 @@ pip install -e .
 pytest tests -q
 
 # P0 on the data server (PATH defaults come from dcrm/paths.py)
-python scripts/build_place_index.py
-python scripts/eval_place_unit.py
+python scripts/build_clip_index.py --version v1 --split trainval
+python scripts/build_place_index.py --split trainval
+python scripts/build_video_memory.py      # or encode_place_visits.py, both write a latent bank
+python scripts/eval_place_unit.py --latent-dir "$RFWM_VIDEO_MEMORY"
 ```
+
+`eval_place_unit.py` compares encoded future clips, so it needs one latent bank
+on disk; `find_latent` accepts both bank layouts.
 
 The first P0 question is whether the data contains enough repeated places:
 `build_place_index.py` reports `places_ge2`, `places_ge3`, `places_ge5`. If the
@@ -165,7 +163,13 @@ resolves tokens and cached payloads.
 
 ## Status
 
-- Core package: `dcrm/rfwm` (numpy-only, unit-tested).
-- P0 scripts: place index + place-unit validation.
-- Reusable SimWAM / data / PDM infrastructure retained from the previous work.
-- The old decision-conditioned memory experiments are archived, not deleted.
+- Core package: `dcrm/rfwm` (numpy-only, unit-tested): place unit, place
+  memory, familiarity gate, conformal threshold, hazard prior, risk ranking.
+- P0 scripts: clip index, place index, place-unit validation.
+- Memory-conditioned rollout: `dcrm/rollout/kv.py` (video only) and
+  `dcrm/rollout/joint.py` (video + action), measured by
+  `scripts/eval_video_init.py` and `scripts/eval_joint_memory.py`.
+- Retired and removed from the tree: episodic / decision-conditioned memory
+  policy, the alpha and video-bias gates, and the fixed-sigma latent
+  initialisation of the video ODE. Only the attention-context memory path is
+  live.

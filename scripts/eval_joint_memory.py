@@ -95,7 +95,6 @@ def main() -> None:
     log(f"records={len(records)} conditions={conditions} mask_mode={args.mask_mode}")
 
     cfg = SimWAMHostConfig(
-        n_samples=1,
         video_size=(384, 672),
         load_text_encoder=True,
         prompt=FIXED_PROMPT,

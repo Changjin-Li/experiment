@@ -15,26 +15,33 @@ experimental workflow. The base world model (SimWAM) and VAE stay frozen.
 | `rfwm/route/matcher.py` | grid fallback + generic Viterbi lane matcher | `grid_place_id`, `match_poses_grid`, `viterbi` |
 | `rfwm/memory/place_memory.py` | multimodal prototypes + outcome/hazard/maneuver stats | `Prototype`, `PlaceMemory` |
 | `rfwm/memory/store.py` | per-place store and online consolidation | `MemoryStore` |
+| `rfwm/memory/retime.py` | rescale a remembered trajectory to the current speed | `retime_trajectory` |
 | `rfwm/familiarity/features.py` | six interpretable gate features | `familiarity_features` |
 | `rfwm/familiarity/gate.py` | numpy logistic gate | `LogisticGate` |
 | `rfwm/familiarity/conformal.py` | split-conformal risk threshold | `conformal_quantile`, `split_conformal_threshold` |
-| `rfwm/rollout/prototype_init.py` | pin current first frame + noise to `t0` | `warm_start`, `add_noise` |
-| `rfwm/rollout/fast_path.py` | model-agnostic short rollout | `fast_rollout`, `estimate_speedup` |
 | `rfwm/decision/hazard_prior.py` | hazard timing density | `HazardPrior` |
 | `rfwm/decision/risk_ranking.py` | CVaR + risk-adjusted ranking | `cvar`, `risk_adjusted_scores` |
+| `rollout/kv.py` | video-only rollout + memory K/V prefill | `denoise_video`, `prefill_video_kv`, `VideoKV` |
+| `rollout/joint.py` | video + action rollout in one attention pass | `denoise_joint_with_memory` |
+| `host/simwam.py` | frozen SimWAM load, conditioning, frame preprocessing | `SimWAMHost`, `SimWAMHostConfig` |
 
 P0 scripts:
 
+- `scripts/build_clip_index.py`: per-log frame index with ego state and commands.
 - `scripts/build_place_index.py`: grid place ids, visits, exposure stats.
+- `scripts/build_video_memory.py`, `scripts/encode_place_visits.py`: encoded
+  latent banks (log-level clips and place visits).
 - `scripts/eval_place_unit.py`: same-place vs different-place AUROC,
   retrieval precision@1, repeatability.
 
-Reused infrastructure:
+Memory-conditioned rollout scripts:
 
-- `dcrm/host_simwam.py`, `dcrm/rollout_joint.py`, `dcrm/video_adapter.py`.
-- `scripts/build_clip_index.py`, `scripts/build_video_memory.py`,
-  `scripts/encode_place_visits.py`; older entry points live in
-  `archive/old_idea/scripts/` (e.g. `compute_real_pdm.py`, `gt_video_control.py`).
+- `scripts/eval_video_init.py`: latent fidelity / PSNR / SSIM / flow warp of the
+  video rollout with and without the remembered clip.
+- `scripts/eval_joint_memory.py`: PDMS of the action-only path, the joint
+  rollout and the joint rollout with memory, on the same records and seed.
+- `scripts/build_place_prototypes.py`, `scripts/memory_outcomes.py`,
+  `scripts/place_exposure_stats.py`: memory-side artifacts.
 
 ## 2. Place representation
 
@@ -115,37 +122,36 @@ threshold on `E_fast - E_slow - epsilon` such that, with probability at least
 `1 - delta`, the fast path is safe. The gate only opens the fast path when the
 conformal threshold is satisfied.
 
-## 5. Fast / slow rollout
+## 5. Rollout paths
 
-### 5.1 Slow path
+### 5.1 Joint baseline
 
-The existing 20-step joint denoiser (`denoise_joint_with_memory`) at
-768x1344, 9 frames (4 s).
+`denoise_joint_with_memory` at 384x672, 9 frames (4 s), 10 steps, with
+`mot_attention_mask_mode="action_attends_video"`: action tokens attend the full
+video, video never attends action, so memory reaches the decision only through
+the generated frames.
 
-### 5.2 Fast path
+### 5.2 Memory-conditioned rollout (live)
 
-1. Select the prototype with the best compatibility score.
-2. Replace the prototype's first latent frame with the current condition frame.
-3. Add noise at `t0` (default 0.3; sweep 0.2–0.5).
-4. Run `K` denoising steps (default 4; sweep 2–8).
-5. Optional residual adapter:
+1. VAE-encode the remembered clip of an earlier visit to the same place.
+2. Prefill it once at timestep 0 (`prefill_video_kv`).
+3. Append the cached K/V as fixed attention columns for every denoising step;
+   the clip itself is never updated and the current frame stays latent frame 0.
 
-```text
-z_fast = z_prototype + Delta_theta(z_prototype, z_current, proprio)
-```
+This is the only memory path in the tree. It lowers video-latent error at a
+fixed step count (rel-L2 0.766 vs 0.825 for pure noise at 4 steps) but does not
+yet lift PDMS, because the joint action branch itself trails the deployed
+action-only path.
 
-`Delta_theta` is a small (≈8 M) low-resolution 3D residual or a token-space
-low-rank adapter, trained on cross-exposure pairs:
+### 5.3 Latent initialisation (retired)
 
-```text
-loss = ||z_fast - z_real||^2 + lambda_a ||tau_fast - tau_real||^2
-       + lambda_r ||Delta||^2
-```
-
-6. Action prior: replace 8 random action samples with the place's `A_p` modes,
-   then refine.
-
-Speed sources: 20 → 4 steps, 8 → 2–3 action modes.
+Starting the video ODE from the remembered latent at noise level sigma
+(`x_sigma = (1 - sigma) z0 + sigma eps`) and learning the injection strength
+were both implemented and measured. With the matched no-memory control at the
+same sigma, the memory prior was within noise on PDMS (win/loss 17/16), and the
+learned strength gate reached 0.38 training accuracy against a 0.33 label rate.
+The code was removed; the run logs are kept under
+`outputs/rfwm/results/logs/`.
 
 ## 6. Anticipatory decision
 
@@ -162,12 +168,12 @@ Speed sources: 20 → 4 steps, 8 → 2–3 action modes.
 |:--|:--|:--|:--|
 | SimWAM video/action, VAE | no | — | — |
 | Prototypes | no | same-place future latents | PCA + k-means / EMA |
-| Compatibility model (optional) | yes (small MLP) | (prototype, current) → future distance | regression / ranking |
 | Familiarity gate | yes | features → fast-safe label | BCE + conformal calibration |
-| Residual adapter (optional) | yes (~8 M) | cross-exposure pairs | latent MSE + action MSE + residual norm |
 
-Adapter pairs: for each place with ≥2 visits, use visit A as prototype and visit
-B as current; target = B's real future. Add wrong-place prototypes as negatives.
+Prototypes come from `scripts/build_place_prototypes.py` (no training). The gate
+fits `LogisticGate`; its training entry point was removed together with the
+sigma-initialisation line and has to be rebuilt on top of the joint rollout when
+the fast path returns.
 
 Gate procedure:
 
@@ -178,8 +184,7 @@ Gate procedure:
 
 Hyperparameters to sweep:
 
-- `t0 ∈ {0.2, 0.3, 0.5}`
-- `K ∈ {2, 4, 6, 8}`
+- `K ∈ {2, 4, 6, 8}` denoising steps
 - `max_modes ∈ {3, 5}`
 - `delta ∈ {0.05, 0.1, 0.2}`, `epsilon ∈ {0.03, 0.05, 0.1}`
 
@@ -189,16 +194,16 @@ Hyperparameters to sweep:
 |:--|:--|:--|:--|
 | E0 | place index + exposure stats | places_ge2/3/5 | <20 micro places with ≥3 visits → coarser/map matching |
 | E1 | prototype quality, leave-one-visit-out | prototype error, retrieval precision, compat AUROC | prototype ≈ random |
-| E2 | fast path speed–accuracy | error–steps Pareto, speedup | no ≤1/3 steps at ≤5% error |
-| E3 | gate | speedup–coverage, conformal risk | gate cannot keep both speed and safety |
-| E4 | anticipation | hazard lead time, near-miss, familiar PDM | no gain beyond visual consistency |
+| E2 | step–fidelity Pareto with and without memory | latent error vs steps, latency | no fidelity gain at matched steps |
+| E3 | decision quality of the joint rollout | PDMS, ADE vs the action-only path | joint stays below action-only, so memory cannot be attributed |
+| E4 | memory-conditioned decision | PDMS delta vs matched no-memory control | delta inside noise |
 | E5 | learning curve + transfer | performance vs exposure 1/3/5/10; held-out places | flat curve / no transfer |
-| E6 | controls | shuffle/wrong-place/capacity/random gate | wrong place equally good |
+| E6 | controls | shuffle/wrong-place/random memory | wrong place equally good |
 
 Primary figures:
 
-1. latent error vs denoising steps (fast vs random init vs no memory);
-2. speedup–coverage under the conformal gate;
+1. latent error vs denoising steps (memory vs random init);
+2. PDMS delta of the joint rollout against its matched control;
 3. performance vs exposure (human-like learning curve);
 4. hazard anticipation lead-time distribution.
 
@@ -207,19 +212,19 @@ Primary figures:
 | Risk | Early signal | Mitigation |
 |:--|:--|:--|
 | Too few repeated places | E0 counts low | coarser grid, map matching, place equivalence, simulated re-traversals |
-| Prototype heterogeneity | E1 error high | multiple modes, compatibility model, residual adapter |
-| Fast path degrades | E2 Pareto below slow | conformal gate falls back to slow |
-| Decision metrics saturate | E4 PDM ≈ 1 | use anticipation lead time and near-miss as primary |
-| Compute cost | — | base frozen; only small gate/adapter trained |
+| Prototype heterogeneity | E1 error high | multiple modes, better retrieval, context buckets |
+| Joint rollout below the action-only path | E3 gap stays large | diagnose the action branch before attributing memory effects |
+| Decision metrics saturate | PDMS bimodal at 0 / >0.7 | report win/loss counts, not only the mean |
+| Compute cost | — | base frozen; only the small gate is trained |
 
 ## 10. Immediate next step
 
-Run P0 on the server:
+The joint rollout trails the deployed action-only path by a wide margin, so the
+next measurement is a diagnostic rather than a new variant:
 
-```bash
-python scripts/build_place_index.py --cell-size 20 --heading-bins 8
-python scripts/eval_place_unit.py
-```
+1. run the action branch inside the joint rollout on ground-truth video tokens;
+2. compare against `infer_action` on the same records and seed;
+3. only if the gap closes, re-measure the memory effect on PDMS.
 
-If the P0 place-unit metrics pass, implement `train_gate.py` and
-`eval_fast_slow.py`; otherwise fix the place representation first.
+The place unit (E0) is already built; `scripts/eval_place_unit.py` reports it from
+an encoded latent bank.

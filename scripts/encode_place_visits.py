@@ -1,4 +1,4 @@
-﻿"""P0: encode the real future of each place visit with the frozen VAE.
+"""P0: encode the real future of each place visit with the frozen VAE.
 
 ``eval_place_unit`` compares future latents of repeated visits to the same
 place against futures from different places.  Visits come from
