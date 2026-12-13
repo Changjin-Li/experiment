@@ -142,27 +142,37 @@ achieved on the other half.
 
 ## 6. Pilot result
 
-56 test places, 310 training pairs from 155 places, one epoch, 384x672, 9 frames.
-Paired latent rel-L2 on the same noise sample:
+56 test places, 310 training pairs, 384x672, 9 frames, 4 steps, same noise sample
+for every condition. The frozen model is trained with the 8-D ego state appended
+to the text context as one extra token (`simwam.py`, `_append_proprio_to_context`);
+a rollout that passes text only is off-distribution, so the table separates the
+two settings.
 
-| Comparison | delta rel-L2 | SE | wins / losses |
-|:--|:--|:--|:--|
-| `gate@2` vs `base@2` | -0.0247 | 0.0101 | 36 / 20 |
-| `gate@4` vs `base@4` | -0.0501 | 0.0101 | 40 / 16 |
-| `gate@4` vs `fixed0.5@4` | +0.0093 | 0.0049 | 23 / 33 |
+| condition | rel-L2 | cosine | PSNR | SSIM | warp |
+|:--|:--|:--|:--|:--|:--|
+| base, text only | 0.786 | 0.654 | 16.51 | 0.586 | 7.65 |
+| base, +proprio | 0.626 | 0.786 | 19.10 | 0.620 | 11.83 |
+| memory 0.5, +proprio | 0.701 | 0.734 | 17.38 | 0.591 | 11.62 |
+| memory 0.5, +proprio +anchor | 0.690 | 0.745 | 18.56 | 0.597 | 11.36 |
+| gate, +proprio | 0.711 | 0.730 | 17.22 | 0.588 | 11.66 |
+| gate, +proprio +anchor | 0.701 | 0.740 | 18.42 | 0.593 | 11.42 |
 
-Latent cosine rises from 0.654 to 0.707 at 4 steps and last-frame PSNR from 16.51
-to 16.83, while SSIM is flat and the flow-warp consistency proxy gets worse
-(7.65 -> 11.34): the remembered clip improves static fidelity but not temporal
-coherence, because it is stitched onto a different first frame. Split-conformal
-coverage at `epsilon = 0.05` is 0.93 for `gate@4`.
+Readings:
 
-The gate learned the right *direction* -- the predicted strength correlates
--0.37 with the realised memory error -- but its mean (0.516) is still its
-initialisation and `delta` is ~0, so a fixed 0.5 is marginally better. One epoch
-over 310 pairs cannot fit 168k parameters; the correction head additionally
-started with a zero convolution and a 0.1 output scale, which throttled its
-gradient by 10x (now 1.0).
+- **proprio dominates**: without it the base model under-moves and drifts
+  (rel-L2 0.786 vs 0.626, frame difference 9.9 vs 13.6). Every comparison that
+  omits it is biased against the base model, and temporal metrics are not
+  comparable across the two settings.
+- **annealing the memory onto the current frame** (`m + (z_cur[0] - m[0])`) is a
+  small but consistent gain: gate -0.010 rel-L2, +1.2 dB, -0.24 warp. It removes
+  the frame-0 to frame-1 jump, not the motion mismatch.
+- **with correct conditioning the initialisation loses at lambda ~ 0.5** (paired
+  gate vs base +0.074 rel-L2, 7 wins / 49 losses) because the gate was trained
+  under the text-only context and therefore over-injects. The strength has to be
+  retrained with proprio before the main claim is tested.
+- temporal metrics improve slightly under memory once proprio is present
+  (warp 11.83 -> 11.42), so the earlier "memory hurts coherence" reading was an
+  artifact of the missing proprio token.
 
 ## 7. Falsification
 

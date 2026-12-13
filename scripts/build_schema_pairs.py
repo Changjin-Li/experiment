@@ -62,10 +62,14 @@ def visit_meta(index: dict, visits: list[dict]) -> dict[tuple[str, str], dict]:
             key = (log_name, str(frame["token"]))
             if key in wanted:
                 ego = np.asarray(frame["ego"], dtype=np.float64)
+                command = [float(value) for value in frame["cmd"]]
                 meta[key] = {
                     "cmd": tuple(int(value) for value in frame["cmd"]),
                     "speed": float(np.linalg.norm(ego[:2])),
                     "ts": float(frame["ts"]) / 1e6 if "ts" in frame else 0.0,
+                    # [vx, vy, ax, ay, command(4)] -- the layout the frozen model's
+                    # proprio encoder was trained on.
+                    "proprio": [float(value) for value in ego[:4]] + command,
                 }
     return meta
 
@@ -216,6 +220,7 @@ def main() -> None:
                     "features": [float(value) for value in features],
                     "gap_days": round(gap / 86400.0, 4),
                     "same_log": bool(memory["log"] == target["log"]),
+                    "proprio": [float(value) for value in target_meta["proprio"]],
                 }
             )
             made += 1

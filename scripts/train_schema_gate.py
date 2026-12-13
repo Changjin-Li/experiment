@@ -63,6 +63,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--log-every", type=int, default=25)
     parser.add_argument("--save-every", type=int, default=1)
+    parser.add_argument(
+        "--proprio",
+        type=int,
+        default=1,
+        help="append the 8-D ego state to the video context, as the base model was trained",
+    )
     parser.add_argument("--config", default="")
     args = parser.parse_args()
     if args.config:
@@ -126,6 +132,18 @@ def main() -> None:
             noise = torch.randn(
                 real.shape, generator=generator, device=device, dtype=torch.float32
             ).to(real.dtype)
+            context_r, mask_r = context, context_mask
+            if args.proprio:
+                if "proprio" not in record:
+                    raise ValueError(
+                        "pairs file has no `proprio`; rebuild it with scripts/build_schema_pairs.py"
+                    )
+                proprio = torch.tensor(
+                    [record["proprio"]], dtype=torch.float32, device=device
+                )
+                context_r, mask_r = model._append_proprio_to_context(
+                    context, context_mask, proprio
+                )
 
             out = gate(features[index : index + 1], latent_shape=memory.shape[1:])
             state = memory_initial_state(
@@ -133,7 +151,7 @@ def main() -> None:
             )
             sigma = 1.0 - float(out["strength"].detach())
             rollout = denoise_video(
-                model, state, sigma, args.rollout_steps, context, context_mask, first_frame
+                model, state, sigma, args.rollout_steps, context_r, mask_r, first_frame
             )
 
             target = real[:, :, 1:].float()

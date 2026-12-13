@@ -85,6 +85,18 @@ def main() -> None:
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--decoded-metrics", type=int, default=1)
+    parser.add_argument(
+        "--proprio",
+        type=int,
+        default=1,
+        help="append the 8-D ego state to the video context, as the base model was trained",
+    )
+    parser.add_argument(
+        "--anchor",
+        type=int,
+        default=0,
+        help="re-anchor the memory clip on the current first frame before injection",
+    )
     parser.add_argument("--config", default="")
     args = parser.parse_args()
     if args.config:
@@ -130,9 +142,27 @@ def main() -> None:
             log(f"skip {record['target']['token']}: shape mismatch")
             continue
         first_frame = real[:, :, 0:1]
+        memory_inj = memory
+        if args.anchor:
+            # Keep the memory's temporal deformation but move its absolute level onto
+            # the current observation, so frames >= 1 continue frame 0 instead of
+            # jumping to another visit's appearance and pose.
+            memory_inj = memory + (first_frame - memory[:, :, 0:1])
         features = torch.tensor(
             [record["features"]], dtype=torch.float32, device=device
         )
+        context_r, mask_r = context, context_mask
+        if args.proprio:
+            if "proprio" not in record:
+                raise ValueError(
+                    "pairs file has no `proprio`; rebuild it with scripts/build_schema_pairs.py"
+                )
+            proprio = torch.tensor(
+                [record["proprio"]], dtype=torch.float32, device=device
+            )
+            context_r, mask_r = model._append_proprio_to_context(
+                context, context_mask, proprio
+            )
         noise = torch.randn(
             real.shape,
             generator=torch.Generator(device=device).manual_seed(args.seed + number),
@@ -164,16 +194,16 @@ def main() -> None:
                     state, sigma = noise.clone(), 1.0
                 elif condition["kind"] == "fixed":
                     sigma = float(condition["sigma"])
-                    state = (1.0 - sigma) * memory + sigma * noise
+                    state = (1.0 - sigma) * memory_inj + sigma * noise
                     state = state.clone()
                     state[:, :, 0:1] = first_frame
                 else:
                     state = memory_initial_state(
-                        memory, gate_out["delta"], gate_out["strength"], first_frame, noise
+                        memory_inj, gate_out["delta"], gate_out["strength"], first_frame, noise
                     )
                     sigma = 1.0 - strength
                 latents = denoise_video(
-                    model, state, sigma, condition["steps"], context, context_mask, first_frame
+                    model, state, sigma, condition["steps"], context_r, mask_r, first_frame
                 )
             latency = time.time() - start
             metrics = {
