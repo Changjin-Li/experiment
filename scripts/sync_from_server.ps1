@@ -102,7 +102,7 @@ function Show-Summary {
 }
 
 function Remove-LocalPycache {
-    foreach ($dir in @("dcrm", "scripts", "tests")) {
+    foreach ($dir in @("dcrm", "data", "scripts", "tests")) {
         $target = Join-Path $LocalRoot $dir
         if (Test-Path $target) {
             Get-ChildItem $target -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
