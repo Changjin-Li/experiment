@@ -1,0 +1,10 @@
+# Test-set comparison: memory-initialised rollout vs the frozen base model.
+pairs: outputs/rfwm/data/schema_pairs_test_mem-trainval.json
+checkpoint: outputs/rfwm/results/schema_gate/train/gate.pt
+out: outputs/rfwm/results/schema_gate/eval_test
+steps: "2,4"
+fixed_sigmas: "0.3,0.5"
+limit: 0
+stride: 1
+seed: 0
+decoded_metrics: 1

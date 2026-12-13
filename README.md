@@ -21,13 +21,14 @@ few denoising steps + optional residual adapter) on familiar places, and a
 dcrm/                      # installable package
   paths.py                 # every path, env-overridable
   data/                    # NAVSIM v1/v2 interface (official SceneLoader)
-  eval/                    # shared ADE / FDE and latent video metrics
+  eval/                    # ADE / FDE, latent and decoded-frame video metrics
   experiments/             # VAE clip encoding, provenance, YAML presets
   host/                    # frozen SimWAM host
-  rollout/                 # KV / joint rollout primitives
-  rfwm/                    # route / memory / familiarity / decision
+  rollout/                 # video / joint rollout primitives
+  rfwm/                    # route unit, conformal control, schema injection
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points only
+configs/                   # experiment presets (YAML)
 tests/                     # unit tests
 docs/                      # design notes
 outputs/                   # local artifacts, git-ignored (see below)
@@ -78,8 +79,8 @@ export RFWM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
   the full config and the split size (logs / sensor directories).
 - `dcrm.experiments.config` merges a YAML preset into an argparse parser, so a
   script can accept `--config path/to/preset.yaml` and explicit CLI flags still
-  override YAML values. Presets land next to the experiment that first uses
-  them; every evaluation script also prints its arguments into the run log.
+  override YAML values. Presets live in `configs/schema_gate/`; every experiment
+  script prints the resolved configuration into its run log.
 
 ## Dataset preparation
 
@@ -124,20 +125,26 @@ overwritten and local `__pycache__` directories are removed.
 pip install -e .
 pytest tests -q
 
-# P0 on the data server (PATH defaults come from dcrm/paths.py)
-python scripts/build_clip_index.py --version v1 --split trainval
+# 1. indexes and memory bank (server; one pass per split)
+python scripts/build_clip_index.py --split trainval
 python scripts/build_place_index.py --split trainval
-python scripts/build_video_memory.py      # or encode_place_visits.py, both write a latent bank
-python scripts/eval_place_unit.py --latent-dir "$RFWM_VIDEO_MEMORY"
+python scripts/encode_place_visits.py --split trainval
+
+# 2. static revisits and the training pairs
+python scripts/build_schema_pairs.py \
+  --out outputs/rfwm/data/schema_pairs_trainval.json
+
+# 3. train the schema gate, then compare on the test split
+python scripts/train_schema_gate.py --config configs/schema_gate/train.yaml
+python scripts/eval_schema_init.py --config configs/schema_gate/eval.yaml
 ```
 
-`eval_place_unit.py` compares encoded future clips, so it needs one latent bank
-on disk; `find_latent` accepts both bank layouts.
+For the test split, point `build_schema_pairs.py --target-split test
+--memory-split trainval` at the same bank: a test visit is initialised from the
+*training* visit of the same grid place, so the gate never sees its own future.
 
-The first P0 question is whether the data contains enough repeated places:
-`build_place_index.py` reports `places_ge2`, `places_ge3`, `places_ge5`. If the
-counts are too low, use a coarser grid (larger `--cell-size`, fewer
-`--heading-bins`) or switch to map-based matching.
+The first question is still whether the data contains enough repeated places:
+`build_place_index.py` reports `places_ge2`, `places_ge3`, `places_ge5`.
 
 ## NAVSIM v1 / v2
 
@@ -163,13 +170,13 @@ resolves tokens and cached payloads.
 
 ## Status
 
-- Core package: `dcrm/rfwm` (numpy-only, unit-tested): place unit, place
-  memory, familiarity gate, conformal threshold, hazard prior, risk ranking.
-- P0 scripts: clip index, place index, place-unit validation.
-- Memory-conditioned rollout: `dcrm/rollout/kv.py` (video only) and
-  `dcrm/rollout/joint.py` (video + action), measured by
-  `scripts/eval_video_init.py` and `scripts/eval_joint_memory.py`.
-- Retired and removed from the tree: episodic / decision-conditioned memory
-  policy, the alpha and video-bias gates, and the fixed-sigma latent
-  initialisation of the video ODE. Only the attention-context memory path is
-  live.
+- Core package: `dcrm/rfwm` (numpy-first, unit-tested): place unit, static
+  schema descriptor, split-conformal risk control.
+- Memory initialisation: `dcrm/rfwm/injection/gate.py` maps 10 place-level
+  static features to an injection strength and a low-rank latent correction;
+  `dcrm/rollout/video.py` runs the frozen DiT from the resulting noise level.
+- Scripts: clip index, place index, memory bank, pairs, gate training and the
+  test-set comparison (`train_schema_gate.py`, `eval_schema_init.py`).
+- Retired and removed from the tree: episodic / decision-conditioned memory, the
+  alpha and video-bias gates, and the fixed-sigma initialisation without a
+  learned correction.

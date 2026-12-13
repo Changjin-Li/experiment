@@ -1,10 +1,9 @@
-"""P0: encode the real future of each place visit with the frozen VAE.
+"""Encode the real clips of place visits with the frozen VAE.
 
-``eval_place_unit`` compares future latents of repeated visits to the same
-place against futures from different places.  Visits come from
-``place_index.json``; the encoded clips use consecutive 2 Hz records
-(stride 1 = 4 s horizon).  Latents are stored flat as
-``{log}_{token}_s1.npz`` so the evaluator can find them directly.
+Every visit of a place with at least ``--min-exposures`` visits contributes one
+``{log}_{token}_s1.npz`` holding the latent clip ``[C, T, h, w]`` and a pooled
+scene signature. The bank is the memory source of the schema gate: the pair
+builder reads the signatures, the training and evaluation read the latents.
 """
 
 from __future__ import annotations
@@ -14,10 +13,8 @@ import json
 import os
 import time
 
-import numpy as np
-
+from dcrm.experiments.video_memory import build_vae, encode_clips, save_npz
 from dcrm.paths import PLACE_LATENTS_DIR, clip_index_path, place_index_path
-from dcrm.experiments.video_memory import build_vae, encode_clip, save_npz
 
 INDEX = clip_index_path("mini")
 PLACE = place_index_path("mini")
@@ -28,36 +25,53 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def bank_name(log_name: str, token: str, stride: int) -> str:
+    return f"{log_name}_{token}_s{stride}.npz"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--index", default=INDEX)
-    ap.add_argument("--place-index", default=PLACE)
+    ap.add_argument("--split", default="mini")
+    ap.add_argument("--version", choices=("v1", "v2"), default=None)
+    ap.add_argument("--index", default="")
+    ap.add_argument("--place-index", default="")
     ap.add_argument("--out", default=OUT)
     ap.add_argument("--min-exposures", type=int, default=2)
     ap.add_argument("--stride", type=int, default=1, choices=(1, 5))
+    ap.add_argument("--frames", type=int, default=9)
     ap.add_argument("--height", type=int, default=384)
     ap.add_argument("--width", type=int, default=672)
-    ap.add_argument("--keep-current", action="store_true")
-    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument(
+        "--drop-current",
+        action="store_true",
+        help="store only the future latent frames; the rollout needs the full clip",
+    )
+    ap.add_argument("--limit", type=int, default=0, help="cap the number of encoded visits")
     ap.add_argument("--max-visits", type=int, default=0, help="cap visits per place (0 = no cap)")
+    ap.add_argument("--batch-clips", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=32)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     size = (args.height, args.width)
 
-    index = json.load(open(args.index))
-    positions = {}
-    for log_name, frames in index.items():
-        for k, fr in enumerate(frames):
-            positions[(log_name, str(fr["token"]))] = k
+    index_path = args.index or clip_index_path(args.split, args.version)
+    place_path = args.place_index or place_index_path(args.split, args.version)
+    index = json.load(open(index_path, "r", encoding="utf-8"))
+    positions = {
+        (log_name, str(frame["token"])): k
+        for log_name, frames in index.items()
+        for k, frame in enumerate(frames)
+    }
+    places = json.load(open(place_path, "r", encoding="utf-8"))["places"]
 
-    places = json.load(open(args.place_index))["places"]
-    targets, seen = [], set()
-    for key, info in places.items():
+    targets = []
+    seen = set()
+    for key, info in sorted(places.items()):
         if info["exposures"] < args.min_exposures:
             continue
         visits = info["visits"][: args.max_visits] if args.max_visits else info["visits"]
-        for v in visits:
-            pair = (v["log"], str(v["token"]))
+        for visit in visits:
+            pair = (visit["log"], str(visit["token"]))
             if pair in seen:
                 continue
             seen.add(pair)
@@ -71,8 +85,24 @@ def main() -> None:
 
     done, skipped = 0, 0
     start = time.time()
+    batch_paths, batch_clips = [], []
+
+    def flush() -> None:
+        nonlocal done
+        if not batch_clips:
+            return
+        encoded = encode_clips(model, batch_clips, size, workers=args.workers)
+        for path, (latents, scene_token) in zip(batch_paths, encoded):
+            if args.drop_current and latents.shape[1] > 1:
+                latents = latents[:, 1:]
+            save_npz(path, latents, scene_token)
+        done += len(encoded)
+        batch_paths.clear()
+        batch_clips.clear()
+        log(f"{done}/{len(targets)} {time.time() - start:.1f}s")
+
     for log_name, token in targets:
-        out_path = os.path.join(args.out, f"{log_name}_{token}_s{args.stride}.npz")
+        out_path = os.path.join(args.out, bank_name(log_name, token, args.stride))
         if os.path.exists(out_path):
             done += 1
             continue
@@ -81,17 +111,19 @@ def main() -> None:
             skipped += 1
             continue
         frames = index[log_name]
-        clip = [frames[k + j * args.stride] for j in range(9) if k + j * args.stride < len(frames)]
-        if len(clip) < 9:
+        clip = [
+            frames[k + j * args.stride]
+            for j in range(args.frames)
+            if k + j * args.stride < len(frames)
+        ]
+        if len(clip) < args.frames:
             skipped += 1
             continue
-        latents, scene_token = encode_clip(model, clip, size)
-        if not args.keep_current and latents.shape[1] > 1:
-            latents = latents[:, 1:]
-        save_npz(out_path, latents.astype(np.float16), scene_token)
-        done += 1
-        if done % 20 == 0:
-            log(f"{done}/{len(targets)} {time.time() - start:.1f}s")
+        batch_paths.append(out_path)
+        batch_clips.append(clip)
+        if len(batch_clips) >= args.batch_clips:
+            flush()
+    flush()
 
     log(f"encoded={done} skipped={skipped} -> {args.out}")
 

@@ -37,26 +37,27 @@ the role of memory, and the evaluation target:
 # 3. Architecture
 
 ```text
-offline: map/grid place index -> exposure statistics
+offline: map/grid place index -> visits, exposure statistics, latent bank
                      ↓
-        PlaceMemory (prototypes, outcomes, hazards, maneuvers)
+online:  place id -> static descriptor (exposure, kappa, retrieval, speed, gap)
                      ↓
-online: current frame -> place id -> familiarity gate
-        ├─ familiar: remembered clip as fixed attention context + K steps
-        └─ unfamiliar: full rollout from noise
+         gate -> (injection strength lambda, low-rank memory correction delta)
                      ↓
-        anticipatory decision (hazard timing + CVaR over place outcomes)
+         x_sigma = lambda (m + delta) + (1 - lambda) eps      (sigma = 1 - lambda)
                      ↓
-        consolidate after every visit (EMA, no base weight updates)
+         frozen world model denoises K steps -> rollout, decision
 ```
 
-Implementation status: the place index, `PlaceMemory` consolidation, the
-familiarity gate and the conformal threshold exist as numpy modules; the rollout
-side currently supports the remembered clip as attention context only. Starting
-the video ODE from the remembered latent at a reduced noise level was implemented
-and measured against a matched no-memory control, and it did not separate from
-noise on PDMS, so it is not in the tree (see
-`docs/RF-WM-Implementation.md#53-latent-initialisation-retired`).
+The strength is derived, not tuned: with memory error variance `s^2` the MMSE
+weight of the memory against the sampler prior is `lambda = 1 / (1 + s^2)`, so
+the gate only has to predict *how wrong the remembered clip is*, a quantity it
+can learn from revisits.
+
+Implementation status: the place unit, the static descriptor, the gate, the
+partially noised video rollout, the pair builder, the training loop and the
+test-set comparison are implemented. The decision layer (hazard prior, risk
+ranking) and the episodic / attention-context memory paths were removed from the
+tree; see `docs/RF-WM-Implementation.md` for the current contract.
 
 # 4. Novelty vs recent work
 
@@ -73,17 +74,19 @@ noise on PDMS, so it is not in the tree (see
 - **RIWM** (2609.03774): safety-critical episodic memory + assurance; no fast
   path or exposure-dependent learning.
 
-The new combination is: **place-level consolidation + prior-initialized few-step
-rollout + conformal familiarity guarantee + exposure learning curve**.
+The new combination is: **place-level static schema + MMSE-calibrated latent
+initialisation + low-rank memory correction + conformal risk control**.
 
-# 5. The P0 gate
+# 5. The data gate
 
-Before building the fast path, verify the place unit:
+Before training the gate, verify the place unit:
 
-1. same-place vs different-place future distance AUROC > 0.75;
-2. retrieval precision@1 > 0.7;
-3. repeatability κ increases with exposure;
-4. enough places with ≥3 visits (micro ≥20 or meso ≥40).
+1. enough places with >= 3 visits (`build_place_index.py` reports
+   `places_ge2/3/5`);
+2. revisit signatures are consistent: mean pairwise cosine `kappa` of a place's
+   visit signatures should be far above the cross-place mean;
+3. the bank covers enough distinct logs, so a test visit can be initialised from
+   a *training* visit of the same place.
 
-If P0 fails, fix the place representation (map matching, coarser grid, learned
-place embeddings) before touching the model.
+If the counts are too low, fix the place representation (coarser grid, map
+matching) before touching the model.

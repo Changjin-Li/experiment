@@ -18,6 +18,14 @@ from torchvision import transforms
 
 from ..paths import SIMWAM_ASSETS, SIMWAM_CHECKPOINT, SIMWAM_ROOT
 
+DEFAULT_PROMPT = (
+    "A high-quality, photorealistic dashboard camera view of autonomous driving. "
+    "Based on the past 2 seconds videos, predict and generate the next 4 seconds of "
+    "realistic driving continuation, Maintain temporal consistency, stable camera "
+    "perspective, natural motion flow without jitter or artifacts, clear details, and "
+    "realistic physics. "
+)
+
 
 @dataclass
 class SimWAMHostConfig:
@@ -31,6 +39,7 @@ class SimWAMHostConfig:
     load_text_encoder: bool = False
     prompt: Optional[str] = None
     mot_attention_mask_mode: str = "isolated"
+    grad_checkpoint: bool = False
 
 
 class SimWAMHost:
@@ -54,8 +63,8 @@ class SimWAMHost:
         cfg = OmegaConf.load(f"{self.cfg.repo_root}/configs/model/simwam_navsim.yaml")
         OmegaConf.set_struct(cfg, False)
         cfg.proprio_dim = 8
-        cfg.video_dit_config.use_gradient_checkpointing = False
-        cfg.action_dit_config.use_gradient_checkpointing = False
+        cfg.video_dit_config.use_gradient_checkpointing = bool(self.cfg.grad_checkpoint)
+        cfg.action_dit_config.use_gradient_checkpointing = bool(self.cfg.grad_checkpoint)
 
         model = create_simwam(
             model_id=cfg.model_id,

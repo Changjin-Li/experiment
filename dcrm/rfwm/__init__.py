@@ -1,35 +1,24 @@
 """RF-WM: Route-Familiarity World Models.
 
-The package is numpy-first so the core logic can be tested without torch. The
-SimWAM integration lives in the top-level ``dcrm`` modules and in ``outputs/``.
+The package is numpy-first so the place unit can be tested without torch; the
+torch side lives in :mod:`dcrm.rfwm.injection` (schema gate) and
+:mod:`dcrm.rollout` (frozen-model rollout).
 """
 
 from .route.place import CanonicalFrame, PlaceId, PlaceVisit
 from .route.segmenter import segment_visits
-from .memory.place_memory import PlaceMemory, Prototype
-from .memory.store import MemoryStore
-from .familiarity.features import FEATURE_NAMES, familiarity_features
-from .familiarity.gate import LogisticGate
-from .familiarity.conformal import conformal_quantile, split_conformal_threshold
-from .decision.hazard_prior import HazardEvent, HazardPrior
-from .decision.risk_ranking import cvar, rank_candidates, risk_adjusted_scores
+from .familiarity.conformal import (
+    conformal_quantile,
+    empirical_coverage,
+    split_conformal_threshold,
+)
 
 __all__ = [
     "CanonicalFrame",
     "PlaceId",
     "PlaceVisit",
     "segment_visits",
-    "Prototype",
-    "PlaceMemory",
-    "MemoryStore",
-    "FEATURE_NAMES",
-    "familiarity_features",
-    "LogisticGate",
     "conformal_quantile",
+    "empirical_coverage",
     "split_conformal_threshold",
-    "HazardEvent",
-    "HazardPrior",
-    "cvar",
-    "risk_adjusted_scores",
-    "rank_candidates",
 ]

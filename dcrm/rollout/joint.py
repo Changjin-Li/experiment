@@ -1,28 +1,27 @@
-"""Joint video+action denoising with video-side KV memory.
+"""Joint video + action denoising with an optional video initialisation.
 
-MoT mode `action_attends_video`: action tokens attend to the full video, video never
-attends to action.  Memory K/V is appended to the video key set; video queries attend
-to it, action queries do not, so memory reaches the action only through the generated
-video tokens.  This is the causal path for evaluating rollout-side memory with PDM.
+MoT mode ``action_attends_video``: action tokens attend the full video, video
+never attends action.  The video branch may start from a state produced by a
+memory initialisation (``init_video`` / ``init_sigma``); the action branch always
+starts from pure noise, so the action is sampled with the remembered scene in
+view and PDMS can be measured on the same rollout.
 """
 
 from __future__ import annotations
 
-from typing import Optional, Sequence, Tuple
+from typing import Optional, Tuple
 
 import torch
 
-from .kv import VideoKV, prefill_video_kv
+from dcrm.rollout.video import sigma_schedule
 
 
 @torch.no_grad()
-def _mot_forward_with_memory(
+def _mot_forward(
     model,
     video_pre,
     action_pre,
     mask: torch.Tensor,
-    memory: Sequence[VideoKV],
-    action_sees_memory: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     mot = model.mot
     names = list(mot.expert_order)
@@ -54,30 +53,11 @@ def _mot_forward_with_memory(
                 block, residual_x, gate_msa, shift_mlp, scale_mlp, gate_mlp, use_gc
             )
 
-        q_cat = torch.cat(q_chunks, dim=1)
-        k_cat = torch.cat(k_chunks, dim=1)
-        v_cat = torch.cat(v_chunks, dim=1)
-        if memory:
-            mem_k = [m.layers[layer_idx]["k"].to(q_cat.device) * m.gate for m in memory]
-            mem_v = [m.layers[layer_idx]["v"].to(q_cat.device) * m.gate for m in memory]
-            mk = torch.cat(mem_k, dim=1)
-            mv = torch.cat(mem_v, dim=1)
-            nmem = int(mk.shape[1])
-            k_cat = torch.cat([k_cat, mk], dim=1)
-            v_cat = torch.cat([v_cat, mv], dim=1)
-            rows = sv + sa
-            cols = rows + nmem
-            mask_ext = torch.zeros((rows, cols), dtype=torch.bool, device=q_cat.device)
-            mask_ext[:, :rows] = mask
-            # video queries see memory; action queries reach it only via video tokens
-            mask_ext[:sv, rows:] = True
-            if action_sees_memory:
-                mask_ext[sv:, rows:] = True
-        else:
-            mask_ext = mask
-
         mixed = mot._mixed_attention(
-            q_cat=q_cat, k_cat=k_cat, v_cat=v_cat, attention_mask=mask_ext
+            q_cat=torch.cat(q_chunks, dim=1),
+            k_cat=torch.cat(k_chunks, dim=1),
+            v_cat=torch.cat(v_chunks, dim=1),
+            attention_mask=mask,
         )
         start = 0
         for name, seq_len in ((names[0], sv), (names[1], sa)):
@@ -100,7 +80,7 @@ def _mot_forward_with_memory(
 
 
 @torch.no_grad()
-def denoise_joint_with_memory(
+def denoise_joint(
     model,
     first_frame_latents: torch.Tensor,
     num_frames: int,
@@ -108,23 +88,19 @@ def denoise_joint_with_memory(
     width: int,
     context: torch.Tensor,
     context_mask: torch.Tensor,
-    memory: Optional[Sequence[VideoKV]] = None,
-    num_inference_steps: int = 20,
+    num_inference_steps: int = 10,
     seed: int = 0,
     action_horizon: int = 8,
     rand_device: str = "cpu",
-    sigma_shift: Optional[float] = None,
     return_latents: bool = False,
-    action_sees_memory: bool = False,
-    context_latents: Optional[torch.Tensor] = None,
+    init_video: Optional[torch.Tensor] = None,
+    init_sigma: float = 1.0,
 ):
-    """Jointly denoise video and one action sample, with optional video memory.
+    """Jointly denoise video and one action sample.
 
-    Requires ``model.mot_attention_mask_mode == "action_attends_video"``.
-    ``context_latents`` is the earlier visit's latent clip ``[1, C, T, h, w]``:
-    it is prefilled once and appended as fixed attention columns, so the
-    generated video -- and the action that attends it -- is built with the
-    remembered scene in view.
+    ``init_video`` is a full latent clip ``[1, C, T, h, w]`` used as the starting
+    state of the video branch; ``init_sigma`` is its noise level (1.0 = pure
+    noise).  Requires ``model.mot_attention_mask_mode == "action_attends_video"``.
 
     Returns ``{"action": [T,3], "latents_video": [...], "latents_action": [...]}``.
     """
@@ -133,9 +109,6 @@ def denoise_joint_with_memory(
     vae = model.vae
     device = first_frame_latents.device
     dtype = first_frame_latents.dtype
-    active = [m for m in (memory or []) if m is not None and m.gate > 0.0]
-    if context_latents is not None:
-        active = active + [prefill_video_kv(model, context_latents, context, context_mask)]
 
     latent_t = (num_frames - 1) // vae.temporal_downsample_factor + 1
     latent_h = height // vae.upsampling_factor
@@ -143,41 +116,36 @@ def denoise_joint_with_memory(
 
     gen_v = torch.Generator(device=rand_device).manual_seed(seed)
     gen_a = torch.Generator(device=rand_device).manual_seed(seed)
-    latents_video = torch.randn(
-        (1, vae.model.z_dim, latent_t, latent_h, latent_w),
-        generator=gen_v, device=rand_device, dtype=torch.float32,
-    ).to(device=device, dtype=dtype)
+    if init_video is None:
+        latents_video = torch.randn(
+            (1, vae.model.z_dim, latent_t, latent_h, latent_w),
+            generator=gen_v, device=rand_device, dtype=torch.float32,
+        ).to(device=device, dtype=dtype)
+    else:
+        latents_video = init_video.to(device=device, dtype=dtype).clone()
     latents_video[:, :, 0:1] = first_frame_latents.clone()
     latents_action = torch.randn(
         (1, action_horizon, ae.action_dim),
         generator=gen_a, device=rand_device, dtype=torch.float32,
     ).to(device=device, dtype=dtype)
 
-    ts_v, ds_v = model.infer_video_scheduler.build_inference_schedule(
-        num_inference_steps=num_inference_steps,
-        device=device,
-        dtype=latents_video.dtype,
-        shift_override=sigma_shift,
+    _, timesteps_v, deltas_v = sigma_schedule(
+        model, init_sigma, num_inference_steps, device, dtype
     )
-    ts_a, ds_a = model.infer_action_scheduler.build_inference_schedule(
-        num_inference_steps=num_inference_steps,
-        device=device,
-        dtype=latents_action.dtype,
-        shift_override=sigma_shift,
-    )
-    for tv, dv, ta, da in zip(ts_v, ds_v, ts_a, ds_a):
-        timestep_v = tv.unsqueeze(0).to(dtype=dtype, device=device)
-        timestep_a = ta.unsqueeze(0).to(dtype=dtype, device=device)
+    _, timesteps_a, deltas_a = sigma_schedule(model, 1.0, num_inference_steps, device, dtype)
+    for timestep_v, delta_v, timestep_a, delta_a in zip(
+        timesteps_v, deltas_v, timesteps_a, deltas_a
+    ):
         video_pre = ve.pre_dit(
             x=latents_video,
-            timestep=timestep_v,
+            timestep=timestep_v.unsqueeze(0),
             context=context,
             context_mask=context_mask,
             fuse_vae_embedding_in_latents=True,
         )
         action_pre = ae.pre_dit(
             action_tokens=latents_action,
-            timestep=timestep_a,
+            timestep=timestep_a.unsqueeze(0),
             context=context,
             context_mask=context_mask,
         )
@@ -187,16 +155,13 @@ def denoise_joint_with_memory(
             video_tokens_per_frame=int(video_pre["meta"]["tokens_per_frame"]),
             device=device,
         )
-        tokens_v, tokens_a = _mot_forward_with_memory(
-            model, video_pre, action_pre, mask, active,
-            action_sees_memory=action_sees_memory,
-        )
+        tokens_v, tokens_a = _mot_forward(model, video_pre, action_pre, mask)
         pred_video = ve.post_dit(tokens_v, video_pre)
         pred_action = ae.post_dit(tokens_a, action_pre)
-        latents_video = model.infer_video_scheduler.step(pred_video, dv, latents_video)
+        latents_video = model.infer_video_scheduler.step(pred_video, delta_v, latents_video)
         if model.action_prediction_type == "sample":
             pred_action = model._action_x_to_v(pred_action, latents_action, timestep_a)
-        latents_action = model.infer_action_scheduler.step(pred_action, da, latents_action)
+        latents_action = model.infer_action_scheduler.step(pred_action, delta_a, latents_action)
         latents_video[:, :, 0:1] = first_frame_latents.clone()
 
     out = {"action": latents_action[0].detach().float().cpu()}

@@ -1,10 +1,12 @@
-# RF-WM Implementation Plan
+# RF-WM Implementation: Schema-Conditioned Memory Initialisation
 
 ## 0. Scope
 
-This document is the concrete implementation contract for the RF-WM framework in
-`dcrm/rfwm`. It covers module structure, memory injection, training, and the
-experimental workflow. The base world model (SimWAM) and VAE stay frozen.
+The frozen world model (SimWAM video DiT + VAE) is never trained. The only
+learned component is a small gate that turns **place-level static features** into
+the **starting state of the video rollout**, so a familiar place begins its
+imagination from a remembered clip instead of from pure noise. Everything else
+(indexes, bank, metrics) is data plumbing and evaluation.
 
 ## 1. Module map
 
@@ -12,219 +14,162 @@ experimental workflow. The base world model (SimWAM) and VAE stay frozen.
 |:--|:--|:--|
 | `rfwm/route/place.py` | place ids, canonical route-relative frame, visit record | `PlaceId`, `CanonicalFrame`, `PlaceVisit` |
 | `rfwm/route/segmenter.py` | group consecutive place ids into visits | `segment_visits` |
-| `rfwm/route/matcher.py` | grid fallback + generic Viterbi lane matcher | `grid_place_id`, `match_poses_grid`, `viterbi` |
-| `rfwm/memory/place_memory.py` | multimodal prototypes + outcome/hazard/maneuver stats | `Prototype`, `PlaceMemory` |
-| `rfwm/memory/store.py` | per-place store and online consolidation | `MemoryStore` |
-| `rfwm/memory/retime.py` | rescale a remembered trajectory to the current speed | `retime_trajectory` |
-| `rfwm/familiarity/features.py` | six interpretable gate features | `familiarity_features` |
-| `rfwm/familiarity/gate.py` | numpy logistic gate | `LogisticGate` |
-| `rfwm/familiarity/conformal.py` | split-conformal risk threshold | `conformal_quantile`, `split_conformal_threshold` |
-| `rfwm/decision/hazard_prior.py` | hazard timing density | `HazardPrior` |
-| `rfwm/decision/risk_ranking.py` | CVaR + risk-adjusted ranking | `cvar`, `risk_adjusted_scores` |
-| `rollout/kv.py` | video-only rollout + memory K/V prefill | `denoise_video`, `prefill_video_kv`, `VideoKV` |
-| `rollout/joint.py` | video + action rollout in one attention pass | `denoise_joint_with_memory` |
-| `host/simwam.py` | frozen SimWAM load, conditioning, frame preprocessing | `SimWAMHost`, `SimWAMHostConfig` |
+| `rfwm/route/matcher.py` | grid fallback + Viterbi lane matcher | `grid_place_id`, `match_poses_grid`, `viterbi` |
+| `rfwm/injection/features.py` | 10-D static schema descriptor | `FEATURE_NAMES`, `feature_vector`, `place_consistency` |
+| `rfwm/injection/gate.py` | static features -> (strength, correction) | `SchemaGate`, `memory_initial_state` |
+| `rfwm/familiarity/conformal.py` | split-conformal risk control | `split_conformal_threshold`, `empirical_coverage` |
+| `rollout/video.py` | frozen DiT forward, partially noised schedule | `predict_velocity`, `sigma_schedule`, `denoise_video` |
+| `rollout/joint.py` | video + action rollout with a video initial state | `denoise_joint` |
+| `host/simwam.py` | frozen SimWAM load, conditioning, preprocessing | `SimWAMHost`, `SimWAMHostConfig` |
 
-P0 scripts:
+Scripts, in data order:
 
-- `scripts/build_clip_index.py`: per-log frame index with ego state and commands.
-- `scripts/build_place_index.py`: grid place ids, visits, exposure stats.
-- `scripts/build_video_memory.py`, `scripts/encode_place_visits.py`: encoded
-  latent banks (log-level clips and place visits).
-- `scripts/eval_place_unit.py`: same-place vs different-place AUROC,
-  retrieval precision@1, repeatability.
+1. `build_clip_index.py` -- per-log frame index (image path, ego, command).
+2. `build_place_index.py` -- grid place ids, visits, exposure statistics.
+3. `encode_place_visits.py` -- VAE latent clip + scene signature per visit.
+4. `build_schema_pairs.py` -- (place, memory visit, target visit) pairs plus the
+   static descriptor and the memory-error calibration target.
+5. `train_schema_gate.py` -- trains the gate with the frozen model in the loop.
+6. `eval_schema_init.py` -- test-set comparison against the base model.
 
-Memory-conditioned rollout scripts:
+## 2. Why the descriptor is static
 
-- `scripts/eval_video_init.py`: latent fidelity / PSNR / SSIM / flow warp of the
-  video rollout with and without the remembered clip.
-- `scripts/eval_joint_memory.py`: PDMS of the action-only path, the joint
-  rollout and the joint rollout with memory, on the same records and seed.
-- `scripts/build_place_prototypes.py`, `scripts/memory_outcomes.py`,
-  `scripts/place_exposure_stats.py`: memory-side artifacts.
+The base model pins the current observation as latent frame 0 and feeds it at
+timestep 0; the generated clip therefore already contains the present. What the
+rollout lacks is a prior over the *future*, and for a place that has been driven
+before that prior should not depend on the current frame -- it is a property of
+the route. Restricting the gate to place-level statistics also removes any path
+for future information to leak into training.
 
-## 2. Place representation
+Descriptor (fixed order):
 
-### 2.1 Identity
+| # | Name | Meaning |
+|:--|:--|:--|
+| 1 | `log_exposure` | `log1p` of the number of visits to the place |
+| 2 | `log_n_logs` | `log1p` of distinct logs that visited it |
+| 3 | `kappa` | mean pairwise cosine of the place's visit signatures |
+| 4 | `retrieval_sim` | cosine of the chosen memory clip with the place mean signature |
+| 5 | `log_gap_days` | `log1p` of the time gap between memory and current visit |
+| 6 | `same_log` | memory and target come from the same log |
+| 7 | `command_match` | the navigation command is unchanged |
+| 8 | `speed_diff` | `abs(v_mem - v_now) / 10` |
+| 9 | `speed` | `v_now / 10` |
+| 10 | `memory_speed` | `v_mem / 10` |
 
-`PlaceId(key, level, map_id)`.
+## 3. Injection formula
 
-- Map-based: `key = f"{map_id}:{lane_id}:{direction}:{s_bin}"`.
-- Grid fallback: `key = f"g:{cx}:{cy}:{hb}"` with 20 m cells and 8 heading bins.
-- Levels: `micro` (lane segment), `meso` (intersection approach/merge),
-  `route` (ordered sequence).
-
-### 2.2 Canonical frame
-
-Anchored at the place's decision point (stop line / merge point / lane-choice
-point), with x along the lane and y lateral:
-
-```text
-p_local = R(-heading) (p_global - origin)
-```
-
-Ego poses, agent boxes, and future trajectories are transformed to this frame
-before prototypes are compared.
-
-### 2.3 Visits and context
-
-`segment_visits` groups consecutive frames with the same place id. Each visit
-stores entry/decision time, duration, canonical frame, and a context bucket
-(hour bucket, traffic density, weather if available). Context matters: the same
-place at rush hour is not the same experience.
-
-## 3. Place memory
-
-Each `PlaceMemory` stores up to `max_modes=5` prototypes:
+Let `z0` be the true future clip and `m` the latent clip of an earlier visit to
+the same place. Write the memory error as `m - z0 ~ N(0, s^2 I)` and the base
+sampler's prior as `N(0, I)` (latents have near-unit variance after the VAE's
+normalisation, and the calibration below is scale free). Rectified flow defines
 
 ```text
-Prototype:
-  latent          [C,T,H,W] future clip (VAE latent)
-  count
-  outcome_mean    PDM 6-D mean
-  outcome_var     PDM 6-D variance
-  hazard_counts   {kind: frequency}
-  maneuver_mean   [8,3] action template
-  context_counts  {bucket: count}
+x_sigma = (1 - sigma) z0 + sigma eps,        eps ~ N(0, I),
 ```
 
-Consolidation (`PlaceMemory.add`):
-
-1. assign the new latent to the nearest prototype by cosine similarity;
-2. if the distance exceeds `new_mode_threshold`, add a new mode (up to `max_modes`);
-3. EMA-update the prototype latent, outcome mean/variance, maneuver, hazards;
-4. update `kappa` (exposure-to-prototype consistency);
-5. `effective_exposure()` counts distinct context buckets, not raw visits.
-
-Prototype initialization is unsupervised (no training): cluster future latents
-with PCA + k-means per place, or use the online EMA above.
-
-## 4. Familiarity gate
-
-Features (`familiarity_features`):
-
-1. `log_eff_exposure`
-2. `kappa` (prototype consistency)
-3. `outcome_sigma` (PDM dispersion)
-4. `compat` (current latent vs best prototype)
-5. `accel_std` (dynamics stability)
-6. `route_continuity`
-
-Gate: `LogisticGate` with standardization and L2. Training labels come from
-held-out exposures:
+so a state built from the memory clip is
 
 ```text
-label = 1[ E_fast <= E_slow + epsilon ]
+x_sigma = (1 - sigma) (m + delta) + sigma eps = lambda (m + delta) + (1 - lambda) eps,
 ```
 
-Calibration: `split_conformal_threshold(deltas, delta, epsilon)` returns the
-threshold on `E_fast - E_slow - epsilon` such that, with probability at least
-`1 - delta`, the fast path is safe. The gate only opens the fast path when the
-conformal threshold is satisfied.
+with `lambda = 1 - sigma`. Two independent unbiased estimates of `z0` are
+available, `N(m + delta, s^2 I)` from memory and `N(0, I)` from the prior. Their
+inverse-variance (MMSE) combination gives the memory weight
 
-## 5. Rollout paths
+```text
+lambda = (1 / s^2) / (1 / s^2 + 1) = 1 / (1 + s^2),      sigma = s^2 / (1 + s^2).
+```
 
-### 5.1 Joint baseline
+This is the minimiser of `E || z0 - lambda (m + delta) - (1 - lambda) eps ||^2`
+for unbiased estimates. It has the two limits the problem needs: `s -> 0` gives
+`lambda -> 1` (trust the memory completely, start almost clean) and `s -> inf`
+gives `lambda -> 0` (fall back to the base model). The gate predicts
+`r = log s^2` and applies `lambda = sigmoid(-r)`, clipped to `r in [-4, 4]` so the
+rollout never fully loses the stochastic prior.
 
-`denoise_joint_with_memory` at 384x672, 9 frames (4 s), 10 steps, with
-`mot_attention_mask_mode="action_attends_video"`: action tokens attend the full
-video, video never attends action, so memory reaches the decision only through
-the generated frames.
+`delta` is a low-rank spatio-temporal correction produced by the second head. It
+is deliberately low-frequency: a `4 x 6` code is trilinearly upsampled to the
+latent grid and mapped to channels by a `1x1x1` convolution, whose weights are
+zero-initialised so step 0 equals the raw memory. The frozen DiT supplies the
+detail; the memory only has to supply the schema.
 
-### 5.2 Memory-conditioned rollout (live)
+Parameter count at the default width (`hidden=256`, `rank=16`, `4x6` grid,
+`C=48`): **168,370** trainable parameters, all in the gate.
 
-1. VAE-encode the remembered clip of an earlier visit to the same place.
-2. Prefill it once at timestep 0 (`prefill_video_kv`).
-3. Append the cached K/V as fixed attention columns for every denoising step;
-   the clip itself is never updated and the current frame stays latent frame 0.
+## 4. Training objective
 
-This is the only memory path in the tree. It lowers video-latent error at a
-fixed step count (rel-L2 0.766 vs 0.825 for pure noise at 4 steps) but does not
-yet lift PDMS, because the joint action branch itself trails the deployed
-action-only path.
+With `K` Euler steps of the frozen DiT starting from `x_sigma`:
 
-### 5.3 Latent initialisation (retired)
+```text
+L = || x_K - z_real ||^2                                  (truncated rollout)
+  + beta  * ( log s2_pred - log s2_real )^2                (reliability calibration)
+  + gamma * mean(delta^2)                                  (correction energy)
 
-Starting the video ODE from the remembered latent at noise level sigma
-(`x_sigma = (1 - sigma) z0 + sigma eps`) and learning the injection strength
-were both implemented and measured. With the matched no-memory control at the
-same sigma, the memory prior was within noise on PDMS (win/loss 17/16), and the
-learned strength gate reached 0.38 training accuracy against a 0.33 label rate.
-The code was removed; the run logs are kept under
-`outputs/rfwm/results/logs/`.
+s2_real = mean((m - z_real)^2) / mean(z_real^2)            (frames >= 1)
+```
 
-## 6. Anticipatory decision
+The first term is the quantity we care about and is the only reason the gate can
+learn *when* to inject: at `lambda -> 1` the rollout is the raw memory (error =
+memory error), at `lambda -> 0` it is the base model. The calibration term ties
+`log s^2` to the realised memory error, which is what gives `lambda` its MMSE
+meaning and keeps the head from drifting to a constant. The energy term keeps
+`delta` small until it earns its place.
 
-- `HazardPrior` gives a timing density over hazard events relative to the
-  decision point (cut-ins, hard braking, occlusions).
-- `risk_adjusted_scores` subtracts `sqrt(outcome_var)` and hazard risk from the
-  world model's imagined score; `cvar` summarizes the worst tail.
-- The final ranking combines imagined outcome, place outcome distribution, and
-  hazard timing.
+Gradients flow through `K` frozen DiT forwards; only gate parameters require
+grad. The timestep fed to the model is taken from `sigma` without a gradient
+(the state `x_sigma` carries the same information and differentiating the
+sinusoidal embedding adds bf16 noise for no benefit).
 
-## 7. Training details
+## 5. Evaluation protocol
 
-| Component | Trained? | Data | Objective |
-|:--|:--|:--|:--|
-| SimWAM video/action, VAE | no | — | — |
-| Prototypes | no | same-place future latents | PCA + k-means / EMA |
-| Familiarity gate | yes | features → fast-safe label | BCE + conformal calibration |
+`eval_schema_init.py` runs every condition on the same record, seed and noise
+sample:
 
-Prototypes come from `scripts/build_place_prototypes.py` (no training). The gate
-fits `LogisticGate`; its training entry point was removed together with the
-sigma-initialisation line and has to be rebuilt on top of the joint rollout when
-the fast path returns.
+| Condition | Start state |
+|:--|:--|
+| `base@K` | pure noise, `K` steps (the reference) |
+| `fixed{s}@K` | raw memory at noise level `s`, no learned part |
+| `gate@K` | `lambda (m + delta) + (1 - lambda) eps` from the gate |
 
-Gate procedure:
+`gate` vs `fixed` isolates what the gate learns; `gate` vs `base` is the claim.
+Reported: latent rel-L2 and cosine over frames `>= 1`, decoded last-frame PSNR /
+SSIM, temporal difference, flow-warp error and latency. The summary also
+contains the strength distribution, its correlation with the realised memory
+error, and a split-conformal block: the threshold on
+`E_gate - E_base - epsilon` calibrated on half the test places and the coverage
+achieved on the other half.
 
-1. compute `E_fast` and `E_slow` on held-out exposures;
-2. label fast-safe;
-3. fit `LogisticGate` on training places, calibrate on validation places;
-4. report speedup–coverage and the conformal risk guarantee.
+## 6. Falsification
 
-Hyperparameters to sweep:
+| Question | Signal that would falsify the claim |
+|:--|:--|
+| Does memory help at matched steps? | `gate@K` rel-L2 >= `base@K` on the paired test set |
+| Is the gate doing anything? | `gate@K` <= `fixed{s}@K` for every fixed `s` |
+| Is the strength meaningful? | predicted `s^2` uncorrelated with the realised memory error |
+| Is it just the extra stochasticity? | `base@K` with matched start sigma matches `gate@K` |
 
-- `K ∈ {2, 4, 6, 8}` denoising steps
-- `max_modes ∈ {3, 5}`
-- `delta ∈ {0.05, 0.1, 0.2}`, `epsilon ∈ {0.03, 0.05, 0.1}`
-
-## 8. Experimental workflow
-
-| Stage | Content | Metrics | Falsification |
-|:--|:--|:--|:--|
-| E0 | place index + exposure stats | places_ge2/3/5 | <20 micro places with ≥3 visits → coarser/map matching |
-| E1 | prototype quality, leave-one-visit-out | prototype error, retrieval precision, compat AUROC | prototype ≈ random |
-| E2 | step–fidelity Pareto with and without memory | latent error vs steps, latency | no fidelity gain at matched steps |
-| E3 | decision quality of the joint rollout | PDMS, ADE vs the action-only path | joint stays below action-only, so memory cannot be attributed |
-| E4 | memory-conditioned decision | PDMS delta vs matched no-memory control | delta inside noise |
-| E5 | learning curve + transfer | performance vs exposure 1/3/5/10; held-out places | flat curve / no transfer |
-| E6 | controls | shuffle/wrong-place/random memory | wrong place equally good |
-
-Primary figures:
-
-1. latent error vs denoising steps (memory vs random init);
-2. PDMS delta of the joint rollout against its matched control;
-3. performance vs exposure (human-like learning curve);
-4. hazard anticipation lead-time distribution.
-
-## 9. Risks and mitigations
+## 7. Risks
 
 | Risk | Early signal | Mitigation |
 |:--|:--|:--|
-| Too few repeated places | E0 counts low | coarser grid, map matching, place equivalence, simulated re-traversals |
-| Prototype heterogeneity | E1 error high | multiple modes, better retrieval, context buckets |
-| Joint rollout below the action-only path | E3 gap stays large | diagnose the action branch before attributing memory effects |
-| Decision metrics saturate | PDMS bimodal at 0 / >0.7 | report win/loss counts, not only the mean |
-| Compute cost | — | base frozen; only the small gate is trained |
+| Place unit too coarse | few pairs per place | larger grid cell, map matching |
+| Memory clip misaligned in time | `delta` saturates | encode a fixed offset from place entry, or retime |
+| Gate overfits place identity | train loss << held-out | drop `exposure`/`kappa` or add dropout |
+| Frozen model ignores the state | all conditions equal | check `sigma_schedule` against the base grid |
+| Compute | encoding dominates | batch clips, cap visits per place |
 
-## 10. Immediate next step
+## 8. Commands
 
-The joint rollout trails the deployed action-only path by a wide margin, so the
-next measurement is a diagnostic rather than a new variant:
+```bash
+# data (server, once)
+python scripts/encode_place_visits.py --split trainval --batch-clips 8 --workers 32
+python scripts/build_schema_pairs.py --out outputs/rfwm/data/schema_pairs_trainval.json
+python scripts/build_schema_pairs.py --target-split test --memory-split trainval \
+  --min-exposures 1 --max-pairs-per-place 1 \
+  --out outputs/rfwm/data/schema_pairs_test.json
 
-1. run the action branch inside the joint rollout on ground-truth video tokens;
-2. compare against `infer_action` on the same records and seed;
-3. only if the gap closes, re-measure the memory effect on PDMS.
-
-The place unit (E0) is already built; `scripts/eval_place_unit.py` reports it from
-an encoded latent bank.
+# train + evaluate
+python scripts/train_schema_gate.py --config configs/schema_gate/train.yaml
+python scripts/eval_schema_init.py --config configs/schema_gate/eval.yaml
+```

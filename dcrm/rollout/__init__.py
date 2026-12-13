@@ -1,15 +1,11 @@
 """Torch rollout primitives for the frozen SimWAM backend."""
 
-from dcrm.rollout.action_space import H, action_to_traj, traj_to_action
-from dcrm.rollout.joint import denoise_joint_with_memory
-from dcrm.rollout.kv import VideoKV, denoise_video, prefill_video_kv
+from dcrm.rollout.joint import denoise_joint
+from dcrm.rollout.video import denoise_video, predict_velocity, sigma_schedule
 
 __all__ = [
-    "H",
-    "VideoKV",
-    "action_to_traj",
-    "denoise_joint_with_memory",
+    "denoise_joint",
     "denoise_video",
-    "prefill_video_kv",
-    "traj_to_action",
+    "predict_velocity",
+    "sigma_schedule",
 ]
