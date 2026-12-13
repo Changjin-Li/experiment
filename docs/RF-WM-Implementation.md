@@ -174,6 +174,29 @@ Readings:
   (warp 11.83 -> 11.42), so the earlier "memory hurts coherence" reading was an
   artifact of the missing proprio token.
 
+Retraining the gate under the correct context (3 epochs) gives `gate@4` rel-L2
+0.689, cosine 0.746, PSNR 18.63, warp 11.15 against base 0.626 / 0.786 / 19.10 /
+11.83. So the memory initialisation still trails the base model on latent
+fidelity (+0.062, 8 wins / 48 losses) while slightly improving the flow-warp
+consistency, and it is indistinguishable from a fixed strength of 0.5
+(-0.002, 28 wins / 28 losses).
+
+The reason is a modelling error in the formula, not a bug: `lambda = 1/(1+s^2)`
+weighs the memory against the *Gaussian prior* `N(0, I)`, but the frozen model
+does not predict the prior mean -- conditioned on the current frame and the ego
+state it is a much sharper estimator. With memory error `s_mem^2` and model error
+`s_base^2`, the two-estimator MMSE weight is
+
+```text
+lambda* = s_base^2 / (s_mem^2 + s_base^2),
+```
+
+which for the measured errors (`s_mem^2 ~ 0.7`, `s_base^2 ~ 0.40`) is about
+0.36, not 0.59. The measured `log s^2_real` therefore over-states the useful
+strength, and a single-estimator calibration cannot discover that. Predicting
+`s_base^2` (one no-grad one-step denoising residual per sample) and supervising
+`lambda` with the two-estimator target is the next required change.
+
 ## 7. Falsification
 
 | Question | Signal that would falsify the claim |
