@@ -37,7 +37,7 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from dcrm.rfwm.injection.geometry import (  # noqa: E402
+from dcrm.rfwm.injection.geometry import (
     camera_intrinsics,
     constant_velocity_track as straight_track,
     ground_homography,

@@ -139,7 +139,7 @@ def main() -> None:
                         continue
                     reference = real if name == "guide_gt" else memory
 
-                    def hook(state, sigma_after, _index, ref=reference, w=weight):
+                    def guidance(state, sigma_after, _index, ref=reference, w=weight):
                         target = (1.0 - sigma_after) * ref + sigma_after * noise
                         return state + w * (target - state)
 
@@ -151,7 +151,7 @@ def main() -> None:
                         ctx,
                         ctx_mask,
                         first_frame,
-                        step_hook=hook,
+                        after_step=guidance,
                     )
                     errors[f"{name}{weight}"] = frame_errors(out, real)
                     del out

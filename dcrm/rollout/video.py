@@ -101,7 +101,7 @@ def predict_velocity(
 def memory_guidance(
     memory: torch.Tensor, noise: torch.Tensor, weight: float
 ) -> Callable[[torch.Tensor, float, int], torch.Tensor]:
-    """Step hook that re-applies the memory prior after every Euler step.
+    """After-step correction that re-applies the memory prior at every Euler step.
 
     The same mixing rule as the start state, ``lambda * memory + (1 - lambda) *
     noise``, but expressed at the *current* noise level and applied to the state
@@ -110,11 +110,13 @@ def memory_guidance(
     steps; re-applying it keeps the prior alive to the end of the schedule, which
     is where the measured gain is (see ``docs/RF-WM-Implementation.md``).
     """
-    def hook(latents: torch.Tensor, sigma_after: float, _index: int) -> torch.Tensor:
+    def correction(
+        latents: torch.Tensor, sigma_after: float, _index: int
+    ) -> torch.Tensor:
         target = (1.0 - sigma_after) * memory + sigma_after * noise
         return latents + weight * (target - latents)
 
-    return hook
+    return correction
 
 
 def denoise_video(
@@ -125,12 +127,12 @@ def denoise_video(
     context: torch.Tensor,
     context_mask: torch.Tensor,
     first_frame: torch.Tensor,
-    step_hook: Optional[Callable[[torch.Tensor, float, int], torch.Tensor]] = None,
+    after_step: Optional[Callable[[torch.Tensor, float, int], torch.Tensor]] = None,
 ) -> torch.Tensor:
     """Run ``steps`` Euler steps from ``start_sigma`` and pin frame 0 every step.
 
-    ``step_hook(state, sigma_after, index)`` may rewrite the state after each step;
-    it is how the diagnostics pull the rollout toward a known future (or toward the
+    ``after_step(state, sigma_after, index)`` may rewrite the state after each
+    step; it is how the rollout is pulled toward a known future (or toward the
     remembered clip) during the *whole* trajectory instead of only at the start.
     """
     sigmas, _, deltas = sigma_schedule(
@@ -141,8 +143,8 @@ def denoise_video(
         latents = model.infer_video_scheduler.step(velocity, delta, latents)
         latents = latents.clone()
         latents[:, :, 0:1] = first_frame
-        if step_hook is not None:
-            latents = step_hook(latents, float(sigmas[index] + delta), index)
+        if after_step is not None:
+            latents = after_step(latents, float(sigmas[index] + delta), index)
             latents = latents.clone()
             latents[:, :, 0:1] = first_frame
     return latents

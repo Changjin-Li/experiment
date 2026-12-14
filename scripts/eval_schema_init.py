@@ -199,7 +199,7 @@ def main() -> None:
             name = condition["name"]
             start = time.time()
             with torch.no_grad():
-                hook = None
+                after_step = None
                 if condition["kind"] == "base":
                     state, sigma = noise.clone(), 1.0
                 elif condition["kind"] == "fixed":
@@ -209,7 +209,7 @@ def main() -> None:
                     state[:, :, 0:1] = first_frame
                 elif condition["kind"] == "guide":
                     state, sigma = noise.clone(), 1.0
-                    hook = memory_guidance(memory_inj, noise, strength)
+                    after_step = memory_guidance(memory_inj, noise, strength)
                 else:
                     state = memory_initial_state(
                         memory_inj, gate_out["delta"], gate_out["strength"], first_frame, noise
@@ -223,7 +223,7 @@ def main() -> None:
                     context_r,
                     mask_r,
                     first_frame,
-                    step_hook=hook,
+                    after_step=after_step,
                 )
             latency = time.time() - start
             metrics = {
