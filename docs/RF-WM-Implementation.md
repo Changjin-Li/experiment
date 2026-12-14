@@ -18,6 +18,7 @@ imagination from a remembered clip instead of from pure noise. Everything else
 | `rfwm/injection/features.py` | 10-D static schema descriptor | `FEATURE_NAMES`, `feature_vector`, `place_consistency` |
 | `rfwm/injection/gate.py` | static features -> (strength, correction) | `SchemaGate`, `memory_initial_state` |
 | `rfwm/injection/geometry.py` | ego tracks, arc-length retiming, road-plane homography | `relative_track`, `retime_schedule`, `ground_homography` |
+| `rfwm/injection/appearance.py` | moment matching and spatial low-pass of a memory clip | `match_moments`, `low_pass`, `appearance_reference` |
 | `rfwm/familiarity/conformal.py` | split-conformal risk control | `split_conformal_threshold`, `empirical_coverage` |
 | `rollout/video.py` | frozen DiT forward, partially noised schedule, step-wise memory guidance | `predict_velocity`, `sigma_schedule`, `denoise_video`, `memory_guidance` |
 | `rollout/joint.py` | video + action rollout with a video initial state | `denoise_joint` |
@@ -435,6 +436,66 @@ python experiment/align_memory_clip.py --stage both --target plan \
 python experiment/diag_memory_mechanism.py --pairs outputs/rfwm/data/schema_pairs_trainval_mem-trainval_retime_plan.json \
   --out outputs/rfwm/results/diag_memory/retime_plan --limit 310 --conditions inject,guide_mem
 python experiment/compare_diag_runs.py --runs raw=<raw>/rows.jsonl plan=<plan>/rows.jsonl
+```
+
+### P2: the appearance side
+
+P1 left the memory mismatch mostly explained by appearance and dynamics: even with
+the target's real future as the reference, the pixel error only fell 15%. Two
+inference-time normalisations of the anchored clip test that directly
+(`dcrm/rfwm/injection/appearance.py`, no training, no extra data):
+
+* ``norm`` -- transfer the per-channel mean/std of the current frame onto the clip
+  (the anchor only removes one global offset, not the per-channel gain);
+* ``lowpass[K]`` -- area-downsample the latent by ``K`` and bilinear-upsample back,
+  so the clip keeps its coarse spatial structure and loses its details.
+
+310 trainval pairs, plan-retimed bank, 4 steps, guidance weight 0.25, one noise
+sample per pair:
+
+| clip | memory error | guided error | gain vs base | paired wins |
+|:--|--:|--:|--:|--:|
+| released bank | 0.843 | 0.366 | -0.029 (se 0.0025) | 252/310 |
+| `norm` | 0.736 | 0.363 | -0.032 (se 0.0022) | 277/310 |
+| `lowpass2` | 0.549 | 0.347 | -0.048 (se 0.0022) | 295/310 |
+| **`lowpass4`** | **0.499** | **0.344** | **-0.051** (se 0.0021) | **299/310** |
+| `lowpass8` | 0.513 | 0.346 | -0.049 (se 0.0020) | 299/310 |
+| `norm+lowpass4` | 0.648 | 0.358 | -0.037 (se 0.0020) | 292/310 |
+
+- **Low-pass is the lever**: the memory error drops 41% and the guided gain grows
+  74% (-0.029 -> -0.051), on 299 of 310 records rather than on average only.
+  Factor 4 is the sweet spot; 2 keeps too much detail, 8 removes structure.
+- **Moment matching is nearly worthless and hurts when combined** (-0.032 alone,
+  -0.037 on top of the low-pass against -0.051): re-imposing the current frame's
+  per-channel contrast on a blurred clip restores the variance that the low-pass
+  deliberately removed. The colour gap is real but it is not what limits the
+  rollout.
+- **The optimal weight becomes less critical**: over-pulling at w=0.5 costs
+  +0.085 with the released clip and only +0.014 once the details are gone, i.e.
+  what the memory gets wrong is exactly what the low-pass removes.
+- **Reading**: what a remembered clip can contribute is *where the road goes and
+  how the ego moves*. Its appearance belongs to another day, and the frozen model
+  already knows the current one from frame 0, so detail competes instead of helping.
+
+The pipeline exposes it as ``--memory-appearance`` on `scripts/eval_schema_init.py`
+(applied after the anchor, before the start state and the guidance), and the same
+56-place test set moves accordingly:
+
+| memory pipeline | `gate@4` | `guide@4` | guide vs base |
+|:--|--:|--:|--:|
+| released clip | 0.6208 | 0.6123 | -0.0140 (se 0.0058, 33/56) |
+| plan-retimed clip | 0.6127 | 0.6096 | -0.0167 (se 0.0053, 38/56) |
+| **low-passed clip** | 0.6118 | **0.5863** | **-0.0400** (se 0.0045, 53/56) |
+| retimed + low-passed | 0.6097 | 0.5868 | -0.0395 (se 0.0042, 54/56) |
+
+`base@4` stays 0.6263 in all four runs. The two levers overlap on the guided
+rollout (0.5863 vs 0.5868, well inside one standard error) but not on the start
+state, where retiming is still worth 0.002; low-pass is the change that matters,
+and it is a single function of the clip and the current frame.
+
+```bash
+python scripts/eval_schema_init.py --config configs/schema_gate/eval.yaml \
+  --memory-appearance lowpass4 --decoded-metrics 0
 ```
 
 ## 7. Falsification

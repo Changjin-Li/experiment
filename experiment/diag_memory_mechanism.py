@@ -13,6 +13,12 @@ Two diagnostics on the trainval video pairs (same frozen model, same noise):
 
 ``start_sigma = 1 - lambda`` follows the gate's convention, so the injected
 conditions are exactly what the trained gate does at that strength.
+
+``--appearance`` adds appearance-only variants of the same clip: ``norm`` matches
+the per-channel mean/std of the clip to the current frame, ``lowpass`` keeps only
+the coarse spatial structure (the details are left to the model), and the two can
+be combined.  They test whether the residual mismatch is an appearance gap that
+can be closed without learning anything.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ from dcrm.experiments.provenance import save_json
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
 from dcrm.paths import SIMWAM_CHECKPOINT
 from dcrm.rollout.video import denoise_video
+from dcrm.rfwm.injection.appearance import appearance_reference
 
 
 def log(message: str) -> None:
@@ -66,14 +73,20 @@ def main() -> None:
         default="inject,guide_gt,guide_mem",
         help="comma list of inject / guide_gt / guide_mem; `base` is always run",
     )
+    parser.add_argument(
+        "--appearance",
+        default="",
+        help="comma list of norm / lowpass / norm+lowpass memory variants",
+    )
     args = parser.parse_args()
 
     wanted = {name.strip() for name in args.conditions.split(",") if name.strip()}
+    appearance = [name.strip() for name in args.appearance.split(",") if name.strip()]
     lambdas = [float(value) for value in args.lambdas.split(",") if value]
     guides = [float(value) for value in args.guides.split(",") if value]
     records = json.load(open(args.pairs, encoding="utf-8"))["records"][: args.limit]
     os.makedirs(args.out, exist_ok=True)
-    log(f"records={len(records)} steps={args.steps} conditions={sorted(wanted)}")
+    log(f"records={len(records)} steps={args.steps} conditions={sorted(wanted)} appearance={appearance}")
 
     host = SimWAMHost(SimWAMHostConfig(checkpoint=args.checkpoint)).load()
     model = host._model
@@ -89,6 +102,9 @@ def main() -> None:
         conditions += [f"guide_gt{w}" for w in guides]
     if "guide_mem" in wanted:
         conditions += [f"guide_mem{w}" for w in guides]
+        for variant in appearance:
+            conditions += [f"memory_{variant}"]
+            conditions += [f"guide_{variant}{w}" for w in guides]
     rows = []
     started = time.time()
 
@@ -110,6 +126,10 @@ def main() -> None:
         ).to(device=device, dtype=real.dtype)
 
         errors = {"memory": frame_errors(memory, real)}
+        references = {"": memory}
+        for variant in appearance:
+            references[variant] = appearance_reference(memory, first_frame, variant)
+            errors[f"memory_{variant}"] = frame_errors(references[variant], real)
         base_rel_l2 = float("nan")
         with torch.no_grad():
             base = denoise_video(
@@ -128,12 +148,14 @@ def main() -> None:
                     )
                     errors[f"inject{lam}"] = frame_errors(out, real)
                     del out, state
+            guided = []
+            if "guide_gt" in wanted:
+                guided.append(("guide_gt", real))
+            if "guide_mem" in wanted:
+                guided.append(("guide_mem", memory))
+                guided += [(f"guide_{variant}", references[variant]) for variant in appearance]
             for weight in guides:
-                for name in ("guide_gt", "guide_mem"):
-                    if name not in wanted:
-                        continue
-                    reference = real if name == "guide_gt" else memory
-
+                for name, reference in guided:
                     def guidance(state, sigma_after, _index, ref=reference, w=weight):
                         target = (1.0 - sigma_after) * ref + sigma_after * noise
                         return state + w * (target - state)

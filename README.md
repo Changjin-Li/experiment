@@ -17,9 +17,9 @@ rollout from `lambda (m + delta) + (1 - lambda) eps` instead of pure noise, with
 `lambda = 1 / (1 + s^2)` derived from the predicted memory error. The current
 frame is still pinned as latent frame 0, so the gate only supplies the future
 prior. The same strength can be re-applied after every Euler step
-(`memory_guidance`) instead of only at the start state, and the remembered clip is
-retimed onto the planner's own route before it is used; both are measured in
-`docs/RF-WM-Implementation.md`.
+(`memory_guidance`) instead of only at the start state, the remembered clip is
+retimed onto the planner's own route, and only its coarse spatial structure is
+kept; all three are measured in `docs/RF-WM-Implementation.md`.
 
 ## Repository layout
 
@@ -300,7 +300,8 @@ log-variances correlate 0.87 with the memory error and 0.33 with the base error.
   for the base model (-0.0140, se 0.0058, 33/56 wins) and 0.6208 for `gate@4`.
   Retiming the memory clips onto each target's planner waypoints
   (`experiment/align_memory_clip.py --target plan`) takes it to 0.6096
-  (-0.0167, se 0.0053) with `base@4` unchanged.
+  (-0.0167, se 0.0053) with `base@4` unchanged, and `--memory-appearance lowpass4`
+  takes it to 0.5863 (see the appearance bullet below).
 - `experiment/` holds the side studies and diagnostics that are not part of the
   pipeline: the action-side memory prior (`build_action_pairs.py`,
   `train_action_gate.py`, `eval_action_gate_pdm.py`), the mechanism diagnostics
@@ -322,6 +323,12 @@ log-variances correlate 0.87 with the memory error and 0.33 with the base error.
   (-0.0080 of -0.0089) and lifts the guided gain from -0.0259 to -0.0292. The
   oracle ceiling is a 29% stronger gain, because most of the memory mismatch is
   appearance, not pose.
+- Appearance (P2, `dcrm/rfwm/injection/appearance.py`): low-passing the remembered
+  clip (area-downsample 4x, upsample back) cuts its error 41% and strengthens the
+  guided gain 74% (-0.029 -> -0.051, 299/310 records); per-channel moment matching
+  adds almost nothing and hurts on top of the low-pass. On the 56-place test set
+  `guide@4` with a low-passed clip is 0.5863 against 0.6263 for the base model
+  (-0.0400, se 0.0045, 53/56 wins), with or without plan retiming.
 - Retired and removed from the tree: episodic / decision-conditioned memory, the
   alpha and video-bias gates, and the fixed-sigma initialisation without a
   learned correction.

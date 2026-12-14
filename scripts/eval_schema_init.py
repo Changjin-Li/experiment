@@ -40,6 +40,7 @@ from dcrm.experiments.provenance import save_json
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig
 from dcrm.paths import SIMWAM_CHECKPOINT
 from dcrm.rfwm.familiarity.conformal import empirical_coverage, split_conformal_threshold
+from dcrm.rfwm.injection.appearance import appearance_reference
 from dcrm.rfwm.injection.gate import SchemaGate, memory_initial_state
 from dcrm.rollout.video import denoise_video, memory_guidance
 
@@ -96,6 +97,11 @@ def main() -> None:
         default=1,
         help="re-anchor the memory clip on the current first frame before injection",
     )
+    parser.add_argument(
+        "--memory-appearance",
+        default="",
+        help="appearance normalisation of the memory clip: lowpass[K], norm, or both with '+'",
+    )
     parser.add_argument("--config", default="")
     args = parser.parse_args()
     if args.config:
@@ -151,6 +157,10 @@ def main() -> None:
             # the current observation, so frames >= 1 continue frame 0 instead of
             # jumping to another visit's appearance and pose.
             memory_inj = memory + (first_frame - memory[:, :, 0:1])
+        if args.memory_appearance:
+            memory_inj = appearance_reference(
+                memory_inj, first_frame, args.memory_appearance
+            )
         features = torch.tensor(
             [record["features"]], dtype=torch.float32, device=device
         )
