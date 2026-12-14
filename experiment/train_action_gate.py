@@ -33,7 +33,7 @@ from dcrm.experiments.provenance import save_json
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
 from dcrm.paths import SIMWAM_CHECKPOINT
 from dcrm.rollout.action import denoise_action, normalize_poses
-from dcrm.rfwm.injection.gate import SchemaGate, count_parameters
+from dcrm.rfwm.injection.gate import SchemaGate, count_parameters, preference_loss
 
 
 def log(message: str) -> None:
@@ -183,12 +183,9 @@ def main() -> None:
             out["log_var_base"] + e_base / var_base
         )
         # Paired preference: when the larger label strength won the scene, lambda has
-        # to clear the smaller one (and vice versa). It acts on the predicted
-        # strength, so unlike the video trainer this term is not a constant.
-        lam = out["strength"]
-        loss_pref = torch.mean(
-            prefer_high * torch.relu(label_low - lam + margin)
-            + (1.0 - prefer_high) * torch.relu(lam - label_high + margin)
+        # to clear the smaller one (and vice versa). Same objective as the video gate.
+        loss_pref = preference_loss(
+            out["strength"], err_a, err_b, label_low, label_high, margin
         )
         loss = args.var_weight * loss_var + args.pref_weight * loss_pref
         optimizer.zero_grad(set_to_none=True)

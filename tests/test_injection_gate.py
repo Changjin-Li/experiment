@@ -3,7 +3,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from dcrm.rollout.video import memory_guidance, sigma_schedule
-from dcrm.rfwm.injection.gate import SchemaGate, memory_initial_state
+from dcrm.rfwm.injection.gate import SchemaGate, memory_initial_state, preference_loss
 
 
 class _Scheduler:
@@ -97,3 +97,32 @@ def test_memory_guidance_mixes_at_the_current_noise_level():
     # half weight moves half way towards the target
     mixed = memory_guidance(memory, noise, 0.5)(state, 0.0, 0)
     assert torch.allclose(mixed, 0.5 * memory)
+
+
+def test_preference_loss_penalises_the_wrong_side_of_the_pair():
+    # the high label won the pair, so a strength below the low label is penalised
+    low_ok = preference_loss(
+        torch.tensor([0.3]), torch.tensor([0.5]), torch.tensor([0.2]), 0.1, 0.4
+    )
+    too_low = preference_loss(
+        torch.tensor([0.05]), torch.tensor([0.5]), torch.tensor([0.2]), 0.1, 0.4
+    )
+    assert float(low_ok) == 0.0
+    assert float(too_low) > 0.0
+    # and the other way round when the low label won
+    high_ok = preference_loss(
+        torch.tensor([0.1]), torch.tensor([0.2]), torch.tensor([0.5]), 0.1, 0.4
+    )
+    too_high = preference_loss(
+        torch.tensor([0.6]), torch.tensor([0.2]), torch.tensor([0.5]), 0.1, 0.4
+    )
+    assert float(high_ok) == 0.0
+    assert float(too_high) > 0.0
+
+
+def test_preference_loss_has_a_gradient_in_the_strength():
+    strength = torch.tensor([0.05], requires_grad=True)
+    loss = preference_loss(strength, torch.tensor([0.5]), torch.tensor([0.2]), 0.1, 0.4)
+    loss.backward()
+    # pushing the strength up reduces the loss
+    assert float(strength.grad) < 0.0

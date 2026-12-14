@@ -10,7 +10,7 @@ gradient (``--stage labels``):
 The heads are then fitted (``--stage fit``) with
 
     L_var  = log s2_hat + e / s2_hat                      (Gaussian NLL, zero mean)
-    L_pref = BCE((E_b - E_a) / tau, 1[E_a < E_b])         (paired preference)
+    L_pref = hinge on lambda against the better of the two labelled strengths
 
 and ``lambda = sigmoid(log s2_base - log s2_mem)`` is the inverse-variance weight
 of the memory against the conditioned model.  Finally ``delta`` is trained with
@@ -33,7 +33,12 @@ from dcrm.experiments.provenance import save_json
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig
 from dcrm.paths import SIMWAM_CHECKPOINT
 from dcrm.rollout.video import denoise_video
-from dcrm.rfwm.injection.gate import SchemaGate, count_parameters, memory_initial_state
+from dcrm.rfwm.injection.gate import (
+    SchemaGate,
+    count_parameters,
+    memory_initial_state,
+    preference_loss,
+)
 
 
 def log(message: str) -> None:
@@ -198,8 +203,14 @@ def main() -> None:
     e_base = torch.tensor([entry["e_base"] for _, entry in matched], device=device)
     err_a = torch.tensor([entry["errors"][0] for _, entry in matched], device=device)
     err_b = torch.tensor([entry["errors"][1] for _, entry in matched], device=device)
-    tau = float((err_a - err_b).abs().median().clamp_min(1e-3))
-    prefer_a = (err_a < err_b).float()
+    label_low, label_high = strengths[0], strengths[-1]
+    prefer_high = (err_b < err_a).float()
+    margin = 0.02
+    preference_info = {
+        "labels": [float(label_low), float(label_high)],
+        "margin": margin,
+        "prefer_high_fraction": round(float(prefer_high.mean()), 4),
+    }
     head_parameters = list(gate.trunk.parameters()) + list(gate.mem_head.parameters()) + list(
         gate.base_head.parameters()
     )
@@ -212,10 +223,11 @@ def main() -> None:
         loss_var = torch.mean(out["log_var_mem"] + e_mem / var_mem) + torch.mean(
             out["log_var_base"] + e_base / var_base
         )
-        logit = (err_b - err_a) / tau
-        loss_pref = -torch.mean(
-            prefer_a * torch.nn.functional.logsigmoid(logit)
-            + (1.0 - prefer_a) * torch.nn.functional.logsigmoid(-logit)
+        # Paired preference on the predicted strength: the labelled pair says which
+        # end of the strength range this scene wants, so lambda has to clear the
+        # other one. It acts on the prediction, so the term carries a gradient.
+        loss_pref = preference_loss(
+            out["strength"], err_a, err_b, label_low, label_high, margin
         )
         loss = args.var_weight * loss_var + args.pref_weight * loss_pref
         optimizer.zero_grad(set_to_none=True)
@@ -258,6 +270,7 @@ def main() -> None:
             "feature_names": payload["feature_names"],
             "config": vars(args),
             "history": history,
+            "preference": preference_info,
         },
         os.path.join(args.out, "gate.pt"),
     )
@@ -335,6 +348,7 @@ def main() -> None:
                     "feature_names": payload["feature_names"],
                     "config": vars(args),
                     "history": history,
+                    "preference": preference_info,
                 },
                 os.path.join(args.out, "gate.pt"),
             )
@@ -343,7 +357,7 @@ def main() -> None:
     summary = {
         "pairs": len(matched),
         "trainable_parameters": count_parameters(gate),
-        "tau": round(tau, 5),
+        "preference": preference_info,
         "strength_mean": round(float(strength.mean()), 4),
         "strength_std": round(float(strength.std()), 4),
         "strength_min": round(float(strength.min()), 4),

@@ -329,6 +329,11 @@ log-variances correlate 0.87 with the memory error and 0.33 with the base error.
   adds almost nothing and hurts on top of the low-pass. On the 56-place test set
   `guide@4` with a low-passed clip is 0.5863 against 0.6263 for the base model
   (-0.0400, se 0.0045, 53/56 wins), with or without plan retiming.
+- Full-data retraining: the bank supports 636 pairs over 318 places (was 310/155).
+  Two trainer defects are fixed on the way: the preference term was a constant
+  (no gradient) and the gate initialised `lambda` at the clamp instead of 0.2.
+  The retrained gate moves `gate@4` on the low-passed clip from 0.6118 to 0.6068
+  and leaves `guide@4` where it was (0.5869, -0.0394, se 0.0043, 53/56 wins).
 - Retired and removed from the tree: episodic / decision-conditioned memory, the
   alpha and video-bias gates, and the fixed-sigma initialisation without a
   learned correction.

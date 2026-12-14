@@ -85,7 +85,9 @@ class SchemaGate(nn.Module):
         init_strength = float(min(max(init_strength, _LAMBDA_MIN), _LAMBDA_MAX))
         logit = torch.log(torch.tensor(init_strength / (1.0 - init_strength)))
         with torch.no_grad():
-            self.mem_head.bias.fill_(float(logit))
+            # lambda = sigmoid(log_var_base - log_var_mem), so a negative memory
+            # log-variance is what raises the weight on the memory.
+            self.mem_head.bias.fill_(-float(logit))
             self.base_head.bias.zero_()
         if self.has_delta:
             nn.init.zeros_(self.to_channels.weight)
@@ -180,3 +182,26 @@ def memory_initial_state(
 
 def count_parameters(module: nn.Module) -> int:
     return int(sum(p.numel() for p in module.parameters() if p.requires_grad))
+
+
+def preference_loss(
+    strength: torch.Tensor,
+    error_low: torch.Tensor,
+    error_high: torch.Tensor,
+    label_low: float,
+    label_high: float,
+    margin: float = 0.02,
+) -> torch.Tensor:
+    """Paired preference between two labelled strengths, as a hinge on ``strength``.
+
+    ``error_low`` / ``error_high`` are the rollout errors measured at ``label_low``
+    and ``label_high``. When the higher strength won the pair the predicted
+    strength has to clear the lower label, and vice versa. The comparison is
+    between *labels*, so applying the penalty to the prediction is what gives the
+    term a gradient -- a loss written on the labels alone is a constant.
+    """
+    prefer_high = (error_high < error_low).to(strength.dtype)
+    return torch.mean(
+        prefer_high * torch.relu(label_low - strength + margin)
+        + (1.0 - prefer_high) * torch.relu(strength - label_high + margin)
+    )

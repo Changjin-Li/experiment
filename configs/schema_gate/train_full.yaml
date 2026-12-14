@@ -1,6 +1,6 @@
 # Full-scale training preset: all pairs the encoded bank supports.
-pairs: outputs/rfwm/data/schema_pairs_trainval_mem-trainval.json
-out: outputs/rfwm/results/schema_gate/train_full
+pairs: outputs/rfwm/data/schema_pairs_trainval_mem-trainval_full.json
+out: outputs/rfwm/results/schema_gate/train_all
 labels: ""
 stage: all
 rollout_steps: 2

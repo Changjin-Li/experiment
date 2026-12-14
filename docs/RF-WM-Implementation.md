@@ -95,7 +95,9 @@ sharper estimator than that prior, which is why the prior-based formula asked fo
 Both log-variances are predicted per scene from the descriptor of section 2, so
 `lambda` is an output of the gate, not a hyper-parameter. It is clipped to
 `[0.02, 0.5]` (the measured optimum never exceeded 0.4) and the heads are
-initialised to `lambda = 0.2`, inside the empirically useful range.
+initialised to `lambda = 0.2`, inside the empirically useful range. (Until this
+round the offset sat on the wrong head, so the initial `lambda` was clamped at
+0.5; the unit test caught it once torch was available.)
 
 `delta` is a low-rank spatio-temporal correction produced by a second head. It is
 deliberately low-frequency: a `4 x 6` code is trilinearly upsampled to the latent
@@ -122,14 +124,19 @@ purpose:
 ```text
 L_var  = mean(log s2_mem + e_mem / s2_mem) + mean(log s2_base + e_base / s2_base)
          (Gaussian negative log-likelihood with zero mean, Nix & Weigend 1994)
-L_pref = BCE((E_b - E_a) / tau, 1[E_a < E_b])
+L_pref = mean(prefer_high * relu(label_low - lambda + margin)
+             + (1 - prefer_high) * relu(lambda - label_high + margin))
          (paired preference; the pair shares the noise sample, so the scene
           difficulty cancels and only the ordering of the two strengths matters)
 ```
 
 `L_var` gives `lambda` its decision-theoretic meaning; `L_pref` corrects the
-analytic formula against the real, non-Gaussian error curve. `tau` is the median
-`|E_a - E_b|` over the training pairs.
+analytic formula against the real, non-Gaussian error curve. `prefer_high` is
+`E_b < E_a` on the labels, and the hinge acts on the *predicted* strength, so the
+term has a gradient. Until this round the term was written as
+`BCE((E_b - E_a) / tau, 1[E_a < E_b])`, i.e. on the labels alone, which is a
+constant: the logged `pref` loss never moved and no gradient ever reached the
+heads. Both trainers now share `dcrm.rfwm.injection.gate.preference_loss`.
 
 Finally `delta` is trained with the differentiable rollout loss at the predicted
 strength:
@@ -497,6 +504,46 @@ and it is a single function of the clip and the current frame.
 python scripts/eval_schema_init.py --config configs/schema_gate/eval.yaml \
   --memory-appearance lowpass4 --decoded-metrics 0
 ```
+
+### Full-data retraining
+
+The bank now holds 759 encoded clips, so rebuilding the pairs yields **636 pairs
+over 318 places** (the previous presets trained on 310 pairs of 155 places).
+Two trainer defects surfaced while doing it and are fixed:
+
+* the preference term was `BCE((E_b - E_a) / tau, 1[E_a < E_b])`, written on the
+  labels only, so it was a constant (logged `pref` never moved, no gradient);
+  `dcrm.rfwm.injection.gate.preference_loss` is the hinge on the predicted
+  strength, shared with the action trainer;
+* `SchemaGate` initialised the log-variance offset on the wrong head, so the
+  initial `lambda` clamped at 0.5 instead of the intended 0.2.
+
+Retraining on the full set (`configs/schema_gate/train_full.yaml`, heads 800
+epochs, delta 3 epochs): `lambda` mean 0.307 +/- 0.052 on trainval (range
+0.079-0.5), log-variance correlation with the realised errors 0.944 (memory) and
+0.924 (base), delta loss 0.297. The test-set comparison against the 310-pair gate
+(all runs share `base@4` = 0.6263):
+
+| memory pipeline | `gate@4` | vs base | `guide@4` | vs base | old gate `guide@4` |
+|:--|--:|--:|--:|--:|--:|
+| released clip | 0.6175 | -0.0088 (se 0.0147, 23/56) | 0.6122 | -0.0141 (se 0.0055, 34/56) | 0.6123 |
+| low-passed clip | 0.6068 | -0.0195 (se 0.0142, 28/56) | **0.5869** | **-0.0394** (se 0.0043, 53/56) | 0.5863 |
+| plan-retimed clip | 0.6132 | -0.0131 (se 0.0143, 30/56) | 0.6105 | -0.0158 (se 0.0052, 41/56) | 0.6096 |
+| retimed + low-passed | 0.6067 | -0.0197 (se 0.0142, 33/56) | 0.5880 | -0.0383 (se 0.0041, 54/56) | 0.5868 |
+
+- **The retraining moves the start state a little and the guided rollout not at
+  all**: `gate@4` on the low-passed clip improves 0.6118 -> 0.6068, while
+  `guide@4` stays where it was (within one standard error everywhere). The start
+  state is still a coin flip against the base model (28 wins / 28 losses), and
+  the best configuration is still step-wise guidance over a low-passed clip.
+- **The gate's spread widened and its ordering got weaker**: on the test pairs
+  `lambda` mean 0.283, range 0.125-0.5, correlation -0.13 with the realised memory
+  error (the 310-pair gate: 0.295, 0.205-0.377, -0.44). The extra training pairs
+  come from the same trainval split while the test memories are cross-split, so
+  the head has learned more trainval-specific spread that does not transfer.
+- **Most of the wall clock of a training run is the delta stage** (3 epochs x 636
+  pairs of differentiable rollout, ~210 s per epoch); the labels stage is ~5 min
+  and is cached in `labels.jsonl`, so `--stage fit` can reuse it.
 
 ## 7. Falsification
 
