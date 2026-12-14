@@ -11,15 +11,11 @@ from __future__ import annotations
 import argparse
 import multiprocessing as mp
 import os
-import sys
 import time
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-
-from dcrm.paths import NAVSIM_DATA_ROOT, NAVSIM_METRIC_CACHE
-from scripts.score_official_pdm import navtest_log_names, token_to_log
+from dcrm.data.navtest import navtest_log_names, token_to_log
+from dcrm.paths import NAVSIM_DATA_ROOT, NAVSIM_METRIC_CACHE, NAVSIM_V1_ROOT
 
 _PROCESSOR = None
 _META = None
@@ -90,7 +86,7 @@ def main() -> None:
     args = parser.parse_args()
 
     scene_cfg = os.path.join(
-        PROJECT_ROOT, "third_party", "SimWAM", "navsim", "navsim", "planning", "script", "config"
+        NAVSIM_V1_ROOT, "navsim", "planning", "script", "config"
     )
     scene_filter = os.path.join(
         scene_cfg, "common", "train_test_split", "scene_filter", f"{args.split_name}.yaml"

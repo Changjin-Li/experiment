@@ -79,7 +79,7 @@ QuotedDumper.add_representer(
 
 out, chunks, simwam, data, repo = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 sys.path.insert(0, repo)
-from scripts.score_official_pdm import navtest_log_names, token_to_log
+from dcrm.data.navtest import navtest_log_names, token_to_log
 
 cfg = os.path.join(simwam, "navsim", "navsim", "planning", "script", "config")
 scene_filter = os.path.join(cfg, "common", "train_test_split", "scene_filter", "navtest.yaml")

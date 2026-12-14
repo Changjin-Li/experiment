@@ -31,14 +31,10 @@ import collections
 import json
 import math
 import os
-import sys
 import time
 from pathlib import Path
 
 import numpy as np
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
 
 from dcrm.data import devkit
 from dcrm.paths import NAVSIM_DATA_ROOT, RFWM_DATA, clip_index_path, place_index_path
@@ -385,8 +381,8 @@ def _index_split(split: str) -> str:
 def _official_tokens(args: argparse.Namespace) -> list[str]:
     if args.tokens:
         return list(json.load(open(args.tokens, encoding="utf-8"))["tokens"])
+    from dcrm.data.navtest import navtest_log_names, token_to_log
     from dcrm.paths import SIMWAM_ROOT
-    from scripts.score_official_pdm import navtest_log_names, token_to_log
 
     cfg = os.path.join(SIMWAM_ROOT, "navsim", "navsim", "planning", "script", "config")
     scene_filter = os.path.join(

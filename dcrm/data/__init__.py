@@ -1,5 +1,6 @@
 """Dataset interfaces for NAVSIM v1 and v2 experiments."""
 
+from dcrm.data.clip_index import clip_entries, clip_track, load_index
 from dcrm.data.devkit import (
     NavsimVersion,
     SplitSpec,
@@ -38,11 +39,14 @@ __all__ = [
     "SplitSpec",
     "V1_METRIC_NAMES",
     "V2_METRIC_NAMES",
+    "clip_entries",
+    "clip_track",
     "dedupe_frames",
     "detect_layout",
     "devkit_root",
     "frame_views",
     "load_devkit",
+    "load_index",
     "load_scene_filter",
     "make_metric_cache_loader",
     "make_scene_filter",

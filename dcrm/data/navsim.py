@@ -10,15 +10,10 @@ from __future__ import annotations
 
 import os
 import pickle
-import sys
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Iterator, Sequence
 
 import numpy as np
-
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-if _PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, _PROJECT_ROOT)
 
 from dcrm import paths
 from dcrm.data.devkit import (

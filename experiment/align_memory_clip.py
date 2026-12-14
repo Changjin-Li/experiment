@@ -26,22 +26,17 @@ import argparse
 import json
 import math
 import os
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-
+from dcrm.data.clip_index import clip_entries, clip_track, load_index
 from dcrm.rfwm.injection.geometry import (
     camera_intrinsics,
     constant_velocity_track as straight_track,
     ground_homography,
-    relative_track,
     retime_schedule,
     sample_pose,
 )
@@ -49,32 +44,6 @@ from dcrm.rfwm.injection.geometry import (
 
 def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
-
-
-def load_index(path: str):
-    raw = json.load(open(path, "r", encoding="utf-8"))
-    positions = {}
-    for log_name, entries in raw.items():
-        for k, entry in enumerate(entries):
-            positions[(log_name, str(entry["token"]))] = k
-    return raw, positions
-
-
-def clip_entries(raw: dict, positions: dict, log_name: str, token: str, count: int):
-    k = positions[(log_name, str(token))]
-    entries = raw[log_name][k : k + count]
-    if len(entries) < count:
-        raise IndexError(f"clip {log_name}/{token} has only {len(entries)} frames")
-    return entries
-
-
-def clip_track(entries: list[dict]) -> np.ndarray:
-    """Track of one clip from its index entries (timestamp, pose, ego speed)."""
-    return relative_track(
-        yaw=[entry["pose"][2] for entry in entries],
-        speed=[float(np.hypot(entry["ego"][0], entry["ego"][1])) for entry in entries],
-        timestamps=[entry["ts"] / 1e6 for entry in entries],
-    )
 
 
 def constant_velocity_track(entries: list[dict]) -> np.ndarray:

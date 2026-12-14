@@ -19,21 +19,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 import time
-from pathlib import Path
 
 import numpy as np
 import torch
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-
+from dcrm.data.clip_index import clip_entries, clip_track, load_index
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
 from dcrm.paths import SIMWAM_CHECKPOINT
 from dcrm.rfwm.injection.geometry import ego_to_track
 from dcrm.rollout.action import denoise_action, denormalize_action
-from experiment.align_memory_clip import clip_entries, clip_track, load_index
 
 
 def log(message: str) -> None:
