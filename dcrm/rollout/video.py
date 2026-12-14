@@ -10,7 +10,7 @@ inference grid is expressed in the scheduler's own ``u`` parametrisation
 
 from __future__ import annotations
 
-from typing import Tuple
+from typing import Callable, Optional, Tuple
 
 import torch
 
@@ -98,6 +98,25 @@ def predict_velocity(
     return ve.post_dit(tokens, pre)
 
 
+def memory_guidance(
+    memory: torch.Tensor, noise: torch.Tensor, weight: float
+) -> Callable[[torch.Tensor, float, int], torch.Tensor]:
+    """Step hook that re-applies the memory prior after every Euler step.
+
+    The same mixing rule as the start state, ``lambda * memory + (1 - lambda) *
+    noise``, but expressed at the *current* noise level and applied to the state
+    the integrator is holding, ``x <- x + weight * ((1 - sigma) m + sigma eps - x)``.
+    A start state at ``sigma = 1 - lambda`` is largely overwritten by four Euler
+    steps; re-applying it keeps the prior alive to the end of the schedule, which
+    is where the measured gain is (see ``docs/RF-WM-Implementation.md``).
+    """
+    def hook(latents: torch.Tensor, sigma_after: float, _index: int) -> torch.Tensor:
+        target = (1.0 - sigma_after) * memory + sigma_after * noise
+        return latents + weight * (target - latents)
+
+    return hook
+
+
 def denoise_video(
     model,
     latents: torch.Tensor,
@@ -106,13 +125,24 @@ def denoise_video(
     context: torch.Tensor,
     context_mask: torch.Tensor,
     first_frame: torch.Tensor,
+    step_hook: Optional[Callable[[torch.Tensor, float, int], torch.Tensor]] = None,
 ) -> torch.Tensor:
-    """Run ``steps`` Euler steps from ``start_sigma`` and pin frame 0 every step."""
+    """Run ``steps`` Euler steps from ``start_sigma`` and pin frame 0 every step.
+
+    ``step_hook(state, sigma_after, index)`` may rewrite the state after each step;
+    it is how the diagnostics pull the rollout toward a known future (or toward the
+    remembered clip) during the *whole* trajectory instead of only at the start.
+    """
     sigmas, _, deltas = sigma_schedule(
         model, start_sigma, steps, latents.device, latents.dtype
     )
-    for sigma, delta in zip(sigmas, deltas):
+    for index, (sigma, delta) in enumerate(zip(sigmas, deltas)):
         velocity = predict_velocity(model, latents, float(sigma), context, context_mask)
         latents = model.infer_video_scheduler.step(velocity, delta, latents)
+        latents = latents.clone()
         latents[:, :, 0:1] = first_frame
+        if step_hook is not None:
+            latents = step_hook(latents, float(sigmas[index] + delta), index)
+            latents = latents.clone()
+            latents[:, :, 0:1] = first_frame
     return latents

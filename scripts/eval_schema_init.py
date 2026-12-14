@@ -5,9 +5,12 @@ Conditions share the record, the seed and therefore the noise sample:
 * ``base@K``     -- plain sampling from Gaussian noise, K steps (the reference);
 * ``fixed{s}@K`` -- raw memory clip at a fixed noise level ``s`` (no learned part);
 * ``gate@K``     -- ``x = lambda (m + delta) + (1 - lambda) eps`` with the learned
-  strength ``lambda`` and correction ``delta``.
+  strength ``lambda`` and correction ``delta``;
+* ``guide@K``    -- the same ``lambda`` re-applied after every Euler step instead
+  of only at the start state (``dcrm.rollout.video.memory_guidance``).
 
-``gate`` vs ``fixed`` isolates what the gate learns; ``gate`` vs ``base`` is the
+``gate`` vs ``fixed`` isolates what the gate learns; ``guide`` vs ``gate`` the
+delivery mechanism (start state versus step-wise); both against ``base`` are the
 claim under test.  Metrics are latent fidelity plus decoded-frame PSNR / SSIM and
 a flow-warp consistency proxy.  A split-conformal block reports how often the
 memory rollout stays within ``epsilon`` of the base error with confidence
@@ -43,7 +46,7 @@ from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig
 from dcrm.paths import SIMWAM_CHECKPOINT
 from dcrm.rfwm.familiarity.conformal import empirical_coverage, split_conformal_threshold
 from dcrm.rfwm.injection.gate import SchemaGate, memory_initial_state
-from dcrm.rollout.video import denoise_video
+from dcrm.rollout.video import denoise_video, memory_guidance
 
 
 def log(message: str) -> None:
@@ -61,6 +64,7 @@ def build_conditions(steps: list[int], fixed_sigmas: list[float]) -> list[dict]:
     for step in steps:
         conditions.append({"name": f"base@{step}", "kind": "base", "steps": step})
         conditions.append({"name": f"gate@{step}", "kind": "gate", "steps": step})
+        conditions.append({"name": f"guide@{step}", "kind": "guide", "steps": step})
         for sigma in fixed_sigmas:
             conditions.append(
                 {
@@ -195,6 +199,7 @@ def main() -> None:
             name = condition["name"]
             start = time.time()
             with torch.no_grad():
+                hook = None
                 if condition["kind"] == "base":
                     state, sigma = noise.clone(), 1.0
                 elif condition["kind"] == "fixed":
@@ -202,13 +207,23 @@ def main() -> None:
                     state = (1.0 - sigma) * memory_inj + sigma * noise
                     state = state.clone()
                     state[:, :, 0:1] = first_frame
+                elif condition["kind"] == "guide":
+                    state, sigma = noise.clone(), 1.0
+                    hook = memory_guidance(memory_inj, noise, strength)
                 else:
                     state = memory_initial_state(
                         memory_inj, gate_out["delta"], gate_out["strength"], first_frame, noise
                     )
                     sigma = 1.0 - strength
                 latents = denoise_video(
-                    model, state, sigma, condition["steps"], context_r, mask_r, first_frame
+                    model,
+                    state,
+                    sigma,
+                    condition["steps"],
+                    context_r,
+                    mask_r,
+                    first_frame,
+                    step_hook=hook,
                 )
             latency = time.time() - start
             metrics = {
@@ -258,6 +273,12 @@ def main() -> None:
     for step in steps:
         summary["paired"][f"gate@{step}_vs_base@{step}"] = paired(
             f"gate@{step}", f"base@{step}"
+        )
+        summary["paired"][f"guide@{step}_vs_base@{step}"] = paired(
+            f"guide@{step}", f"base@{step}"
+        )
+        summary["paired"][f"guide@{step}_vs_gate@{step}"] = paired(
+            f"guide@{step}", f"gate@{step}"
         )
         for sigma in fixed_sigmas:
             summary["paired"][f"gate@{step}_vs_fixed{sigma}@{step}"] = paired(

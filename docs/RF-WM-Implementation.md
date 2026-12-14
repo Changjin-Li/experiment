@@ -17,8 +17,9 @@ imagination from a remembered clip instead of from pure noise. Everything else
 | `rfwm/route/matcher.py` | grid fallback + Viterbi lane matcher | `grid_place_id`, `match_poses_grid`, `viterbi` |
 | `rfwm/injection/features.py` | 10-D static schema descriptor | `FEATURE_NAMES`, `feature_vector`, `place_consistency` |
 | `rfwm/injection/gate.py` | static features -> (strength, correction) | `SchemaGate`, `memory_initial_state` |
+| `rfwm/injection/geometry.py` | ego tracks, arc-length retiming, road-plane homography | `relative_track`, `retime_schedule`, `ground_homography` |
 | `rfwm/familiarity/conformal.py` | split-conformal risk control | `split_conformal_threshold`, `empirical_coverage` |
-| `rollout/video.py` | frozen DiT forward, partially noised schedule | `predict_velocity`, `sigma_schedule`, `denoise_video` |
+| `rollout/video.py` | frozen DiT forward, partially noised schedule, step-wise memory guidance | `predict_velocity`, `sigma_schedule`, `denoise_video`, `memory_guidance` |
 | `rollout/joint.py` | video + action rollout with a video initial state | `denoise_joint` |
 | `host/simwam.py` | frozen SimWAM load, conditioning, preprocessing | `SimWAMHost`, `SimWAMHostConfig` |
 
@@ -150,8 +151,10 @@ sample:
 | `base@K` | pure noise, `K` steps (the reference) |
 | `fixed{s}@K` | raw memory at noise level `s`, no learned part |
 | `gate@K` | `lambda (m + delta) + (1 - lambda) eps` from the gate |
+| `guide@K` | pure noise, but the gate's `lambda` re-applied after every Euler step |
 
-`gate` vs `fixed` isolates what the gate learns; `gate` vs `base` is the claim.
+`gate` vs `fixed` isolates what the gate learns; `guide` vs `gate` the delivery
+mechanism (start state versus per-step); each against `base` is the claim.
 Reported: latent rel-L2 and cosine over frames `>= 1`, decoded last-frame PSNR /
 SSIM, temporal difference, flow-warp error and latency. The summary also
 contains the strength distribution, its correlation with the realised memory
@@ -229,6 +232,40 @@ the prior with the model's own error.
   part of the ordering does not transfer. More pairs and a finer strength grid
   are the next levers.
 
+### Step-wise delivery of the same gate (56 test places, 4 steps)
+
+The diagnostic below shows that a start state at `sigma = 1 - lambda` is largely
+overwritten by four Euler steps. `dcrm.rollout.video.memory_guidance` re-applies
+the same `lambda` after every step, and `eval_schema_init.py` reports it as
+`guide@K`:
+
+| condition | rel-L2 | paired delta vs base | wins |
+|:--|--:|--:|--:|
+| `base@4` | 0.6263 | - | - |
+| `gate@4` (start state) | 0.6208 | -0.0055 (se 0.0113) | 26/56 |
+| `guide@4` (per step, gate `lambda`) | **0.6123** | **-0.0140** (se 0.0058) | 33/56 |
+
+`guide` also beats `gate` by -0.0085 (se 0.0066, 41/56 wins) on the same records
+and seeds, so the delivery change alone is worth more than the gate's start-state
+gain: it is now the strongest condition on the test set, and the only one whose
+improvement over the base model is 2.4 standard errors wide. The command is the
+existing pipeline one (`python scripts/eval_schema_init.py --config
+configs/schema_gate/eval.yaml`); `guide@K` is part of every run.
+
+The same run on the **plan-retimed** bank (the 56 memory clips of the test pairs
+retimed onto each target's own planner waypoints, `experiment/align_memory_clip.py
+--target plan`) shows the two changes compose:
+
+| bank | `base@4` | `gate@4` | vs base | `guide@4` | vs base |
+|:--|--:|--:|--:|--:|--:|
+| released bank | 0.6263 | 0.6208 | -0.0055 (se 0.0113) | 0.6123 | -0.0140 (se 0.0058) |
+| plan-retimed bank | 0.6263 | 0.6127 | -0.0136 (se 0.0108) | **0.6096** | **-0.0167** (se 0.0053, 38/56 wins) |
+
+`base@4` is bit-identical across the two runs, so the difference is the bank and
+not the sampler. Retiming more than doubles the gate's start-state gain
+(-0.0055 -> -0.0136) and takes the guided condition to -0.0167, the best number
+on the test set, at 3.2 standard errors from the base model.
+
 ### Strength sweep (fixed lambda, 56 test places, 4 steps, proprio + anchor)
 
 | lambda | 0 (base) | 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
@@ -243,6 +280,162 @@ respectively. That is the ceiling a gate can reach; the argmin correlates only
 -0.21 with exposure and -0.24 with the memory error, so the static descriptor
 explains a small part of the per-record optimum. Alignment residuals
 (`dpos`, `dyaw`, `speed_ratio`) are the missing features.
+
+### Mechanism diagnostic (P0): the memory clip, not the injection, is the limit
+
+310 trainval pairs, 4 Euler steps, anchored memory, one noise sample per pair
+(`experiment/diag_memory_mechanism.py`, `outputs/rfwm/results/diag_memory/`).
+Error is the per-frame normalised squared error over the two future latent
+frames the bank stores (9 pixel frames compress to 3 latent frames), and the
+delta column is the paired difference against the base rollout.
+
+| condition | f1 | f2 | mean | paired delta | se | wins |
+|:--|--:|--:|--:|--:|--:|--:|
+| memory, no rollout | 0.806 | 0.897 | 0.851 | +0.457 | 0.012 | 0/310 |
+| base (pure noise, 4 steps) | 0.351 | 0.439 | 0.395 | - | - | - |
+| inject `lambda=0.2` | 0.348 | 0.453 | 0.401 | +0.006 | 0.004 | 159/310 |
+| inject `lambda=0.4` | 0.381 | 0.514 | 0.447 | +0.052 | 0.007 | 108/310 |
+| guide to the real future, w=0.25 | 0.171 | 0.208 | 0.190 | **-0.205** | 0.003 | 310/310 |
+| guide to the real future, w=0.5 | 0.064 | 0.074 | 0.069 | **-0.326** | 0.005 | 310/310 |
+| guide to the memory, w=0.25 | 0.326 | 0.412 | 0.369 | **-0.026** | 0.003 | 229/310 |
+| guide to the memory, w=0.5 | 0.411 | 0.507 | 0.459 | +0.064 | 0.006 | 72/310 |
+
+Readings:
+
+- **The mechanism is not the bottleneck.** Pulling the latent toward the true
+  future after every Euler step reaches 0.069, 5.7x below the base rollout, so
+  the sampler can express a much stronger memory prior than a scalar start state.
+- **The scalar start state is washed out.** `lambda=0.2` is neutral and
+  `lambda=0.4` is worse, even though the same `lambda` as a step-wise guide helps:
+  four Euler steps overwrite most of the initial state.
+- **The memory clip is the bottleneck.** The same step-wise mechanism fed the real
+  memory only reaches 0.369 (-0.026, 229/310, 6.6% relative); at w=0.5, where the
+  guide dominates, it is worse than the base. The gain tracks the memory error
+  (Spearman +0.62 with `e_mem`): the best-memory quartile gains -0.057
+  (0.305 vs 0.362), the worst quartile +0.008, i.e. nothing.
+- **No late-frame headroom.** The memory's error grows more slowly than the
+  base's (f1 0.806 -> f2 0.897 against 0.351 -> 0.439), but it is uniformly about
+  2x worse, so "a scalar lambda dilutes the late frames" is not what holds the
+  method back. The bank only has 2 future latent frames, so this split is coarse.
+
+Next lever is therefore the memory itself -- retime/re-project the clip onto the
+predicted route (the action plan gives the geometry), or average several visits
+(the current bank stores only 2 encoded visits per place) -- and step-wise
+guidance is the delivery mechanism to use once the clip is good.
+
+### P1: retiming and re-projection of the memory clip
+
+`experiment/align_memory_clip.py` undoes the two geometric differences between a
+remembered visit and the current one, without touching the frozen model:
+
+* **retime** -- resample the clip along its own arc length so memory frame `j`
+  covers the distance the target covers at `j` (the two traversals otherwise
+  differ by several metres of progress inside the same 4 s);
+* **re-project** -- warp the road part of the retimed frame through the
+  ground-plane homography induced by the two camera poses (nuScenes `CAM_FRONT`
+  intrinsics, camera height 1.7 m); pixels above the horizon keep the retimed
+  frame, because a homography is only valid for the plane.
+
+The reference geometry comes either from the target's real future (`--target
+true`, an oracle) or from constant-velocity extrapolation of the current speed
+(`--target constvel`, no future information). Statistics: 310 trainval memory
+clips, 9 frames, same pairs and seeds as P0.
+
+Pixel-level alignment (decoded frames, error normalised by the target's energy):
+
+| variant | error | vs raw | wins | error with appearance matched | vs raw |
+|:--|--:|--:|--:|--:|--:|
+| raw memory | 0.164 | - | - | 0.115 | - |
+| retime | 0.149 | **-0.0149** (se 0.0012) | 289/310 | 0.103 | **-0.0120** |
+| re-project | 0.165 | +0.0012 | 141/310 | 0.116 | +0.0008 |
+| retime + re-project | 0.150 | -0.0137 | 259/310 | 0.104 | -0.0111 |
+
+Latent-level diagnostic (same frozen model, 4 steps, 310 pairs, one noise sample
+per pair; `guard` = paired difference against the raw bank, gain = against the
+base rollout):
+
+| bank | memory error | vs raw | inject `lambda=0.2` gain | guide `w=0.25` gain | guide vs raw |
+|:--|--:|--:|--:|--:|--:|
+| raw | 0.8513 | - | +0.0057 | -0.0259 | - |
+| retime, oracle | 0.8424 | -0.0089 (se 0.0082, 178/310) | -0.0091 | -0.0320 | -0.0061 (se 0.0022) |
+| retime + re-project, oracle | **0.8351** | **-0.0162** (se 0.0075, 172/310) | **-0.0118** | **-0.0334** | **-0.0075** (se 0.0022, 174/310) |
+| retime, constant velocity | 0.8619 | +0.0105 | -0.0035 | -0.0277 | -0.0018 (se 0.0018) |
+
+Readings:
+
+- **Retiming works, and it is free**: it needs no model at inference and 9.1% of
+  the pixel error disappears, still 10% after removing the appearance gap.
+  Paired over 310 clips it wins 289 times, so this is not tuning noise.
+- **Re-projection alone is useless, on top of retiming it is small**: a homography
+  can only move pixels that the memory frame already contains. When the two
+  traversals are metres apart along the road, the road the target sees is simply
+  not in the remembered frame, so `warp` alone does nothing (+0.0012); after
+  retiming has picked the right frame the residual pose error is already only
+  1-2 pixels, and warping recovers a further 0.9% of the latent error.
+- **The start-pose offset is already negligible**: the grid-place matcher starts
+  the two visits within 0.13 m / 0.9 deg (p90 0.35 m / 0.9 deg), which is why the
+  spatial half of the alignment buys so little.
+- **Geometry is only ~15% of the memory error**: even with the target's real
+  future as the reference, the pixel error falls from 0.164 to 0.150. The rest is
+  appearance (different time of day, exposure, white balance) and dynamic objects,
+  which no geometric transform can remove. At the latent level this shows up as
+  the memory error staying ~2x the base rollout.
+- **The reference geometry has to be the plan**: constant-velocity extrapolation
+  makes the clip *worse* (+0.0105); oracle retiming halves the picture. At
+  inference the planner's own 8 waypoints are the natural reference, which is the
+  next experiment (plan-guided retiming) rather than a constant-speed guess.
+
+Delivery: with the aligned bank the start-state injection stops being harmful
+(+0.0057 -> -0.0118) and the step-wise guidance gain grows from 0.0259 to 0.0334
+(29% more), but both are still small compared with what the oracle future reaches
+in P0 (0.326). The remaining lever is not the geometry of the clip; it is the
+appearance gap and the fact that the bank stores only two visits per place.
+
+### P1b: plan-guided retiming (the deployable version)
+
+P1 needs the target's real future, which does not exist at inference. The
+released planner's own 8 waypoints do, so `experiment/plan_target_tracks.py` runs
+the base planner (`strength=0`, official 20 steps, seed 0, cached prompt) once per
+pair and stores its plan in the clip frame. The plan is a good geometry
+reference: over 310 trainval pairs its endpoint is 1.61 m (median, p90 3.65) from
+the real endpoint after travelling 32.2 m, with a 0.011 rad heading error --
+against constant velocity, which ignores the turn entirely.
+
+| bank | memory | vs raw | wins | inject `lambda=0.2` gain | guide `w=0.25` gain | guide vs raw |
+|:--|--:|--:|--:|--:|--:|--:|
+| raw | 0.8513 | - | - | +0.0057 | -0.0259 | - |
+| retime, oracle | 0.8424 | -0.0089 | 178/310 | -0.0091 | -0.0320 | -0.0061 (se 0.0022) |
+| retime + warp, oracle | 0.8351 | -0.0162 | 172/310 | -0.0118 | -0.0334 | -0.0075 (se 0.0022) |
+| retime, constant velocity | 0.8619 | +0.0105 | 152/310 | -0.0035 | -0.0277 | -0.0018 |
+| **retime, planner** | 0.8434 | **-0.0080** | 191/310 | -0.0059 | **-0.0292** | -0.0033 (se 0.0018, 153/310) |
+| **retime + warp, planner** | 0.8417 | **-0.0097** | 157/310 | -0.0069 | **-0.0287** | -0.0028 (se 0.0017) |
+
+- **The plan is worth almost as much as the oracle**: it recovers 90% of the
+  oracle's retiming gain on the memory error (-0.0080 of -0.0089) and 54-60% of
+  the gain on the guided rollout, where constant velocity recovers nothing.
+- **Deployable numbers**: the guided gain goes from -0.0259 to -0.0292 (13%
+  stronger), the memory error drops 0.9%, and the start-state injection is still
+  slightly negative (-0.0059 vs +0.0057 raw). Pixel error agrees: plan-guided
+  retiming is -0.0141 (284/310 wins) against oracle -0.0149.
+- **Re-projection on top is not worth wiring up**: with the plan it moves the
+  memory error a little (-0.0097 vs -0.0080) but not the guided rollout
+  (-0.0028 vs -0.0033). Retiming alone is the mechanism to keep.
+- **The size of the win is set by the geometry share**: even the oracle ceiling is
+  a 29% stronger guidance gain, because 85% of the memory mismatch is appearance
+  and dynamics, not pose. Closing the rest needs the appearance side (per-channel
+  moment matching, low-frequency-only injection) and more than two memories per
+  place, not a better warp.
+
+```bash
+python experiment/plan_target_tracks.py --pairs outputs/rfwm/data/schema_pairs_trainval_mem-trainval.json \
+  --index outputs/clip_index_trainval.json --out outputs/rfwm/data/plan_tracks_trainval.json
+python experiment/align_memory_clip.py --stage both --target plan \
+  --plan-tracks outputs/rfwm/data/plan_tracks_trainval.json --variants retime \
+  --bank-out outputs/rfwm/data/schema_bank_aligned/plan --pairs-out outputs/rfwm/data
+python experiment/diag_memory_mechanism.py --pairs outputs/rfwm/data/schema_pairs_trainval_mem-trainval_retime_plan.json \
+  --out outputs/rfwm/results/diag_memory/retime_plan --limit 310 --conditions inject,guide_mem
+python experiment/compare_diag_runs.py --runs raw=<raw>/rows.jsonl plan=<plan>/rows.jsonl
+```
 
 ## 7. Falsification
 

@@ -2,7 +2,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from dcrm.rollout.video import sigma_schedule
+from dcrm.rollout.video import memory_guidance, sigma_schedule
 from dcrm.rfwm.injection.gate import SchemaGate, memory_initial_state
 
 
@@ -81,3 +81,19 @@ def test_full_noise_schedule_matches_the_base_model_grid():
     sigmas, _, _ = sigma_schedule(_Model(), 1.0, 3, torch.device("cpu"), torch.float32)
     assert sigmas[0].item() == pytest.approx(1.0, abs=1e-6)
     assert sigmas[-1].item() > 0.0
+
+
+def test_memory_guidance_mixes_at_the_current_noise_level():
+    memory = torch.ones(1, 4, 3, 2, 2)
+    noise = torch.zeros_like(memory)
+    state = torch.zeros_like(memory)
+    # weight 0 leaves the integrator's state untouched
+    assert torch.allclose(memory_guidance(memory, noise, 0.0)(state, 0.0, 0), state)
+    # weight 1 replaces it by the target estimate
+    assert torch.allclose(memory_guidance(memory, noise, 1.0)(state, 0.0, 0), memory)
+    assert torch.allclose(
+        memory_guidance(memory, noise, 1.0)(state, 0.5, 0), 0.5 * memory
+    )
+    # half weight moves half way towards the target
+    mixed = memory_guidance(memory, noise, 0.5)(state, 0.0, 0)
+    assert torch.allclose(mixed, 0.5 * memory)

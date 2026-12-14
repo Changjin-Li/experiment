@@ -16,7 +16,10 @@ strength and a low-rank memory correction, and the frozen world model starts its
 rollout from `lambda (m + delta) + (1 - lambda) eps` instead of pure noise, with
 `lambda = 1 / (1 + s^2)` derived from the predicted memory error. The current
 frame is still pinned as latent frame 0, so the gate only supplies the future
-prior.
+prior. The same strength can be re-applied after every Euler step
+(`memory_guidance`) instead of only at the start state, and the remembered clip is
+retimed onto the planner's own route before it is used; both are measured in
+`docs/RF-WM-Implementation.md`.
 
 ## Repository layout
 
@@ -247,10 +250,10 @@ seed 0, same frame and 8-D ego state), so a gated scene differs from the base ru
 only in the start state.
 
 ```bash
-python scripts/build_action_pairs.py --mode eval --split navtest ...   # 11,273 scenes with a memory
-python scripts/build_action_pairs.py --mode train --split trainval ... # 1,274 pairs
-python scripts/train_action_gate.py --pairs ... --out outputs/rfwm/results/action_gate/train
-python scripts/eval_action_gate_pdm.py --pairs ... --checkpoint ... --out ...
+python experiment/build_action_pairs.py --mode eval --split navtest ...  # 11,273 scenes with a memory
+python experiment/build_action_pairs.py --mode train --split trainval ... # 1,274 pairs
+python experiment/train_action_gate.py --pairs ... --out outputs/rfwm/results/action_gate/train
+python experiment/eval_action_gate_pdm.py --pairs ... --checkpoint ... --out ...
 python scripts/score_official_pdm.py --eval-dir ...
 python scripts/compare_pdm_rows.py --left <gate> --right outputs/official_eval/navtest
 ```
@@ -286,11 +289,39 @@ log-variances correlate 0.87 with the memory error and 0.33 with the base error.
   schema descriptor, split-conformal risk control.
 - Memory initialisation: `dcrm/rfwm/injection/gate.py` maps 10 place-level
   static features to an injection strength and a low-rank latent correction;
-  `dcrm/rollout/video.py` runs the frozen DiT from the resulting noise level.
+  `dcrm/rollout/video.py` runs the frozen DiT from the resulting noise level and
+  also provides `memory_guidance`, the per-step form of the same prior.
+  `dcrm/rfwm/injection/geometry.py` holds the ego-track, arc-length retiming and
+  road-plane homography used to align a remembered clip with the current visit.
 - Scripts: clip index, place index, memory bank, pairs, gate training and the
-  test-set comparison (`train_schema_gate.py`, `eval_schema_init.py`), plus the
-  action-side memory prior (`build_action_pairs.py`, `train_action_gate.py`,
-  `eval_action_gate_pdm.py`) with the official-route PDMS comparison.
+  test-set comparison (`train_schema_gate.py`, `eval_schema_init.py`), which
+  reports the start-state (`gate@K`) and the per-step (`guide@K`) delivery of the
+  same gate: on the 56-place test set `guide@4` rel-L2 is 0.6123 against 0.6263
+  for the base model (-0.0140, se 0.0058, 33/56 wins) and 0.6208 for `gate@4`.
+  Retiming the memory clips onto each target's planner waypoints
+  (`experiment/align_memory_clip.py --target plan`) takes it to 0.6096
+  (-0.0167, se 0.0053) with `base@4` unchanged.
+- `experiment/` holds the side studies and diagnostics that are not part of the
+  pipeline: the action-side memory prior (`build_action_pairs.py`,
+  `train_action_gate.py`, `eval_action_gate_pdm.py`), the mechanism diagnostics
+  (`diag_memory_mechanism.py`) and retired scripts under `experiment/legacy/`.
+- Mechanism diagnostic (P0, 310 trainval pairs): step-wise guidance toward the
+  real future reaches 0.069 normalised error against 0.395 for the base rollout,
+  while the same guidance fed the real memory clip only reaches 0.369 and loses
+  its gain as the weight grows. The injection mechanism is not the limit; the
+  memory clip is (see `docs/RF-WM-Implementation.md`).
+- Memory alignment (P1, `experiment/align_memory_clip.py`): retiming the clip by
+  arc length cuts the pixel error 9.1% (289/310 wins) and the latent memory error
+  1.9%; re-projecting into the target viewpoint adds a further 0.9% on top of
+  retiming but is useless on its own. With the aligned bank the start-state
+  injection turns from harmful (+0.0057) to useful (-0.0118) and the guided gain
+  grows from -0.0259 to -0.0334.
+- Plan-guided alignment (P1b, `experiment/plan_target_tracks.py`): the frozen
+  planner's own 8 waypoints land 1.61 m from the real endpoint after 32 m, and
+  retiming onto them recovers 90% of the oracle gain on the memory error
+  (-0.0080 of -0.0089) and lifts the guided gain from -0.0259 to -0.0292. The
+  oracle ceiling is a 29% stronger gain, because most of the memory mismatch is
+  appearance, not pose.
 - Retired and removed from the tree: episodic / decision-conditioned memory, the
   alpha and video-bias gates, and the fixed-sigma initialisation without a
   learned correction.
