@@ -7,6 +7,7 @@ needed; this is sufficient for representation/candidate extraction but not for f
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from dataclasses import dataclass
@@ -25,6 +26,41 @@ DEFAULT_PROMPT = (
     "perspective, natural motion flow without jitter or artifacts, clear details, and "
     "realistic physics. "
 )
+
+
+def cached_context_path(
+    prompt: str, cache_dir: str = "", context_len: int = 256, text_encoder_id: str = "wan22ti2v5b"
+) -> str:
+    """Path of the official prompt embedding produced by the precompute script."""
+    cache_dir = (
+        cache_dir
+        or os.environ.get("NAVSIM_TEXT_EMBED_CACHE", "")
+        or os.path.join(SIMWAM_ASSETS, "text_embeds", "navsim")
+    )
+    hashed = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    return os.path.join(cache_dir, f"{hashed}.t5_len{context_len}.{text_encoder_id}.pt")
+
+
+def load_cached_context(
+    prompt: str,
+    *,
+    cache_dir: str = "",
+    context_len: int = 256,
+    device: str = "cuda",
+):
+    """Load the cached T5 context instead of re-loading the 11 GB text encoder."""
+    import torch
+
+    path = cached_context_path(prompt, cache_dir, context_len)
+    if not path or not os.path.exists(path):
+        raise FileNotFoundError(
+            f"missing prompt cache: {path}; run scripts/precompute_navsim_text_embeds.py"
+        )
+    payload = torch.load(path, map_location="cpu")
+    context = payload["context"].to(device=device, dtype=torch.bfloat16)
+    mask = payload["mask"].bool().to(device)
+    context[~mask] = 0
+    return context, torch.ones_like(mask)
 
 
 @dataclass

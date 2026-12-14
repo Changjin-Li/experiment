@@ -1,7 +1,9 @@
 import numpy as np
 
 from dcrm.rfwm.injection.features import (
+    ACTION_FEATURE_NAMES,
     FEATURE_NAMES,
+    action_feature_vector,
     cosine,
     feature_vector,
     normalize_features,
@@ -9,6 +11,24 @@ from dcrm.rfwm.injection.features import (
     pose_residual,
     speed_ratio,
 )
+
+
+def test_action_feature_vector_matches_names():
+    vector = action_feature_vector(
+        dpos=0.15,
+        dyaw=0.05,
+        log_ratio=0.3,
+        gap_seconds=2 * 86400.0,
+        exposures=4,
+        target_speed=6.0,
+        command_match=True,
+    )
+    assert vector.shape == (len(ACTION_FEATURE_NAMES),)
+    assert vector.dtype == np.float32
+    assert np.isfinite(vector).all()
+    assert vector[0] == np.float32(0.15)
+    assert vector[5] == np.float32(0.6)
+    assert vector[6] == 1.0
 
 
 def test_feature_vector_matches_names():

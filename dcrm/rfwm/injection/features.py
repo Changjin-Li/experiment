@@ -35,6 +35,19 @@ FEATURE_NAMES = [
     "command_match",
 ]
 
+# Action-side descriptor: the same alignment/gap terms minus the two features that
+# need an encoded clip signature (``cos_mem_cur``, ``kappa``), so it is available
+# for every scene from the clip and place indexes alone.
+ACTION_FEATURE_NAMES = [
+    "dpos",
+    "dyaw",
+    "log_speed_ratio",
+    "log_gap_days",
+    "log_exposure",
+    "speed",
+    "command_match",
+]
+
 SPEED_SCALE = 10.0
 POS_SCALE = 10.0
 _DAY_SECONDS = 86400.0
@@ -109,6 +122,31 @@ def feature_vector(
             float(np.log1p(abs(float(gap_seconds)) / _DAY_SECONDS)),
             float(np.log1p(max(int(exposures), 1))),
             float(kappa),
+            float(target_speed) / SPEED_SCALE,
+            1.0 if command_match else 0.0,
+        ],
+        dtype=np.float32,
+    )
+
+
+def action_feature_vector(
+    *,
+    dpos: float,
+    dyaw: float,
+    log_ratio: float,
+    gap_seconds: float,
+    exposures: int,
+    target_speed: float,
+    command_match: bool,
+) -> np.ndarray:
+    """Return the action-side descriptor for one (memory, target) pair."""
+    return np.array(
+        [
+            float(dpos),
+            float(dyaw),
+            float(log_ratio),
+            float(np.log1p(abs(float(gap_seconds)) / _DAY_SECONDS)),
+            float(np.log1p(max(int(exposures), 1))),
             float(target_speed) / SPEED_SCALE,
             1.0 if command_match else 0.0,
         ],

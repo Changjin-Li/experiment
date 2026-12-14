@@ -72,19 +72,24 @@ class SchemaGate(nn.Module):
         )
         self.mem_head = nn.Linear(hidden, 1)
         self.base_head = nn.Linear(hidden, 1)
-        self.decoder = nn.Linear(hidden, rank * self.grid[0] * self.grid[1])
-        self.to_channels = nn.Conv3d(rank, channels, kernel_size=1)
-        # The scalar starts at 1 so the correction head gets the full gradient; the
-        # zero-initialised convolution already makes ``delta`` exactly 0 at step 0.
-        self.delta_scale = nn.Parameter(torch.tensor(1.0))
+        # ``rank=0`` builds a strength-only gate: the action branch needs no latent
+        # correction, only the inverse-variance weight.
+        self.has_delta = self.rank > 0
+        if self.has_delta:
+            self.decoder = nn.Linear(hidden, rank * self.grid[0] * self.grid[1])
+            self.to_channels = nn.Conv3d(rank, channels, kernel_size=1)
+            # The scalar starts at 1 so the correction head gets the full gradient; the
+            # zero-initialised convolution already makes ``delta`` exactly 0 at step 0.
+            self.delta_scale = nn.Parameter(torch.tensor(1.0))
 
         init_strength = float(min(max(init_strength, _LAMBDA_MIN), _LAMBDA_MAX))
         logit = torch.log(torch.tensor(init_strength / (1.0 - init_strength)))
         with torch.no_grad():
             self.mem_head.bias.fill_(float(logit))
             self.base_head.bias.zero_()
-        nn.init.zeros_(self.to_channels.weight)
-        nn.init.zeros_(self.to_channels.bias)
+        if self.has_delta:
+            nn.init.zeros_(self.to_channels.weight)
+            nn.init.zeros_(self.to_channels.bias)
 
     def fit_feature_stats(self, features: torch.Tensor) -> None:
         """Store the training-split mean/std used at inference."""
@@ -98,6 +103,8 @@ class SchemaGate(nn.Module):
 
     def refinement(self, hidden: torch.Tensor, shape: Sequence[int]) -> torch.Tensor:
         """Low-frequency correction ``delta`` of shape ``[B, C, T, h, w]``."""
+        if not self.has_delta:
+            raise ValueError("this gate was built without a correction head (rank=0)")
         batch = hidden.shape[0]
         _, frames, height, width = (int(v) for v in shape)
         code = self.decoder(hidden).view(batch, self.rank, 1, self.grid[0], self.grid[1])

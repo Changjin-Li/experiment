@@ -1,5 +1,17 @@
 """Frozen SimWAM host."""
 
-from dcrm.host.simwam import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig
+from dcrm.host.simwam import (
+    DEFAULT_PROMPT,
+    SimWAMHost,
+    SimWAMHostConfig,
+    cached_context_path,
+    load_cached_context,
+)
 
-__all__ = ["DEFAULT_PROMPT", "SimWAMHost", "SimWAMHostConfig"]
+__all__ = [
+    "DEFAULT_PROMPT",
+    "SimWAMHost",
+    "SimWAMHostConfig",
+    "cached_context_path",
+    "load_cached_context",
+]
