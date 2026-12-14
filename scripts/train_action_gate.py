@@ -170,8 +170,9 @@ def main() -> None:
     e_base = torch.tensor([e["e_base"] for _, e in matched], dtype=torch.float32)
     err_a = torch.tensor([e["errors"][0] for _, e in matched], dtype=torch.float32)
     err_b = torch.tensor([e["errors"][1] for _, e in matched], dtype=torch.float32)
-    tau = float((err_a - err_b).abs().median().clamp_min(1e-3))
-    prefer_a = (err_a < err_b).float()
+    label_low, label_high = strengths[0], strengths[1]
+    prefer_high = (err_b < err_a).float()
+    margin = 0.02
     head_parameters = (
         list(gate.trunk.parameters())
         + list(gate.mem_head.parameters())
@@ -186,10 +187,13 @@ def main() -> None:
         loss_var = torch.mean(out["log_var_mem"] + e_mem / var_mem) + torch.mean(
             out["log_var_base"] + e_base / var_base
         )
-        logit = (err_b - err_a) / tau
-        loss_pref = -torch.mean(
-            prefer_a * torch.nn.functional.logsigmoid(logit)
-            + (1.0 - prefer_a) * torch.nn.functional.logsigmoid(-logit)
+        # Paired preference: when the larger label strength won the scene, lambda has
+        # to clear the smaller one (and vice versa). It acts on the predicted
+        # strength, so unlike the video trainer this term is not a constant.
+        lam = out["strength"]
+        loss_pref = torch.mean(
+            prefer_high * torch.relu(label_low - lam + margin)
+            + (1.0 - prefer_high) * torch.relu(lam - label_high + margin)
         )
         loss = args.var_weight * loss_var + args.pref_weight * loss_pref
         optimizer.zero_grad(set_to_none=True)
@@ -218,7 +222,7 @@ def main() -> None:
     summary = {
         "pairs": len(matched),
         "trainable_parameters": count_parameters(gate),
-        "tau": round(tau, 5),
+        "prefer_high_fraction": round(float(prefer_high.mean()), 4),
         "strength_mean": round(float(strength.mean()), 4),
         "strength_std": round(float(strength.std()), 4),
         "strength_min": round(float(strength.min()), 4),

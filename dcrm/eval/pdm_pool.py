@@ -192,6 +192,7 @@ def _score_item(item) -> dict:
             log_name, token, waypoints=waypoints, poses=poses
         )
     except KeyError:
+        print(f"[pdm] {token} not in the scene filter of {log_name}", flush=True)
         return _empty_scores()
     except Exception as error:
         # A single damaged scene file (e.g. a corrupt map gpkg) previously raised

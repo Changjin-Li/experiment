@@ -60,7 +60,9 @@ def main() -> None:
         records = records[: args.limit]
     pred_dir = Path(args.out) / "pred_actions"
     pred_dir.mkdir(parents=True, exist_ok=True)
-    rows_path = Path(args.out) / "rows.jsonl"
+    # Named differently from the scorer's rows.jsonl, which lands in the same
+    # directory once the predictions are scored.
+    rows_path = Path(args.out) / "scene_rows.jsonl"
 
     done = set()
     if rows_path.exists():

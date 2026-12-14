@@ -233,6 +233,53 @@ ADE 0.575 m / FDE 1.376 m over the 9,466 scenes whose chunk summary was written.
 `outputs/rfwm/results/official_navtest/` holds `summary_pdm.json`, the per-scene
 `rows.jsonl` and the four chunk summaries.
 
+## Memory-gated action prior
+
+The released mask is `isolated`: action tokens never see future video tokens, so a
+memory injected into the video rollout cannot change the plan. The remembered visit
+therefore enters the *action* sampler as its start state,
+
+    x = lambda * a_mem + (1 - lambda) * eps,   start_sigma = 1 - lambda,
+
+with `a_mem` the remembered visit's real 4 s future re-anchored in the target ego
+frame. Everything else stays the released planner (same checkpoint, 20 steps,
+seed 0, same frame and 8-D ego state), so a gated scene differs from the base run
+only in the start state.
+
+```bash
+python scripts/build_action_pairs.py --mode eval --split navtest ...   # 11,273 scenes with a memory
+python scripts/build_action_pairs.py --mode train --split trainval ... # 1,274 pairs
+python scripts/train_action_gate.py --pairs ... --out outputs/rfwm/results/action_gate/train
+python scripts/eval_action_gate_pdm.py --pairs ... --checkpoint ... --out ...
+python scripts/score_official_pdm.py --eval-dir ...
+python scripts/compare_pdm_rows.py --left <gate> --right outputs/official_eval/navtest
+```
+
+`dcrm/rollout/action.py` reproduces `SimWAM.infer_action` at `strength=0` to
+1e-6 m (checked on navtest scenes), which is what makes the comparison exact.
+
+### Result (`navtest`, the 11,273 scenes that have a remembered visit)
+
+| | NC | DAC | EP | TTC | C | PDMS |
+| --- | --- | --- | --- | --- | --- | --- |
+| base (`SimWAM.pt`, official route) | 98.53 | 97.97 | 84.08 | 95.55 | 99.99 | 0.9014 |
+| gate, `lambda` mean 0.062 (median 0.021) | 98.53 | 98.04 | 84.22 | 95.57 | 99.98 | **0.9025** |
+| paired delta (n=11,273) | +0.0000 | +0.0007 | +0.0014 | +0.0003 | -0.0001 | **+0.0011** (se 0.0005; 4,785 wins / 2,572 losses / 3,916 ties) |
+
+The effect is real but tiny (+0.11 PDMS points): the gate mostly abstains on
+cross-split memories, whose trajectory error is ~15x the base error
+(`e_mem` median 0.0275 vs `e_base` 0.0016 in normalised units), so `lambda` sits at
+0.02 for 71% of the scenes. Two controls say the ceiling is low: the per-scene
+grid `E(lambda)` is flat (0.003249 at `lambda=0` to 0.003226 at 0.7, paired
+difference -2.4e-5 with se 2.7e-5 over 120 training pairs), and a fixed
+`lambda=0.3` on a 300-scene test slice gives +0.13 PDMS points (se 0.57), i.e. the
+same order as the gate. A memory prior at the flow start changes the sampled
+trajectory by ~0.13 m, which is below what PDMS resolves.
+
+Training summary (`outputs/rfwm/results/action_gate/train/summary.json`): 1,274
+trainval pairs, 17,794 parameters, `lambda` mean 0.125 on trainval, learned
+log-variances correlate 0.87 with the memory error and 0.33 with the base error.
+
 ## Status
 
 - Core package: `dcrm/rfwm` (numpy-first, unit-tested): place unit, static
@@ -241,7 +288,9 @@ ADE 0.575 m / FDE 1.376 m over the 9,466 scenes whose chunk summary was written.
   static features to an injection strength and a low-rank latent correction;
   `dcrm/rollout/video.py` runs the frozen DiT from the resulting noise level.
 - Scripts: clip index, place index, memory bank, pairs, gate training and the
-  test-set comparison (`train_schema_gate.py`, `eval_schema_init.py`).
+  test-set comparison (`train_schema_gate.py`, `eval_schema_init.py`), plus the
+  action-side memory prior (`build_action_pairs.py`, `train_action_gate.py`,
+  `eval_action_gate_pdm.py`) with the official-route PDMS comparison.
 - Retired and removed from the tree: episodic / decision-conditioned memory, the
   alpha and video-bias gates, and the fixed-sigma initialisation without a
   learned correction.
