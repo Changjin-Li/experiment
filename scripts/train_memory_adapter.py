@@ -104,6 +104,63 @@ def make_noise(shape, device: torch.device, seed: int, dtype: torch.dtype) -> to
     return torch.randn(shape, generator=generator, device=device, dtype=torch.float32).to(dtype)
 
 
+def collate_records(
+    records: list[dict],
+    device: torch.device,
+    model_dtype: torch.dtype | None,
+    seed: int,
+    latent_frames: int,
+):
+    prepared = [
+        prepare_inputs(record, device, model_dtype=model_dtype) for record in records
+    ]
+    shapes = {tuple(item["memory"].shape) for item in prepared}
+    if len(shapes) != 1:
+        raise ValueError(f"batch records have different shapes: {shapes}")
+    memory = torch.cat([item["memory"] for item in prepared], dim=0)
+    target = torch.cat([item["target"] for item in prepared], dim=0)
+    current = torch.cat([item["current"] for item in prepared], dim=0)
+    context = torch.cat([item["context"] for item in prepared], dim=0)
+    retime = []
+    confidence = []
+    proprio = []
+    frames = 9
+    for record, item in zip(records, prepared):
+        if item["retime"] is not None:
+            retime.append(item["retime"])
+            frames = int(item["retime"].shape[1])
+        else:
+            retime.append(
+                torch.linspace(0.0, 8.0, 9, device=device, dtype=torch.float32).unsqueeze(0)
+            )
+        if item["frame_confidence"] is not None:
+            confidence.append(item["frame_confidence"])
+        else:
+            confidence.append(
+                torch.ones(1, latent_frames, device=device, dtype=torch.float32)
+            )
+        proprio.append(
+            torch.tensor(
+                [record.get("proprio", [0.0] * 8)],
+                dtype=torch.float32,
+                device=device,
+            )
+        )
+    noise_dtype = memory.dtype if model_dtype is not None else torch.float32
+    noise = make_noise(target.shape, device, seed, noise_dtype)
+    return {
+        "memory": memory,
+        "target": target,
+        "current": current,
+        "context": context,
+        "retime": torch.cat(retime, dim=0),
+        "retime_frames": frames,
+        "frame_confidence": torch.cat(confidence, dim=0),
+        "proprio": torch.cat(proprio, dim=0),
+        "noise": noise,
+    }
+
+
 def compute_loss(
     out: dict,
     target: torch.Tensor,
@@ -143,6 +200,7 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument("--pairs", default="")
     parser.add_argument("--out", default="")
+    parser.add_argument("--init-adapter", default="")
     parser.add_argument("--mode", choices=("surrogate", "rollout"), default="rollout")
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
     parser.add_argument("--steps", type=int, default=4)
@@ -205,6 +263,10 @@ def main() -> None:
         beta_min=args.beta_min,
         beta_max=args.beta_max,
     ).to(device)
+    if args.init_adapter:
+        payload = torch.load(args.init_adapter, map_location="cpu", weights_only=False)
+        adapter.load_state_dict(payload["state_dict"])
+        log(f"initialised adapter from {args.init_adapter}")
     optimizer = torch.optim.AdamW(
         adapter.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
@@ -235,158 +297,105 @@ def main() -> None:
         text_context = host._context[None]
         text_mask = host._context_mask[None]
 
+    def forward_batch(batch_records: list[dict], seed: int, training: bool) -> tuple[torch.Tensor | None, dict]:
+        model_dtype = torch.bfloat16 if args.mode == "rollout" else None
+        batch = collate_records(
+            batch_records, device, model_dtype, seed, args.latent_frames
+        )
+        if (
+            batch["memory"].shape[1] != args.latent_channels
+            or batch["memory"].shape[2] != args.latent_frames
+        ):
+            raise ValueError(
+                f"latent shape {tuple(batch['memory'].shape)} does not match config "
+                f"channels={args.latent_channels} frames={args.latent_frames}"
+            )
+        masks = radial_band_masks(
+            int(batch["target"].shape[-2]),
+            int(batch["target"].shape[-1]),
+            args.bands,
+            device,
+        )
+        if args.mode == "rollout":
+            size = batch["memory"].shape[0]
+            context, context_mask = model._append_proprio_to_context(
+                text_context.expand(size, -1, -1),
+                text_mask.expand(size, -1),
+                batch["proprio"],
+            )
+            out = memory_conditioned_rollout(
+                model,
+                adapter,
+                batch["memory"],
+                batch["current"],
+                batch["context"],
+                batch["noise"],
+                context,
+                context_mask,
+                args.steps,
+                retime=batch["retime"],
+                retime_frames=batch["retime_frames"],
+                frame_confidence=batch["frame_confidence"],
+                use_guidance=bool(args.guidance_enabled),
+                sigma_stop=args.sigma_stop,
+            )
+        else:
+            out = adapter(
+                batch["memory"],
+                batch["current"],
+                batch["context"],
+                retime=batch["retime"],
+                retime_frames=batch["retime_frames"],
+                frame_confidence=batch["frame_confidence"],
+            )
+        loss, metrics = compute_loss(out, batch["target"], masks, loss_weights)
+        if training:
+            return loss, metrics
+        return None, metrics
+
     history = []
     global_step = 0
+    batch_size = max(int(args.batch_size), 1)
     for epoch in range(args.epochs):
         adapter.train()
         order = np.random.default_rng(args.seed + epoch).permutation(len(train_records))
-        optimizer.zero_grad(set_to_none=True)
-        accum = 0
         running = {}
         started = time.time()
-        for index in order:
-            record = train_records[int(index)]
-            model_dtype = torch.bfloat16 if args.mode == "rollout" else None
-            inputs = prepare_inputs(record, device, model_dtype=model_dtype)
-            if inputs["memory"].shape != inputs["target"].shape:
-                continue
-            if (
-                inputs["memory"].shape[1] != args.latent_channels
-                or inputs["memory"].shape[2] != args.latent_frames
-            ):
-                raise ValueError(
-                    f"latent shape {tuple(inputs['memory'].shape)} does not match config "
-                    f"channels={args.latent_channels} frames={args.latent_frames}"
-                )
-            noise = make_noise(
-                inputs["target"].shape,
-                device,
-                args.seed + global_step,
-                torch.bfloat16 if args.mode == "rollout" else torch.float32,
+        for offset in range(0, len(order), batch_size):
+            indices = [int(index) for index in order[offset : offset + batch_size]]
+            batch_records = [train_records[index] for index in indices]
+            loss, metrics = forward_batch(
+                batch_records, args.seed + global_step, training=True
             )
-            masks = radial_band_masks(
-                int(inputs["target"].shape[-2]),
-                int(inputs["target"].shape[-1]),
-                args.bands,
-                device,
-            )
-            if args.mode == "rollout":
-                proprio = torch.tensor(
-                    [record.get("proprio", [0.0] * 8)], dtype=torch.float32, device=device
-                )
-                context, context_mask = model._append_proprio_to_context(
-                    text_context, text_mask, proprio
-                )
-                out = memory_conditioned_rollout(
-                    model,
-                    adapter,
-                    inputs["memory"],
-                    inputs["current"],
-                    inputs["context"],
-                    noise,
-                    context,
-                    context_mask,
-                    args.steps,
-                    retime=inputs["retime"],
-                    retime_frames=int(len(record.get("retime", [])) or 9),
-                    frame_confidence=inputs["frame_confidence"],
-                    use_guidance=bool(args.guidance_enabled),
-                    sigma_stop=args.sigma_stop,
-                )
-                loss, metrics = compute_loss(
-                    out, inputs["target"], masks, loss_weights
-                )
-            else:
-                out = adapter(
-                    inputs["memory"],
-                    inputs["current"],
-                    inputs["context"],
-                    retime=inputs["retime"],
-                    retime_frames=int(len(record.get("retime", [])) or 9),
-                    frame_confidence=inputs["frame_confidence"],
-                )
-                loss, metrics = compute_loss(
-                    out, inputs["target"], masks, loss_weights
-                )
-            (loss / max(args.batch_size, 1)).backward()
-            accum += 1
+            optimizer.zero_grad(set_to_none=True)
+            assert loss is not None
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(adapter.parameters(), 1.0)
+            optimizer.step()
             for key, value in metrics.items():
                 running[key] = running.get(key, 0.0) + value
             global_step += 1
-            if accum >= max(args.batch_size, 1):
-                torch.nn.utils.clip_grad_norm_(adapter.parameters(), 1.0)
-                optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
-                accum = 0
             if global_step % max(args.log_every, 1) == 0:
                 log(json.dumps({"step": global_step, **metrics}))
-        if accum > 0:
-            torch.nn.utils.clip_grad_norm_(adapter.parameters(), 1.0)
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-        count = max(global_step, 1)
+        steps_in_epoch = max((len(order) + batch_size - 1) // batch_size, 1)
         epoch_entry = {
             "epoch": epoch + 1,
             "seconds": round(time.time() - started, 1),
-            **{key: round(value / max(len(train_records), 1), 5) for key, value in running.items()},
+            **{
+                key: round(value / steps_in_epoch, 5)
+                for key, value in running.items()
+            },
         }
         if val_records:
             adapter.eval()
             with torch.no_grad():
                 val_metrics = []
-                for record in val_records:
-                    model_dtype = torch.bfloat16 if args.mode == "rollout" else None
-                    inputs = prepare_inputs(record, device, model_dtype=model_dtype)
-                    if inputs["memory"].shape != inputs["target"].shape:
-                        continue
-                    noise = make_noise(
-                        inputs["target"].shape,
-                        device,
+                for offset in range(0, len(val_records), batch_size):
+                    batch_records = val_records[offset : offset + batch_size]
+                    _, metrics = forward_batch(
+                        batch_records,
                         args.seed + 100000 + len(val_metrics),
-                        torch.bfloat16 if args.mode == "rollout" else torch.float32,
-                    )
-                    masks = radial_band_masks(
-                        int(inputs["target"].shape[-2]),
-                        int(inputs["target"].shape[-1]),
-                        args.bands,
-                        device,
-                    )
-                    if args.mode == "rollout":
-                        proprio = torch.tensor(
-                            [record.get("proprio", [0.0] * 8)],
-                            dtype=torch.float32,
-                            device=device,
-                        )
-                        context, context_mask = model._append_proprio_to_context(
-                            text_context, text_mask, proprio
-                        )
-                        out = memory_conditioned_rollout(
-                            model,
-                            adapter,
-                            inputs["memory"],
-                            inputs["current"],
-                            inputs["context"],
-                            noise,
-                            context,
-                            context_mask,
-                            args.steps,
-                            retime=inputs["retime"],
-                            retime_frames=int(len(record.get("retime", [])) or 9),
-                            frame_confidence=inputs["frame_confidence"],
-                            use_guidance=bool(args.guidance_enabled),
-                            sigma_stop=args.sigma_stop,
-                        )
-                    else:
-                        out = adapter(
-                            inputs["memory"],
-                            inputs["current"],
-                            inputs["context"],
-                            retime=inputs["retime"],
-                            retime_frames=int(len(record.get("retime", [])) or 9),
-                            frame_confidence=inputs["frame_confidence"],
-                        )
-                    _, metrics = compute_loss(
-                        out, inputs["target"], masks, loss_weights
+                        training=False,
                     )
                     val_metrics.append(metrics)
             if val_metrics:

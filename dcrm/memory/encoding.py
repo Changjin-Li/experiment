@@ -93,3 +93,100 @@ def encode_clip(
         )[0].float()
     latents = latent.cpu().numpy().astype(np.float16)
     return latents, appearance_vector(latents)
+
+
+def encode_clips_batch(
+    vae,
+    clips_paths: list[list[str]],
+    size: tuple[int, int] = (384, 672),
+    device: str = "cuda",
+    workers: int = 32,
+    batch_size: int = 16,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Encode multiple clips in batches with one shared frame-decode pool."""
+    import torch
+
+    results = []
+    for offset in range(0, len(clips_paths), max(int(batch_size), 1)):
+        batch = clips_paths[offset : offset + max(int(batch_size), 1)]
+        flat = [path for paths in batch for path in paths]
+        tensors = _preprocess_many(flat, size, workers=workers)
+        videos = []
+        cursor = 0
+        for paths in batch:
+            count = len(paths)
+            video = torch.stack(tensors[cursor : cursor + count], dim=1)
+            videos.append(video.to(device=device, dtype=torch.bfloat16))
+            cursor += count
+        with torch.no_grad():
+            latents = vae.encode(videos, device=str(device))
+        for latent in latents:
+            array = latent.float().cpu().numpy().astype(np.float16)
+            results.append((array, appearance_vector(array)))
+    return results
+
+
+def resolve_prototype_clip(
+    prototype: dict,
+    memory_root: str,
+    vae,
+    size: tuple[int, int] = (384, 672),
+    device: str = "cuda",
+    workers: int = 32,
+) -> str:
+    """Return the cached prototype latent path, encoding it if necessary."""
+    clip_rel = prototype.get("clip_path", "")
+    if not clip_rel:
+        raise ValueError("prototype has no clip_path")
+    clip_path = os.path.normpath(os.path.join(memory_root, clip_rel))
+    if os.path.exists(clip_path):
+        return clip_path
+    frame_paths = prototype.get("frame_paths")
+    if not frame_paths:
+        raise FileNotFoundError(f"prototype clip missing and has no frame_paths: {clip_rel}")
+    if vae is None:
+        raise RuntimeError("VAE is required to encode a path-stored memory prototype")
+    latents, _ = encode_clip(
+        vae, list(frame_paths), size=size, device=device, workers=workers
+    )
+    os.makedirs(os.path.dirname(clip_path), exist_ok=True)
+    np.savez_compressed(clip_path, latents=latents)
+    return clip_path
+
+
+def encode_prototypes_batch(
+    prototypes: list[dict],
+    memory_root: str,
+    vae,
+    size: tuple[int, int] = (384, 672),
+    device: str = "cuda",
+    workers: int = 32,
+    batch_size: int = 16,
+) -> int:
+    """Batch-encode missing prototype clips and write them to their cache paths."""
+    pending = []
+    seen = set()
+    for prototype in prototypes:
+        clip_rel = prototype.get("clip_path", "")
+        frame_paths = prototype.get("frame_paths")
+        if not clip_rel or not frame_paths:
+            continue
+        clip_path = os.path.normpath(os.path.join(memory_root, clip_rel))
+        if os.path.exists(clip_path) or clip_path in seen:
+            continue
+        seen.add(clip_path)
+        pending.append((clip_path, list(frame_paths)))
+    if not pending:
+        return 0
+    encoded = encode_clips_batch(
+        vae,
+        [paths for _, paths in pending],
+        size=size,
+        device=device,
+        workers=workers,
+        batch_size=batch_size,
+    )
+    for (clip_path, _), (latents, _) in zip(pending, encoded):
+        os.makedirs(os.path.dirname(clip_path), exist_ok=True)
+        np.savez_compressed(clip_path, latents=latents)
+    return len(pending)

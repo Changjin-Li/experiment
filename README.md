@@ -110,9 +110,15 @@ with `sigma0 = 1 - beta`. Optional band-wise guidance is applied only above the
 configured `sigma_stop`.
 
 ```bash
-python scripts/build_injection_pairs.py --config configs/injection/build_pairs.yaml
-python scripts/train_memory_adapter.py --config configs/injection/train_adapter.yaml
+# full trainval memory bank, retrieval pairs, adapter training and navtest eval
+python scripts/build_memory.py --config configs/memory/build_full.yaml
+python scripts/build_injection_pairs.py --config configs/injection/build_pairs_trainval.yaml
+python scripts/train_memory_adapter.py --config configs/injection/train_adapter_full.yaml
+python scripts/eval_memory_injection.py --config configs/evaluation/eval_navtest_full.yaml
 ```
+
+Smaller smoke presets are `configs/memory/build.yaml`, `configs/injection/build_pairs.yaml`
+and `configs/injection/train_adapter.yaml`.
 
 ## Server environment
 

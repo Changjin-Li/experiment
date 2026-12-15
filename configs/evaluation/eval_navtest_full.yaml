@@ -1,0 +1,20 @@
+# Full navtest video evaluation using the trained spectral memory adapter.
+memory: outputs/memory/trainval_full/memory_index.json
+adapter: outputs/injection/train_adapter/adapter.pt
+index: outputs/clip_index_test.json
+base_rows: outputs/rfwm/results/schema_gate/eval_navtest_video/rows.jsonl
+out: outputs/evaluation/navtest_full
+batch_size: 8
+steps: 4
+guidance_enabled: 1
+sigma_stop: 0.0
+seed: 0
+limit: 0
+stride: 1
+device: cuda
+lpips_net: alex
+encode_height: 384
+encode_width: 672
+encode_workers: 32
+min_retrieval_score: 0.2
+top_k_prototypes: 1

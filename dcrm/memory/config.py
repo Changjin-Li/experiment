@@ -17,8 +17,11 @@ class MemoryConfig:
     heading_bins: int = 16
     min_entry_speed: float = 1.0
     min_progress_coverage: float = 0.8
+    min_visits_per_segment: int = 1
     max_visits_per_segment: int = 12
     max_prototypes: int = 4
+    max_visual_candidates: int = 6
+    visual_storage: str = "latent"
     appearance_threshold: float = 0.85
     huber_scale: float = 1.0
     consistency_sigma_x: float = 1.0

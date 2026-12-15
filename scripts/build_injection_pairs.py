@@ -83,11 +83,17 @@ def main() -> None:
 
     import torch
 
-    from dcrm.memory.encoding import appearance_vector, build_vae, encode_clip
+    from dcrm.memory.encoding import (
+        appearance_vector,
+        build_vae,
+        encode_clip,
+        resolve_prototype_clip,
+    )
 
     torch.set_num_threads(1)
     vae = build_vae(args.device)
     size = (args.encode_height, args.encode_width)
+    visual_storage = str(memory.get("config", {}).get("visual_storage", "latent"))
 
     records = []
     skipped = {"short": 0, "abstain": 0, "no_prototype": 0, "same_log": 0, "missing": 0}
@@ -108,13 +114,6 @@ def main() -> None:
             if not all(os.path.exists(path) for path in paths):
                 skipped["missing"] += 1
                 continue
-            target_latent, target_signature = encode_clip(
-                vae,
-                paths,
-                size=size,
-                device=args.device,
-                workers=args.encode_workers,
-            )
             entry = entries[start]
             query = {
                 "pose": entry["pose"][:3],
@@ -122,8 +121,21 @@ def main() -> None:
                 "cmd": entry["cmd"],
                 "log": log_name,
             }
+            target_latent = None
+            target_signature = None
+            if visual_storage == "paths":
+                query_signature = None
+            else:
+                target_latent, target_signature = encode_clip(
+                    vae,
+                    paths,
+                    size=size,
+                    device=args.device,
+                    workers=args.encode_workers,
+                )
+                query_signature = target_signature
             result = retrieve_memory(
-                memory, query, config, query_signature=target_signature
+                memory, query, config, query_signature=query_signature
             )
             if result["abstain"]:
                 skipped["abstain"] += 1
@@ -142,12 +154,35 @@ def main() -> None:
             if chosen is None:
                 skipped["same_log"] += 1
                 continue
-            memory_clip = os.path.normpath(
-                os.path.join(memory_root, chosen["clip_path"])
-            )
+            prototype_record = None
+            for candidate in memory.get("segments", {}).get(result["segment_key"], {}).get("prototypes", []):
+                if candidate.get("clip_path") == chosen.get("clip_path"):
+                    prototype_record = candidate
+                    break
+            if prototype_record is not None and prototype_record.get("frame_paths"):
+                memory_clip = resolve_prototype_clip(
+                    prototype_record,
+                    memory_root,
+                    vae,
+                    size=size,
+                    device=args.device,
+                    workers=args.encode_workers,
+                )
+            else:
+                memory_clip = os.path.normpath(
+                    os.path.join(memory_root, chosen["clip_path"])
+                )
             if not os.path.exists(memory_clip):
                 skipped["missing"] += 1
                 continue
+            if target_latent is None:
+                target_latent, target_signature = encode_clip(
+                    vae,
+                    paths,
+                    size=size,
+                    device=args.device,
+                    workers=args.encode_workers,
+                )
             token = str(entry["token"])
             target_path = os.path.join(targets_dir, f"{log_name}_{token}.npz")
             np.savez_compressed(

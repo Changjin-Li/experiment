@@ -35,7 +35,13 @@ $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
 $CodeDirs = @("dcrm", "data", "scripts", "tests", "configs")
 $CodeFiles = @("README.md", "pyproject.toml")
-$ResultDirs = @("outputs/official_eval", "outputs/rfwm/results")
+$ResultDirs = @(
+    "outputs/official_eval",
+    "outputs/rfwm/results",
+    "outputs/memory",
+    "outputs/injection",
+    "outputs/evaluation"
+)
 
 $SshArgs = @("-o", "StrictHostKeyChecking=accept-new")
 $ScpArgs = @("-o", "StrictHostKeyChecking=accept-new")

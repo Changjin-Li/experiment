@@ -262,6 +262,60 @@ def _medoid(members: list[dict]) -> tuple[dict, float]:
     return members[int(np.argmin(distances))], intra
 
 
+def _select_visual_candidates(visits: list[dict], config: MemoryConfig) -> list[dict]:
+    limit = max(int(config.max_visual_candidates), int(config.max_prototypes), 1)
+    if len(visits) <= limit:
+        return list(visits)
+    order = sorted(visits, key=lambda item: (item["entry"]["ts"], item["entry"]["token"]))
+    indices = np.linspace(0, len(order) - 1, limit).round().astype(int)
+    selected = []
+    for index in indices:
+        visit = order[int(index)]
+        if visit not in selected:
+            selected.append(visit)
+    return selected
+
+
+def build_prototypes_paths(
+    visits: list[dict],
+    config: MemoryConfig,
+    key: str,
+) -> list[dict]:
+    """Select prototype frame paths by metadata without reading images or VAE."""
+    order = sorted(visits, key=lambda item: (item["entry"]["ts"], item["entry"]["token"]))
+    count = max(1, min(int(config.max_prototypes), len(order)))
+    if len(order) <= count:
+        selected = list(order)
+    else:
+        indices = np.linspace(0, len(order) - 1, count).round().astype(int)
+        selected = []
+        for index in indices:
+            visit = order[int(index)]
+            if visit not in selected:
+                selected.append(visit)
+    prototypes = []
+    safe_key = key.replace(":", "_")
+    for cluster_index, visit in enumerate(selected):
+        filename = f"{safe_key}_{cluster_index}.npz"
+        reliability = float(visit["quality"])
+        prototypes.append(
+            {
+                "clip_path": f"clips/{filename}",
+                "frame_paths": list(visit["frame_paths"]),
+                "cluster_size": 1,
+                "intra_similarity": 1.0,
+                "reliability": round(reliability * 0.5, 6),
+                "valid_mask": [bool(value) for value in visit["valid"]],
+                "source": {
+                    "log": visit["log"],
+                    "token": visit["entry"]["token"],
+                    "ts": visit["entry"]["ts"],
+                },
+            }
+        )
+    return prototypes
+
+
 def build_prototypes(
     visits: list[dict],
     config: MemoryConfig,
@@ -270,7 +324,11 @@ def build_prototypes(
     key: str,
 ) -> list[dict]:
     """Encode visits, cluster appearance modes and keep medoid visual prototypes."""
-    if not bool(config.visual_enabled) or encode_fn is None:
+    if not bool(config.visual_enabled):
+        return []
+    if str(config.visual_storage) == "paths":
+        return build_prototypes_paths(visits, config, key)
+    if encode_fn is None:
         return []
     if not clips_dir:
         raise ValueError("clips_dir is required when visual memory is enabled")
@@ -410,6 +468,8 @@ def build_memory(
     total_prototypes = 0
     for key in sorted(grouped):
         visits = grouped[key]
+        if len(visits) < int(config.min_visits_per_segment):
+            continue
         if len(visits) > int(config.max_visits_per_segment):
             visits = sorted(visits, key=lambda item: (-item["quality"], item["entry"]["ts"]))[
                 : int(config.max_visits_per_segment)
@@ -479,8 +539,11 @@ def build_memory(
             "heading_bins": config.heading_bins,
             "min_entry_speed": config.min_entry_speed,
             "min_progress_coverage": config.min_progress_coverage,
+            "min_visits_per_segment": config.min_visits_per_segment,
             "max_visits_per_segment": config.max_visits_per_segment,
             "max_prototypes": config.max_prototypes,
+            "max_visual_candidates": config.max_visual_candidates,
+            "visual_storage": config.visual_storage,
             "appearance_threshold": config.appearance_threshold,
             "min_visits_for_confidence": config.min_visits_for_confidence,
             "visual_enabled": int(config.visual_enabled),
