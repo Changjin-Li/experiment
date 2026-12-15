@@ -150,8 +150,22 @@ def resolve_prototype_clip(
         vae, list(frame_paths), size=size, device=device, workers=workers
     )
     os.makedirs(os.path.dirname(clip_path), exist_ok=True)
-    np.savez_compressed(clip_path, latents=latents)
+    np.savez(clip_path, latents=latents)
     return clip_path
+
+
+def fusion_cache_name(clip_key: str, config) -> str:
+    """Deterministic cache filename for a fused multi-visit memory prototype."""
+    structure_bands = int(getattr(config, "structure_bands", 4))
+    structure_weight = float(getattr(config, "structure_weight", 0.9))
+    band_decay = float(getattr(config, "structure_band_decay", 1.0))
+    variance_tau = float(getattr(config, "structure_variance_tau", 4.0))
+    consistency_tau = float(getattr(config, "structure_consistency_tau", 4.0))
+    signature = (
+        f"b{structure_bands}_w{structure_weight:.3f}_d{band_decay:.3f}"
+        f"_v{variance_tau:.3f}_c{consistency_tau:.3f}"
+    ).replace(".", "p")
+    return os.path.splitext(os.path.basename(clip_key))[0] + f"_fused_{signature}.npz"
 
 
 def fuse_prototype_record_clip(
@@ -211,14 +225,7 @@ def fuse_prototype_record_clip(
         variance_tau=variance_tau,
         consistency_tau=consistency_tau,
     )
-    signature = (
-        f"b{structure_bands}_w{structure_weight:.3f}_d{band_decay:.3f}"
-        f"_v{variance_tau:.3f}_c{consistency_tau:.3f}"
-    ).replace(".", "p")
-    fused_name = (
-        os.path.splitext(os.path.basename(clip_key))[0]
-        + f"_fused_{signature}.npz"
-    )
+    fused_name = fusion_cache_name(clip_key, config)
     fused_path = os.path.join(memory_root, "fused_clips", fused_name)
     os.makedirs(os.path.dirname(fused_path), exist_ok=True)
     np.savez(fused_path, latents=fused.astype(np.float16))

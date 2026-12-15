@@ -113,6 +113,14 @@ class SpectralMemoryAdapter(nn.Module):
         self.beta_min = float(beta_min)
         self.beta_max = float(beta_max)
 
+        if self.context_dim == 9:
+            context_scale = torch.tensor(
+                [0.5, 0.8, 0.6, 0.7, 12.0, 0.9, 0.5, 0.02, 1.0],
+                dtype=torch.float32,
+            )
+        else:
+            context_scale = torch.ones(self.context_dim, dtype=torch.float32)
+        self.register_buffer("context_scale", context_scale, persistent=False)
         self.context_net = nn.Sequential(
             nn.Linear(self.context_dim, hidden),
             nn.GELU(),
@@ -197,7 +205,7 @@ class SpectralMemoryAdapter(nn.Module):
         anchored = memory + (current - memory[:, :, 0:1])
         anchored = torch.cat([current, anchored[:, :, 1:]], dim=2)
 
-        hidden_context = self.context_net(context)
+        hidden_context = self.context_net(context / self.context_scale)
         if frame_confidence is None:
             frame_confidence = torch.ones(
                 batch, frames, device=memory.device, dtype=torch.float32

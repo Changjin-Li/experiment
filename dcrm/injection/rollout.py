@@ -110,6 +110,8 @@ def denoise_from_state(
 ) -> torch.Tensor:
     """Run ``steps`` Euler steps from ``start_sigma`` and pin frame 0."""
     batch = int(latents.shape[0])
+    latents = latents.clone()
+    latents[:, :, 0:1] = first_frame
     sigmas, _, deltas = sigma_schedule(
         model, start_sigma, steps, batch, latents.device, torch.float32
     )

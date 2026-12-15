@@ -1,12 +1,12 @@
 # Full navtest video evaluation using the trained spectral memory adapter.
-memory: outputs/memory/trainval_full_v3/memory_index.json
+memory: outputs/memory/trainval_full_v4/memory_index.json
 adapter: outputs/injection/train_adapter/adapter.pt
 index: outputs/clip_index_test.json
 base_rows: outputs/rfwm/results/schema_gate/eval_navtest_video/rows.jsonl
 out: outputs/evaluation/navtest_full
 batch_size: 8
 steps: 4
-guidance_enabled: 1
+guidance_enabled: 0
 sigma_stop: 0.0
 seed: 0
 limit: 0
@@ -23,3 +23,5 @@ structure_weight: 0.9
 structure_band_decay: 1.0
 structure_variance_tau: 4.0
 structure_consistency_tau: 4.0
+paired_base: 0
+adapter_beta_max: 0.2

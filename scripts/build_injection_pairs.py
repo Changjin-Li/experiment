@@ -11,8 +11,8 @@ import numpy as np
 
 from dcrm.experiments.config import apply_defaults
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
-from dcrm.paths import OUTPUTS_ROOT, clip_index_path
 from dcrm.injection.config import CONTEXT_FEATURES, context_vector
+from dcrm.paths import OUTPUTS_ROOT, clip_index_path
 
 
 def log(message: str) -> None:
@@ -92,26 +92,27 @@ def main() -> None:
     from dcrm.memory.encoding import (
         appearance_vector,
         build_vae,
+        encode_clips_batch,
         encode_clip,
-        fuse_prototype_record_clip,
+        fusion_cache_name,
     )
+    from dcrm.memory.structure import fuse_prototype_from_visits
 
     torch.set_num_threads(1)
-    vae = build_vae(args.device)
     size = (args.encode_height, args.encode_width)
     visual_storage = str(memory.get("config", {}).get("visual_storage", "latent"))
+    vae = None
 
-    records = []
-    fused_cache: dict[str, str] = {}
     skipped = {"short": 0, "abstain": 0, "no_prototype": 0, "same_log": 0, "missing": 0}
     visited = 0
+    tasks = []
     for log_name in sorted(raw):
         entries = raw[log_name]
         for start in range(len(entries)):
             visited += 1
             if (visited - 1) % max(args.stride, 1) != 0:
                 continue
-            if args.limit and len(records) >= args.limit:
+            if args.limit and len(tasks) >= args.limit:
                 break
             if start + frames > len(entries):
                 skipped["short"] += 1
@@ -129,12 +130,13 @@ def main() -> None:
                 "log": log_name,
             }
             target_latent = None
-            target_signature = None
             if visual_storage == "paths":
                 query_signature = image_descriptor(
                     entry["path"], size=int(config.appearance_pool)
                 )
             else:
+                if vae is None:
+                    vae = build_vae(args.device)
                 target_latent, target_signature = encode_clip(
                     vae,
                     paths,
@@ -163,73 +165,204 @@ def main() -> None:
             if chosen is None:
                 skipped["same_log"] += 1
                 continue
+            segment = memory.get("segments", {}).get(result["segment_key"], {})
             prototype_record = None
-            for candidate in memory.get("segments", {}).get(result["segment_key"], {}).get("prototypes", []):
+            for candidate in segment.get("prototypes", []):
                 if candidate.get("clip_path") == chosen.get("clip_path"):
                     prototype_record = candidate
                     break
-            segment_record = memory.get("segments", {}).get(result["segment_key"], {})
-            if prototype_record is not None and prototype_record.get("frame_paths"):
-                memory_clip = fuse_prototype_record_clip(
-                    prototype_record,
-                    segment_record,
-                    memory_root,
-                    config,
-                    vae,
-                    size=size,
-                    device=args.device,
-                    workers=args.encode_workers,
-                    cache=fused_cache,
-                )
-            else:
-                memory_clip = os.path.normpath(
-                    os.path.join(memory_root, chosen["clip_path"])
-                )
-            if not os.path.exists(memory_clip):
-                skipped["missing"] += 1
-                continue
-            if target_latent is None:
-                target_latent, target_signature = encode_clip(
-                    vae,
-                    paths,
-                    size=size,
-                    device=args.device,
-                    workers=args.encode_workers,
-                )
-            token = str(entry["token"])
-            target_path = os.path.join(targets_dir, f"{log_name}_{token}.npz")
-            np.savez_compressed(
-                target_path,
-                latents=target_latent,
-                appearance=appearance_vector(target_latent),
-            )
-            geometry = result.get("geometry", {})
-            proprio = [
-                float(value) for value in entry["ego"][:4]
-            ] + [int(round(float(value))) for value in entry["cmd"]]
-            records.append(
+            tasks.append(
                 {
-                    "token": token,
                     "log": log_name,
-                    "segment_key": result["segment_key"],
-                    "memory_latent": _relative(memory_clip),
-                    "target_latent": _relative(target_path),
-                    "context": context_vector(result["confidence"]),
-                    "frame_confidence": _latent_confidence(
-                        geometry.get("confidence", []),
-                        frames,
-                        int(target_latent.shape[1]),
-                    ),
-                    "retime": result.get("retime", []),
-                    "proprio": proprio,
-                    "confidence": result["confidence"],
-                    "memory_clip_path": _relative(memory_clip),
+                    "entry": entry,
+                    "paths": paths,
+                    "result": result,
+                    "chosen": chosen,
+                    "prototype_record": prototype_record,
+                    "segment": segment,
+                    "target_latent": target_latent,
                 }
             )
-            if len(records) % 10 == 0:
-                log(f"pairs={len(records)} visited={visited}")
-        if args.limit and len(records) >= args.limit:
+            if len(tasks) % 10 == 0:
+                log(f"matched={len(tasks)} visited={visited}")
+        if args.limit and len(tasks) >= args.limit:
             break
+    log(f"matched={len(tasks)} visited={visited} skipped={skipped}")
+
+    prototype_specs: dict[str, dict] = {}
+    for task in tasks:
+        clip_path = task["chosen"].get("clip_path", "")
+        if clip_path and clip_path not in prototype_specs:
+            prototype_specs[clip_path] = {
+                "record": task["prototype_record"],
+                "segment": task["segment"],
+            }
+
+    encode_keys: dict[tuple[str, ...], list[str]] = {}
+    pending_targets = []
+    prototype_plan = {}
+    for clip_path, spec in prototype_specs.items():
+        record = spec["record"]
+        segment = spec["segment"]
+        visits = [
+            visit
+            for visit in segment.get("structure_visits", [])
+            if visit.get("frame_paths")
+        ]
+        if record is not None and record.get("frame_paths") and visits:
+            fused_path = os.path.join(
+                memory_root, "fused_clips", fusion_cache_name(clip_path, config)
+            )
+            if not os.path.exists(fused_path):
+                prototype_key = tuple(record["frame_paths"])
+                encode_keys.setdefault(prototype_key, list(record["frame_paths"]))
+                for visit in visits:
+                    key = tuple(visit["frame_paths"])
+                    encode_keys.setdefault(key, list(visit["frame_paths"]))
+            prototype_plan[clip_path] = {"fused": fused_path, "needs_fusion": not os.path.exists(fused_path)}
+        else:
+            prototype_plan[clip_path] = {
+                "fused": os.path.normpath(os.path.join(memory_root, clip_path)),
+                "needs_fusion": False,
+            }
+
+    for task in tasks:
+        token = str(task["entry"]["token"])
+        target_path = os.path.join(targets_dir, f"{task['log']}_{token}.npz")
+        task["target_path"] = target_path
+        if task["target_latent"] is not None:
+            continue
+        if os.path.exists(target_path):
+            continue
+        key = tuple(task["paths"])
+        encode_keys.setdefault(key, list(task["paths"]))
+        pending_targets.append(task)
+
+    log(
+        f"prototypes={len(prototype_specs)} encode_clips={len(encode_keys)} "
+        f"pending_targets={len(pending_targets)}"
+    )
+    encoded_map: dict[tuple[str, ...], np.ndarray] = {}
+    if encode_keys:
+        if vae is None:
+            vae = build_vae(args.device)
+        encoded = encode_clips_batch(
+            vae,
+            list(encode_keys.values()),
+            size=size,
+            device=args.device,
+            workers=args.encode_workers,
+            batch_size=16,
+        )
+        for key, (latents, _) in zip(encode_keys.keys(), encoded):
+            encoded_map[key] = latents.astype(np.float16)
+        log(f"encoded={len(encoded_map)}")
+
+    default_latent_frames = max(1, (frames - 1) // 4 + 1)
+    for task in tasks:
+        if task["target_latent"] is not None:
+            task["latent_frames"] = int(task["target_latent"].shape[1])
+            if not os.path.exists(task["target_path"]):
+                np.savez(
+                    task["target_path"],
+                    latents=task["target_latent"].astype(np.float16),
+                    appearance=appearance_vector(task["target_latent"]),
+                )
+        elif not os.path.exists(task["target_path"]):
+            latent = encoded_map[tuple(task["paths"])]
+            task["latent_frames"] = int(latent.shape[1])
+            np.savez(
+                task["target_path"],
+                latents=latent.astype(np.float16),
+                appearance=appearance_vector(latent),
+            )
+        elif tuple(task["paths"]) in encoded_map:
+            task["latent_frames"] = int(encoded_map[tuple(task["paths"])].shape[1])
+        else:
+            task["latent_frames"] = default_latent_frames
+
+    fused_cache: dict[str, str] = {}
+    for clip_path, plan in prototype_plan.items():
+        fused_path = plan["fused"]
+        if plan["needs_fusion"] and not os.path.exists(fused_path):
+            spec = prototype_specs[clip_path]
+            record = spec["record"]
+            segment = spec["segment"]
+            prototype_latent = encoded_map[tuple(record["frame_paths"])].astype(np.float32)
+            visit_latents = []
+            qualities = []
+            for visit in segment.get("structure_visits", []):
+                paths = visit.get("frame_paths") or []
+                key = tuple(paths)
+                if paths and key in encoded_map:
+                    visit_latents.append(encoded_map[key].astype(np.float32))
+                    qualities.append(float(visit.get("quality", 1.0)))
+            if visit_latents:
+                fused = fuse_prototype_from_visits(
+                    prototype_latent,
+                    visit_latents,
+                    qualities,
+                    bands=4,
+                    structure_bands=int(config.structure_bands),
+                    structure_weight=float(config.structure_weight),
+                    band_decay=float(config.structure_band_decay),
+                    variance_tau=float(config.structure_variance_tau),
+                    consistency_tau=float(config.structure_consistency_tau),
+                )
+            else:
+                fused = prototype_latent
+            os.makedirs(os.path.dirname(fused_path), exist_ok=True)
+            np.savez(fused_path, latents=fused.astype(np.float16))
+            fused_cache[clip_path] = fused_path
+        else:
+            fused_cache[clip_path] = fused_path
+    log(f"fused_ready={len(fused_cache)}")
+
+    records = []
+    for task in tasks:
+        entry = task["entry"]
+        result = task["result"]
+        token = str(entry["token"])
+        chosen = task["chosen"]
+        clip_path = chosen.get("clip_path", "")
+        memory_clip = fused_cache.get(clip_path)
+        if memory_clip is None and clip_path:
+            original = os.path.normpath(os.path.join(memory_root, clip_path))
+            if os.path.exists(original):
+                memory_clip = original
+        if not memory_clip or not os.path.exists(memory_clip):
+            skipped["missing"] += 1
+            continue
+        target_path = task["target_path"]
+        if not os.path.exists(target_path):
+            skipped["missing"] += 1
+            continue
+        geometry = result.get("geometry", {})
+        proprio = [float(value) for value in entry["ego"][:4]] + [
+            int(round(float(value))) for value in entry["cmd"]
+        ]
+        latent_frames = int(task["latent_frames"])
+        records.append(
+            {
+                "token": token,
+                "log": task["log"],
+                "segment_key": result["segment_key"],
+                "memory_latent": _relative(memory_clip),
+                "target_latent": _relative(target_path),
+                "context": context_vector(result["confidence"]),
+                "frame_confidence": _latent_confidence(
+                    geometry.get("confidence", []),
+                    frames,
+                    latent_frames,
+                ),
+                "retime": result.get("retime", []),
+                "proprio": proprio,
+                "confidence": result["confidence"],
+                "memory_clip_path": _relative(memory_clip),
+            }
+        )
+        if len(records) % 50 == 0:
+            log(f"pairs={len(records)}")
 
     payload = {
         "feature_names": CONTEXT_FEATURES,

@@ -3,7 +3,7 @@ pairs: outputs/injection/pairs_trainval.json
 out: outputs/injection/train_adapter
 mode: rollout
 steps: 4
-guidance_enabled: 1
+guidance_enabled: 0
 sigma_stop: 0.0
 epochs: 2
 lr: 0.0002
@@ -20,7 +20,7 @@ bands: 4
 hidden: 128
 rank: 8
 beta_min: 0.0
-beta_max: 0.8
+beta_max: 0.4
 band_prior_end: 1.5
 band_weights: "1.0,0.5,0.25,0.125"
 prior_weight: 0.2

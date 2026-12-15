@@ -27,9 +27,10 @@ from dcrm.experiments.provenance import save_json
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
 from dcrm.injection import SpectralMemoryAdapter, context_vector, memory_conditioned_rollout
 from dcrm.injection.config import AdapterConfig
+from dcrm.injection.rollout import denoise_from_state
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
 from dcrm.memory.appearance import image_descriptor
-from dcrm.memory.encoding import encode_clips_batch
+from dcrm.memory.encoding import encode_clips_batch, fusion_cache_name
 from dcrm.memory.structure import fuse_prototype_from_visits
 from dcrm.paths import OUTPUTS_ROOT, SIMWAM_CHECKPOINT, clip_index_path
 
@@ -89,6 +90,68 @@ def sample_confidence(values: list, source_frames: int, target_frames: int) -> l
 
 def ssim_pair(pair: tuple[np.ndarray, np.ndarray]) -> float:
     return ssim(pair[0], pair[1])
+
+
+def score_decoded(
+    decoded: torch.Tensor,
+    real_frames_list: list[list[np.ndarray]],
+    lpips_metric: LpipsMetric,
+) -> list[dict]:
+    decoded = decoded.detach().float().clamp(-1.0, 1.0)
+    decoded = ((decoded + 1.0) * 127.5).to(torch.uint8).cpu().numpy()
+    if decoded.ndim != 5:
+        raise ValueError(f"decoded batch must be 5-D, got {decoded.shape}")
+    all_generated = []
+    for index in range(len(real_frames_list)):
+        if decoded.shape[0] in (1, len(real_frames_list)):
+            sample_frames = decoded[index] if decoded.shape[0] > 1 else decoded[0]
+        else:
+            raise ValueError(f"unexpected decoded batch shape {decoded.shape}")
+        if sample_frames.shape[0] == 3:
+            frames = [
+                np.transpose(sample_frames[:, t], (1, 2, 0))
+                for t in range(sample_frames.shape[1])
+            ]
+        else:
+            frames = [
+                np.transpose(sample_frames[t], (1, 2, 0))
+                for t in range(sample_frames.shape[0])
+            ]
+        all_generated.append(frames)
+    ssim_jobs = []
+    for index in range(len(all_generated)):
+        for t in FUTURE_FRAMES:
+            ssim_jobs.append((all_generated[index][t], real_frames_list[index][t]))
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(32, len(ssim_jobs) or 1)
+    ) as pool:
+        ssim_flat = list(pool.map(ssim_pair, ssim_jobs))
+    lpips_jobs_gen = []
+    lpips_jobs_real = []
+    for index in range(len(all_generated)):
+        for t in FUTURE_FRAMES:
+            lpips_jobs_gen.append(all_generated[index][t])
+            lpips_jobs_real.append(real_frames_list[index][t])
+    lpips_flat = lpips_metric.per_frame(lpips_jobs_gen, lpips_jobs_real)
+    frames_per_scene = len(FUTURE_FRAMES)
+    results = []
+    for index in range(len(all_generated)):
+        frames = all_generated[index]
+        real_frames = real_frames_list[index]
+        psnr_values = [psnr(frames[t], real_frames[t]) for t in FUTURE_FRAMES]
+        ssim_values = ssim_flat[index * frames_per_scene : (index + 1) * frames_per_scene]
+        lpips_values = lpips_flat[index * frames_per_scene : (index + 1) * frames_per_scene]
+        results.append(
+            {
+                "psnr": float(np.mean(psnr_values)),
+                "ssim": float(np.mean(ssim_values)),
+                "lpips": float(np.mean(lpips_values)),
+                "psnr_frames": [float(value) for value in psnr_values],
+                "ssim_frames": [float(value) for value in ssim_values],
+                "lpips_frames": [float(value) for value in lpips_values],
+            }
+        )
+    return results
 
 
 def paired_block(rows: list[dict], metric: str) -> dict:
@@ -175,6 +238,8 @@ def main() -> None:
     parser.add_argument("--structure-band-decay", type=float, default=1.0)
     parser.add_argument("--structure-variance-tau", type=float, default=4.0)
     parser.add_argument("--structure-consistency-tau", type=float, default=4.0)
+    parser.add_argument("--paired-base", type=int, default=1)
+    parser.add_argument("--adapter-beta-max", type=float, default=-1.0)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -340,6 +405,11 @@ def main() -> None:
 
     checkpoint = torch.load(adapter_path, map_location="cpu", weights_only=False)
     adapter_config = AdapterConfig.from_mapping(checkpoint.get("config", {}))
+    beta_max = (
+        float(args.adapter_beta_max)
+        if args.adapter_beta_max >= 0.0
+        else adapter_config.beta_max
+    )
     adapter = SpectralMemoryAdapter(
         context_dim=int(checkpoint["context_dim"]),
         latent_channels=adapter_config.latent_channels,
@@ -349,7 +419,7 @@ def main() -> None:
         rank=adapter_config.rank,
         grid=(adapter_config.grid_h, adapter_config.grid_w),
         beta_min=adapter_config.beta_min,
-        beta_max=adapter_config.beta_max,
+        beta_max=beta_max,
         band_prior_end=adapter_config.band_prior_end,
     ).to(device)
     adapter.load_state_dict(checkpoint["state_dict"])
@@ -362,8 +432,25 @@ def main() -> None:
         clip_path = prototype["clip_path"]
         unique_prototypes[clip_path] = prototype
         prototype_segment_keys[clip_path] = plan["result"].get("segment_key")
+    fused_cache_paths = {}
+    prototype_latents = {}
+    for clip_path in unique_prototypes:
+        fused_path = os.path.normpath(
+            os.path.join(
+                memory_root, "fused_clips", fusion_cache_name(clip_path, memory_config)
+            )
+        )
+        fused_cache_paths[clip_path] = fused_path
+        if os.path.exists(fused_path):
+            with np.load(fused_path) as data:
+                prototype_latents[clip_path] = np.asarray(
+                    data["latents"], dtype=np.float32
+                )
+    cache_hits = len(prototype_latents)
     task_paths: dict[tuple[str, ...], list[str]] = {}
     for clip_path, prototype in unique_prototypes.items():
+        if clip_path in prototype_latents:
+            continue
         if prototype.get("frame_paths"):
             key = tuple(prototype["frame_paths"])
             task_paths[key] = list(prototype["frame_paths"])
@@ -376,7 +463,7 @@ def main() -> None:
                 task_paths[tuple(paths)] = list(paths)
     log(
         f"prototype clips encoding check: unique={len(unique_prototypes)} "
-        f"clip_tasks={len(task_paths)}"
+        f"cache_hits={cache_hits} clip_tasks={len(task_paths)}"
     )
     encoded_map: dict[tuple[str, ...], np.ndarray] = {}
     if task_paths:
@@ -390,8 +477,9 @@ def main() -> None:
         )
         for key, (latents, _) in zip(task_paths.keys(), encoded):
             encoded_map[key] = latents.astype(np.float32)
-    prototype_latents = {}
     for clip_path, prototype in unique_prototypes.items():
+        if clip_path in prototype_latents:
+            continue
         prototype_key = tuple(prototype.get("frame_paths") or [])
         if prototype_key and prototype_key in encoded_map:
             prototype_latent = encoded_map[prototype_key]
@@ -421,9 +509,14 @@ def main() -> None:
                 variance_tau=float(memory_config.structure_variance_tau),
                 consistency_tau=float(memory_config.structure_consistency_tau),
             )
-            prototype_latents[clip_path] = fused.astype(np.float16)
+            latent_value = fused.astype(np.float16)
         else:
-            prototype_latents[clip_path] = prototype_latent.astype(np.float16)
+            latent_value = prototype_latent.astype(np.float16)
+        prototype_latents[clip_path] = latent_value
+        fused_path = fused_cache_paths.get(clip_path)
+        if fused_path:
+            os.makedirs(os.path.dirname(fused_path), exist_ok=True)
+            np.savez(fused_path, latents=latent_value)
     log(f"prototype latents ready: {len(prototype_latents)}")
 
     started = time.time()
@@ -566,63 +659,36 @@ def main() -> None:
                 use_guidance=bool(args.guidance_enabled),
                 sigma_stop=float(args.sigma_stop),
             )
+            base_latents = None
+            if args.paired_base:
+                base_latents = denoise_from_state(
+                    model,
+                    batch_noise.clone(),
+                    1.0,
+                    int(args.steps),
+                    context_b,
+                    mask_b,
+                    batch_current.to(batch_noise.dtype),
+                )
             stage_times["rollout"] += time.time() - stage_start
             stage_start = time.time()
             decoded = model.vae.single_decode(out["latents"], device=str(device))
-        decoded = decoded.detach().float().clamp(-1.0, 1.0)
-        decoded = ((decoded + 1.0) * 127.5).to(torch.uint8).cpu().numpy()
-        if decoded.ndim != 5:
-            raise ValueError(f"decoded batch must be 5-D, got {decoded.shape}")
+            decoded_base = (
+                model.vae.single_decode(base_latents, device=str(device))
+                if base_latents is not None
+                else None
+            )
         stage_times["decode"] += time.time() - stage_start
         stage_start = time.time()
-        all_generated = []
-        all_real = []
-        for index in range(len(memory_tensors)):
-            if decoded.shape[0] in (1, len(memory_tensors)):
-                sample_frames = decoded[index] if decoded.shape[0] > 1 else decoded[0]
-            else:
-                raise ValueError(f"unexpected decoded batch shape {decoded.shape}")
-            if sample_frames.shape[0] == 3:
-                frames = [
-                    np.transpose(sample_frames[:, t], (1, 2, 0))
-                    for t in range(sample_frames.shape[1])
-                ]
-            else:
-                frames = [
-                    np.transpose(sample_frames[t], (1, 2, 0))
-                    for t in range(sample_frames.shape[0])
-                ]
-            all_generated.append(frames)
-            all_real.append(real_frames_list[index])
-        ssim_jobs = []
-        for index in range(len(all_generated)):
-            for t in FUTURE_FRAMES:
-                ssim_jobs.append((all_generated[index][t], all_real[index][t]))
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=min(32, len(ssim_jobs) or 1)
-        ) as pool:
-            ssim_flat = list(pool.map(ssim_pair, ssim_jobs))
-        lpips_jobs_gen = []
-        lpips_jobs_real = []
-        for index in range(len(all_generated)):
-            for t in FUTURE_FRAMES:
-                lpips_jobs_gen.append(all_generated[index][t])
-                lpips_jobs_real.append(all_real[index][t])
-        lpips_flat = lpips_metric.per_frame(lpips_jobs_gen, lpips_jobs_real)
-        frames_per_scene = len(FUTURE_FRAMES)
+        guide_metrics = score_decoded(decoded, real_frames_list, lpips_metric)
+        base_metrics = (
+            score_decoded(decoded_base, real_frames_list, lpips_metric)
+            if decoded_base is not None
+            else [plan["scene"]["base"] for plan in batch]
+        )
         for index in range(len(memory_tensors)):
             plan = batch[index]
             scene = plan["scene"]
-            frames = all_generated[index]
-            real_frames = all_real[index]
-            psnr_values = [psnr(frames[t], real_frames[t]) for t in FUTURE_FRAMES]
-            ssim_values = ssim_flat[index * frames_per_scene : (index + 1) * frames_per_scene]
-            lpips_values = lpips_flat[index * frames_per_scene : (index + 1) * frames_per_scene]
-            guide = {
-                "psnr": float(np.mean(psnr_values)),
-                "ssim": float(np.mean(ssim_values)),
-                "lpips": float(np.mean(lpips_values)),
-            }
             handle.write(
                 json.dumps(
                     {
@@ -633,8 +699,8 @@ def main() -> None:
                         "has_memory": True,
                         "abstain": False,
                         "confidence": plan["result"].get("confidence", {}),
-                        "base": scene["base"],
-                        "guide": guide,
+                        "base": base_metrics[index],
+                        "guide": guide_metrics[index],
                     }
                 )
                 + "\n"

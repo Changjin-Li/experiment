@@ -388,6 +388,8 @@ def main() -> None:
         return None, metrics
 
     history = []
+    best_val = None
+    best_state = None
     global_step = 0
     batch_size = max(int(args.batch_size), 1)
     for epoch in range(args.epochs):
@@ -437,11 +439,19 @@ def main() -> None:
                     key: round(float(np.mean([item[key] for item in val_metrics])), 5)
                     for key in val_metrics[0]
                 }
+                selection_key = "rollout" if "rollout" in epoch_entry["val"] else "prior"
+                score = float(epoch_entry["val"][selection_key])
+                if best_val is None or score < best_val:
+                    best_val = score
+                    best_state = {
+                        key: value.detach().cpu().clone()
+                        for key, value in adapter.state_dict().items()
+                    }
         history.append(epoch_entry)
         log(json.dumps(epoch_entry))
 
     checkpoint_payload = {
-        "state_dict": adapter.state_dict(),
+        "state_dict": best_state if best_state is not None else adapter.state_dict(),
         "context_dim": context_dim,
         "config": {
             "latent_channels": args.latent_channels,
@@ -468,6 +478,7 @@ def main() -> None:
         "val_pairs": len(val_records),
         "mode": args.mode,
         "parameters": int(sum(parameter.numel() for parameter in adapter.parameters())),
+        "best_val": best_val,
         "history": history,
         "config": vars(args),
     }
