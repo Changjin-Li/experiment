@@ -14,8 +14,10 @@ dcrm/                      # installable package
   eval/                    # ADE / FDE and PDM scoring pool
   experiments/             # config and result-provenance helpers
   host/                    # frozen SimWAM host wrapper
+  memory/                  # layered route-memory construction and retrieval
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points
+configs/                   # YAML presets
 tests/                     # unit tests
 outputs/                   # local artifacts, git-ignored (see below)
 ```
@@ -82,6 +84,18 @@ Build a per-frame index for a split (used by dataset inspection tools):
 
 ```bash
 python scripts/build_clip_index.py --split trainval
+```
+
+## Layered route memory
+
+`dcrm/memory` implements the layered route-memory schema and causal retrieval:
+geometry/motion are robustly fused across visits while visual appearance stays
+as multiple medoid prototypes. Build the training-split memory bank and run
+retrieval on test-split frames with:
+
+```bash
+python scripts/build_memory.py --config configs/memory/build.yaml
+python scripts/retrieve_memory.py --config configs/memory/retrieve.yaml
 ```
 
 ## Server environment

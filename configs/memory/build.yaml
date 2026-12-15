@@ -1,0 +1,24 @@
+# Build the layered route-memory index from the trainval clip index.
+index: outputs/clip_index_trainval.json
+out: outputs/memory/trainval
+max_logs: 0
+visual_enabled: 1
+device: cuda
+encode_height: 384
+encode_width: 672
+encode_workers: 32
+frames: 9
+frame_dt: 0.5
+segment_length_m: 24.0
+cell_size: 20.0
+heading_bins: 16
+min_entry_speed: 1.0
+min_progress_coverage: 0.8
+max_visits_per_segment: 12
+max_prototypes: 4
+appearance_threshold: 0.85
+huber_scale: 1.0
+consistency_sigma_x: 1.0
+consistency_sigma_yaw: 0.15
+consistency_sigma_speed: 0.5
+min_visits_for_confidence: 2.0

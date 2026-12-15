@@ -1,0 +1,40 @@
+"""Configuration shared by memory construction and retrieval."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from typing import Any
+
+
+@dataclass(frozen=True)
+class MemoryConfig:
+    """Parameters of the layered route-memory schema and retrieval policy."""
+
+    frames: int = 9
+    frame_dt: float = 0.5
+    segment_length_m: float = 24.0
+    cell_size: float = 20.0
+    heading_bins: int = 16
+    min_entry_speed: float = 1.0
+    min_progress_coverage: float = 0.8
+    max_visits_per_segment: int = 12
+    max_prototypes: int = 4
+    appearance_threshold: float = 0.85
+    huber_scale: float = 1.0
+    consistency_sigma_x: float = 1.0
+    consistency_sigma_yaw: float = 0.15
+    consistency_sigma_speed: float = 0.5
+    min_visits_for_confidence: float = 2.0
+    sigma_pos: float = 2.0
+    sigma_yaw: float = 0.15
+    sigma_speed: float = 0.5
+    min_retrieval_score: float = 0.35
+    top_k_prototypes: int = 2
+    visual_enabled: int = 1
+
+    @classmethod
+    def from_mapping(cls, values: dict[str, Any]) -> "MemoryConfig":
+        """Build a config from a flat mapping, ignoring unrelated keys."""
+        known = {item.name for item in fields(cls)}
+        kwargs = {key: value for key, value in values.items() if key in known}
+        return cls(**kwargs)

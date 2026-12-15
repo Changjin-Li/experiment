@@ -1,0 +1,13 @@
+# Evaluate causal memory retrieval on test-split clip-index frames.
+memory: outputs/memory/trainval/memory_index.json
+index: outputs/clip_index_test.json
+out: outputs/memory/retrieval_test
+limit: 200
+stride: 1
+visual_enabled: 0
+device: cuda
+sigma_pos: 2.0
+sigma_yaw: 0.15
+sigma_speed: 0.5
+min_retrieval_score: 0.35
+top_k_prototypes: 2
