@@ -11,7 +11,6 @@ import argparse
 import json
 import os
 
-
 from dcrm.data import NavsimSceneSource, load_scene_filter, split_spec
 from dcrm.paths import clip_index_path
 

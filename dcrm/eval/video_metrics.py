@@ -37,6 +37,35 @@ def ssim(gen: np.ndarray, real: np.ndarray) -> float:
     )
 
 
+def _frames_to_tensor(frames: Sequence[np.ndarray], device: torch.device) -> torch.Tensor:
+    """Stack uint8 RGB frames and scale them to the [-1, 1] range LPIPS expects."""
+    stacked = np.stack([np.asarray(frame, dtype=np.float32) for frame in frames], axis=0)
+    tensor = torch.from_numpy(stacked).permute(0, 3, 1, 2).to(device)
+    return tensor / 127.5 - 1.0
+
+
+class LpipsMetric:
+    """Reference LPIPS (AlexNet, v0.1) over uint8 RGB frames."""
+
+    def __init__(self, net: str = "alex", device: str = "cuda") -> None:
+        import lpips
+
+        self.device = torch.device(device)
+        self.model = lpips.LPIPS(net=net).to(self.device).eval()
+
+    @torch.no_grad()
+    def per_frame(
+        self, gen: Sequence[np.ndarray], real: Sequence[np.ndarray]
+    ) -> list[float]:
+        """LPIPS for each pair of frames at its index."""
+        if len(gen) != len(real):
+            raise ValueError("gen and real must contain the same number of frames")
+        gen_tensor = _frames_to_tensor(gen, self.device)
+        real_tensor = _frames_to_tensor(real, self.device)
+        scores = self.model(gen_tensor, real_tensor)
+        return [float(value) for value in scores.reshape(-1).cpu()]
+
+
 def temporal_difference(frames: Sequence[np.ndarray]) -> float:
     """Mean absolute difference between consecutive frames."""
     arrays = [np.asarray(frame, dtype=np.float32) for frame in frames]

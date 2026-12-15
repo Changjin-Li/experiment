@@ -98,27 +98,6 @@ def predict_velocity(
     return ve.post_dit(tokens, pre)
 
 
-def memory_guidance(
-    memory: torch.Tensor, noise: torch.Tensor, weight: float
-) -> Callable[[torch.Tensor, float, int], torch.Tensor]:
-    """After-step correction that re-applies the memory prior at every Euler step.
-
-    The same mixing rule as the start state, ``lambda * memory + (1 - lambda) *
-    noise``, but expressed at the *current* noise level and applied to the state
-    the integrator is holding, ``x <- x + weight * ((1 - sigma) m + sigma eps - x)``.
-    A start state at ``sigma = 1 - lambda`` is largely overwritten by four Euler
-    steps; re-applying it keeps the prior alive to the end of the schedule, which
-    is where the measured gain is (see ``docs/RF-WM-Implementation.md``).
-    """
-    def correction(
-        latents: torch.Tensor, sigma_after: float, _index: int
-    ) -> torch.Tensor:
-        target = (1.0 - sigma_after) * memory + sigma_after * noise
-        return latents + weight * (target - latents)
-
-    return correction
-
-
 def denoise_video(
     model,
     latents: torch.Tensor,

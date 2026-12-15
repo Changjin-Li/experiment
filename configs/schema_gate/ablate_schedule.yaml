@@ -1,0 +1,10 @@
+# Delivery-schedule ablation on the 56-place test pairs (fixed strengths).
+pairs: outputs/rfwm/data/schema_pairs_test_mem-trainval.json
+out: outputs/rfwm/results/schema_gate/ablate_injection_schedule
+steps: 4
+seed: 0
+memory_appearance: lowpass4
+variants: "constant:-1,budget:-1,budget:0"
+strengths: "0.1,0.2,0.3,0.4"
+limit: 0
+lpips_net: alex

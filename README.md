@@ -10,16 +10,15 @@ every frame from scratch.
 Episodic memory injection makes a rollout more consistent only where the past is
 predictive, and that region has little planning headroom. Human route
 familiarity is different: it is a *consolidated* place-level schema that enables
-recognition-primed, few-step imagination. RF-WM implements it as a **static
-schema initialisation**: a gate maps place-level statistics to an injection
-strength and a low-rank memory correction, and the frozen world model starts its
-rollout from `lambda (m + delta) + (1 - lambda) eps` instead of pure noise, with
-`lambda = 1 / (1 + s^2)` derived from the predicted memory error. The current
+recognition-primed, few-step imagination. RF-WM implements it as a **schema
+memory prior**: a decision-theoretic gate maps scenario statistics to a strength
+candidate (including exact abstention) and a low-rank memory correction, and the
+frozen world model is guided toward the remembered clip after each Euler step
+through the shared operator in `dcrm/rfwm/injection/delivery.py`. The current
 frame is still pinned as latent frame 0, so the gate only supplies the future
-prior. The same strength can be re-applied after every Euler step
-(`memory_guidance`) instead of only at the start state, the remembered clip is
-retimed onto the planner's own route, and only its coarse spatial structure is
-kept; all three are measured in `docs/RF-WM-Implementation.md`.
+prior. The remembered clip can be retimed onto the planner's own route and only
+its coarse spatial structure is kept; the current status, caveats and numbers are
+recorded in `docs/RF-WM-Implementation.md`.
 
 ## Repository layout
 
@@ -30,11 +29,12 @@ dcrm/                      # installable package
   eval/                    # ADE / FDE, latent and decoded-frame video metrics
   experiments/             # VAE clip encoding, provenance, YAML presets
   host/                    # frozen SimWAM host
-  rollout/                 # video / joint rollout primitives
-  rfwm/                    # route unit, conformal control, schema injection
+  rollout/                 # video / action rollout primitives
+  rfwm/                    # route unit, conformal control, memory injection
 data/                      # dataset downloader (ops script, not imported)
-scripts/                   # runnable entry points only
+scripts/                   # main pipeline entry points only
 configs/                   # experiment presets (YAML)
+experiment/                # side studies and diagnostics (not main pipeline)
 tests/                     # unit tests
 docs/                      # design notes
 outputs/                   # local artifacts, git-ignored (see below)
@@ -114,16 +114,19 @@ NAVSIM v1/v2 sources are expected under `third_party/SimWAM/{navsim,navsim_v2}`.
 
 ## Server sync
 
-Code and results are produced on the AMAX server. Pull them back locally with:
+Code and results are produced on the AMAX server (SSH host alias `amax`, port
+25901). Push local code and pull results back with:
 
 ```powershell
+powershell -File scripts/sync_to_server.ps1 -RemoteHost amax
 powershell -File scripts/sync_from_server.ps1 -What code
 powershell -File scripts/sync_from_server.ps1 -What results
 ```
 
 The server root defaults to `/opt/data/private/experiment`; override it with
-`-RemoteRoot` or `RFWM_SERVER_ROOT`. Sync is server to local: same-name files are
-overwritten and local `__pycache__` directories are removed.
+`-RemoteRoot` or `RFWM_SERVER_ROOT`. Pull sync is server to local: same-name
+files are overwritten and local `__pycache__` directories are removed. Push sync
+is local to server: same-name files are overwritten.
 
 ## Quick start
 
@@ -138,12 +141,18 @@ python scripts/encode_place_visits.py --split trainval
 
 # 2. static revisits and the training pairs
 python scripts/build_schema_pairs.py \
-  --out outputs/rfwm/data/schema_pairs_trainval.json
+  --out outputs/rfwm/data/schema_pairs_trainval_mem-trainval.json
 
-# 3. train the schema gate, then compare on the test split
+# 3. train the policy gate, then compare on the test split
 python scripts/train_schema_gate.py --config configs/schema_gate/train.yaml
 python scripts/eval_schema_init.py --config configs/schema_gate/eval.yaml
 ```
+
+Evaluation presets: `configs/schema_gate/eval.yaml` (head-to-head / paired
+comparison), `configs/schema_gate/eval_pair.yaml` (compact paired run),
+`configs/schema_gate/eval_video_navtest.yaml` (full-split navtest video
+evaluation), and `configs/schema_gate/ablate_schedule.yaml` (delivery-schedule
+ablation).
 
 For the test split, point `build_schema_pairs.py --target-split test
 --memory-split trainval` at the same bank: a test visit is initialised from the
@@ -217,8 +226,9 @@ Two environment traps:
   torch spawns 255 threads and a 1080p `to_tensor` takes 1.4 s instead of 17 ms,
   which makes the data loader, not the GPU, the bottleneck.
 - The text context must be the official cached T5 prompt embedding
-  (`NAVSIM_TEXT_EMBED_CACHE`, built by `scripts/precompute_navsim_text_embeds.py`).
-  A zero context drops PDMS to 0.73-0.77 instead of ~0.90.
+  (`NAVSIM_TEXT_EMBED_CACHE`, built by
+  `third_party/SimWAM/scripts/precompute_navsim_text_embeds.py`). A zero context
+  drops PDMS to 0.73-0.77 instead of ~0.90.
 
 Token chunk filters must quote the tokens: OmegaConf reads an unquoted token such
 as `02015675e4585611` as a float, and those scenes then silently disappear from
@@ -285,55 +295,47 @@ log-variances correlate 0.87 with the memory error and 0.33 with the base error.
 
 ## Status
 
-- Core package: `dcrm/rfwm` (numpy-first, unit-tested): place unit, static
-  schema descriptor, split-conformal risk control.
-- Memory initialisation: `dcrm/rfwm/injection/gate.py` maps 10 place-level
-  static features to an injection strength and a low-rank latent correction;
-  `dcrm/rollout/video.py` runs the frozen DiT from the resulting noise level and
-  also provides `memory_guidance`, the per-step form of the same prior.
-  `dcrm/rfwm/injection/geometry.py` holds the ego-track, arc-length retiming and
-  road-plane homography used to align a remembered clip with the current visit.
-- Scripts: clip index, place index, memory bank, pairs, gate training and the
-  test-set comparison (`train_schema_gate.py`, `eval_schema_init.py`), which
-  reports the start-state (`gate@K`) and the per-step (`guide@K`) delivery of the
-  same gate: on the 56-place test set `guide@4` rel-L2 is 0.6123 against 0.6263
-  for the base model (-0.0140, se 0.0058, 33/56 wins) and 0.6208 for `gate@4`.
-  Retiming the memory clips onto each target's planner waypoints
-  (`experiment/align_memory_clip.py --target plan`) takes it to 0.6096
-  (-0.0167, se 0.0053) with `base@4` unchanged, and `--memory-appearance lowpass4`
-  takes it to 0.5863 (see the appearance bullet below).
-- `experiment/` holds the side studies and diagnostics that are not part of the
-  pipeline: the action-side memory prior (`build_action_pairs.py`,
-  `train_action_gate.py`, `eval_action_gate_pdm.py`), the mechanism diagnostics
-  (`diag_memory_mechanism.py`) and retired scripts under `experiment/legacy/`.
-- Mechanism diagnostic (P0, 310 trainval pairs): step-wise guidance toward the
-  real future reaches 0.069 normalised error against 0.395 for the base rollout,
-  while the same guidance fed the real memory clip only reaches 0.369 and loses
-  its gain as the weight grows. The injection mechanism is not the limit; the
-  memory clip is (see `docs/RF-WM-Implementation.md`).
-- Memory alignment (P1, `experiment/align_memory_clip.py`): retiming the clip by
-  arc length cuts the pixel error 9.1% (289/310 wins) and the latent memory error
-  1.9%; re-projecting into the target viewpoint adds a further 0.9% on top of
-  retiming but is useless on its own. With the aligned bank the start-state
-  injection turns from harmful (+0.0057) to useful (-0.0118) and the guided gain
-  grows from -0.0259 to -0.0334.
-- Plan-guided alignment (P1b, `experiment/plan_target_tracks.py`): the frozen
-  planner's own 8 waypoints land 1.61 m from the real endpoint after 32 m, and
-  retiming onto them recovers 90% of the oracle gain on the memory error
-  (-0.0080 of -0.0089) and lifts the guided gain from -0.0259 to -0.0292. The
-  oracle ceiling is a 29% stronger gain, because most of the memory mismatch is
-  appearance, not pose.
-- Appearance (P2, `dcrm/rfwm/injection/appearance.py`): low-passing the remembered
-  clip (area-downsample 4x, upsample back) cuts its error 41% and strengthens the
-  guided gain 74% (-0.029 -> -0.051, 299/310 records); per-channel moment matching
-  adds almost nothing and hurts on top of the low-pass. On the 56-place test set
-  `guide@4` with a low-passed clip is 0.5863 against 0.6263 for the base model
-  (-0.0400, se 0.0045, 53/56 wins), with or without plan retiming.
-- Full-data retraining: the bank supports 636 pairs over 318 places (was 310/155).
-  Two trainer defects are fixed on the way: the preference term was a constant
-  (no gradient) and the gate initialised `lambda` at the clamp instead of 0.2.
-  The retrained gate moves `gate@4` on the low-passed clip from 0.6118 to 0.6068
-  and leaves `guide@4` where it was (0.5869, -0.0394, se 0.0043, 53/56 wins).
-- Retired and removed from the tree: episodic / decision-conditioned memory, the
-  alpha and video-bias gates, and the fixed-sigma initialisation without a
-  learned correction.
+- **Core package**: `dcrm/rfwm` (numpy-first, unit-tested) holds the place unit,
+  scenario descriptor, split-conformal risk control, policy gate, delivery
+  operator, appearance preparation and geometry alignment. `dcrm/rollout` holds
+  the frozen video and action rollout primitives; `dcrm/host` loads SimWAM.
+- **Video memory branch (current)**: `dcrm/rfwm/injection/policy.py`
+  (`PolicyGate`) maps the 9-D scenario descriptor to a strength grid including
+  exact abstention and a low-rank correction `delta`;
+  `dcrm/rfwm/injection/delivery.py` (`denoise_with_memory`) is the shared
+  operator used for label generation, training and evaluation; the frozen DiT
+  runs in `dcrm/rollout/video.py`. `dcrm/rfwm/injection/gate.py` is the older
+  inverse-variance gate kept only for the action prior.
+- **Policy gate result (56-place test set, 310 trainval pairs)**: latent rel-L2
+  `guide@4` 0.5927 vs `base@4` 0.6263 (-0.0336, se 0.0030, 54/56 wins); decoded
+  PSNR 19.57 vs 19.10, SSIM 0.639 vs 0.620, warp 10.50 vs 11.83. On the 44 scenes
+  with a memory, PSNR improves +0.303 (40/44 wins) and SSIM +0.005, but **LPIPS
+  degrades +0.026 (0/44 wins)**; this perceptual trade-off is unresolved.
+- **Delivery schedule**: configs currently use the `budget` schedule, but the
+  ablation on the 56-place test set (`experiment/ablate_injection_schedule.py`,
+  `configs/schema_gate/ablate_schedule.yaml`) shows `constant` per-step guidance
+  is stronger at fixed strength 0.3: rel-L2 0.5843 vs 0.6075, PSNR +0.429 vs
+  +0.263. Switching or re-calibrating the gate under `constant` is an open
+  decision. Both schedules still degrade LPIPS relative to the base rollout.
+- **Full-split navtest video evaluation**: the run with the older `train_all`
+  checkpoint (12,146 scenes, 11,273 with memory) degraded PSNR -0.134, SSIM
+  -0.012 and LPIPS +0.089. The `PolicyGate` full-split run is pending; use
+  `experiment/eval_video_gate_navtest.py --config
+  configs/schema_gate/eval_video_navtest.yaml`.
+- **Earlier evidence kept reproducible**: mechanism diagnostic
+  (`experiment/diag_memory_mechanism.py`), clip alignment and plan-guided
+  retiming (`experiment/align_memory_clip.py`,
+  `experiment/plan_target_tracks.py`), low-pass appearance preparation
+  (`dcrm/rfwm/injection/appearance.py`). Before the policy gate, low-passed
+  `guide@4` reached rel-L2 0.5863 vs base 0.6263 (-0.0400, se 0.0045, 53/56
+  wins). Full-data bank supports 636 pairs over 318 places.
+- **Action-prior branch**: `experiment/build_action_pairs.py`,
+  `experiment/train_action_gate.py`, `experiment/eval_action_gate_pdm.py`;
+  paired PDMS +0.0011 (se 0.0005), a real but very small effect.
+- **VGGT static-memory prototype (exploratory)**: `experiment/static_memory_vggt.py`
+  and `experiment/eval_static_memory_quality.py` fuse multiple visits into a
+  static 3D memory; it currently trails a single remembered clip on PSNR, SSIM
+  and LPIPS, so it is not part of the main pipeline.
+- `experiment/` holds the side studies and diagnostics only; obsolete one-off
+  scripts and retired rollout paths were removed so the main pipeline is
+  `dcrm/` + `scripts/` + `configs/`.

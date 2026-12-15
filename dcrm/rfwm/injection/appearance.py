@@ -67,3 +67,22 @@ def appearance_reference(
             factor = int(part[len("lowpass") :] or 4)
             result = low_pass(result, factor)
     return result
+
+
+def prepare_memory(
+    memory: torch.Tensor,
+    first_frame: torch.Tensor,
+    *,
+    anchor: bool = True,
+    appearance: str = "",
+) -> torch.Tensor:
+    """Prepare a remembered clip the same way for training and evaluation.
+
+    ``anchor`` moves the clip's absolute level onto the current observation and
+    ``appearance`` applies the normalisation mode from :func:`appearance_reference`.
+    """
+    if anchor:
+        memory = memory + (first_frame - memory[:, :, 0:1])
+    if appearance:
+        memory = appearance_reference(memory, first_frame, appearance)
+    return memory

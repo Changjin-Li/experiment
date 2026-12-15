@@ -1,7 +1,8 @@
 # Push local code to the experiment server.
 #
 # Usage (run from the local repository root):
-#   powershell -File scripts/sync_to_server.ps1 -Port 25844
+#   powershell -File scripts/sync_to_server.ps1 -RemoteHost amax
+#   powershell -File scripts/sync_to_server.ps1 -Port 25901
 #   powershell -File scripts/sync_to_server.ps1 -RemoteHost "root@<server>" -Port <port> -IdentityFile "$HOME\.ssh\id_ed25519"
 #
 # The platform assigns an SSH port per interactive instance, so -Port is
@@ -29,7 +30,7 @@ if (-not $LocalRoot) {
 }
 $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
-$CodeDirs = @("dcrm", "data", "scripts", "docs", "tests", "configs")
+$CodeDirs = @("dcrm", "data", "scripts", "docs", "tests", "configs", "experiment")
 $CodeFiles = @("README.md", "pyproject.toml")
 if ($IncludeThirdParty) {
     $CodeDirs += "third_party"

@@ -1,19 +1,18 @@
-"""Compare memory-initialised video rollouts against the frozen base model.
+"""Compare memory-guided video rollouts against the frozen base model.
 
-Conditions share the record, the seed and therefore the noise sample:
+Conditions share the record, the seed and the memory preparation, and therefore
+the noise sample:
 
-* ``base@K``     -- plain sampling from Gaussian noise, K steps (the reference);
-* ``fixed{s}@K`` -- raw memory clip at a fixed noise level ``s`` (no learned part);
-* ``gate@K``     -- ``x = lambda (m + delta) + (1 - lambda) eps`` with the learned
-  strength ``lambda`` and correction ``delta``;
-* ``guide@K``    -- the same ``lambda`` re-applied after every Euler step instead
-  of only at the start state (``dcrm.rollout.video.memory_guidance``).
+* ``base@K``       -- plain sampling from Gaussian noise, K steps (the reference);
+* ``guide@K``      -- the learned gate strength ``lambda`` and correction
+  ``delta`` delivered by the shared operator
+  (:func:`dcrm.rfwm.injection.delivery.denoise_with_memory`);
+* ``fixed{s}@K``   -- the same operator at a fixed strength ``s`` (no learned part).
 
-``gate`` vs ``fixed`` isolates what the gate learns; ``guide`` vs ``gate`` the
-delivery mechanism (start state versus step-wise); both against ``base`` are the
-claim under test.  Metrics are latent fidelity plus decoded-frame PSNR / SSIM and
-a flow-warp consistency proxy.  A split-conformal block reports how often the
-memory rollout stays within ``epsilon`` of the base error with confidence
+``guide`` vs ``fixed`` isolates what the gate learns; both against ``base`` are
+the claim under test.  Metrics are latent fidelity plus decoded-frame PSNR / SSIM
+and a flow-warp consistency proxy.  A split-conformal block reports how often
+the memory rollout stays within ``epsilon`` of the base error with confidence
 ``1 - delta``.
 """
 
@@ -40,9 +39,10 @@ from dcrm.experiments.provenance import save_json
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig
 from dcrm.paths import SIMWAM_CHECKPOINT
 from dcrm.rfwm.familiarity.conformal import empirical_coverage, split_conformal_threshold
-from dcrm.rfwm.injection.appearance import appearance_reference
-from dcrm.rfwm.injection.gate import SchemaGate, memory_initial_state
-from dcrm.rollout.video import denoise_video, memory_guidance
+from dcrm.rfwm.injection.appearance import prepare_memory
+from dcrm.rfwm.injection.delivery import denoise_with_memory
+from dcrm.rfwm.injection.policy import policy_gate_from_checkpoint
+from dcrm.rollout.video import denoise_video
 
 
 def log(message: str) -> None:
@@ -55,19 +55,18 @@ def load_latent(path: str, device: torch.device) -> torch.Tensor:
     return latent.unsqueeze(0).to(device=device, dtype=torch.bfloat16)
 
 
-def build_conditions(steps: list[int], fixed_sigmas: list[float]) -> list[dict]:
+def build_conditions(steps: list[int], fixed_strengths: list[float]) -> list[dict]:
     conditions = []
     for step in steps:
         conditions.append({"name": f"base@{step}", "kind": "base", "steps": step})
-        conditions.append({"name": f"gate@{step}", "kind": "gate", "steps": step})
         conditions.append({"name": f"guide@{step}", "kind": "guide", "steps": step})
-        for sigma in fixed_sigmas:
+        for strength in fixed_strengths:
             conditions.append(
                 {
-                    "name": f"fixed{sigma}@{step}",
+                    "name": f"fixed{strength}@{step}",
                     "kind": "fixed",
                     "steps": step,
-                    "sigma": sigma,
+                    "strength": strength,
                 }
             )
     return conditions
@@ -80,7 +79,11 @@ def main() -> None:
     parser.add_argument("--out", default="")
     parser.add_argument("--simwam-checkpoint", default=SIMWAM_CHECKPOINT)
     parser.add_argument("--steps", default="2,4")
-    parser.add_argument("--fixed-sigmas", default="0.3,0.5")
+    parser.add_argument("--fixed-strengths", default="0.2,0.4")
+    parser.add_argument(
+        "--guide-schedule", choices=("budget", "constant"), default="budget"
+    )
+    parser.add_argument("--sigma-stop", type=float, default=-1.0)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
@@ -99,7 +102,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--memory-appearance",
-        default="",
+        default="lowpass4",
         help="appearance normalisation of the memory clip: lowpass[K], norm, or both with '+'",
     )
     parser.add_argument("--config", default="")
@@ -113,10 +116,13 @@ def main() -> None:
         )
 
     steps = [int(value) for value in args.steps.split(",") if value]
-    fixed_sigmas = [float(value) for value in args.fixed_sigmas.split(",") if value]
-    conditions = build_conditions(steps, fixed_sigmas)
+    fixed_strengths = [
+        float(value) for value in args.fixed_strengths.split(",") if value
+    ]
+    conditions = build_conditions(steps, fixed_strengths)
 
-    records = json.load(open(args.pairs, "r", encoding="utf-8"))["records"][:: args.stride]
+    with open(args.pairs, "r", encoding="utf-8") as handle:
+        records = json.load(handle)["records"][:: args.stride]
     if args.limit:
         records = records[: args.limit]
     if not records:
@@ -136,9 +142,7 @@ def main() -> None:
     context_mask = host._context_mask[None]
 
     payload = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    gate = SchemaGate(n_features=len(payload["feature_names"]))
-    gate.load_state_dict(payload["state_dict"])
-    gate = gate.to(device).eval()
+    gate = policy_gate_from_checkpoint(payload).to(device).eval()
     log(f"gate loaded: {args.checkpoint}")
 
     rows_path = os.path.join(args.out, "rows.jsonl")
@@ -151,16 +155,12 @@ def main() -> None:
             log(f"skip {record['target']['token']}: shape mismatch")
             continue
         first_frame = real[:, :, 0:1]
-        memory_inj = memory
-        if args.anchor:
-            # Keep the memory's temporal deformation but move its absolute level onto
-            # the current observation, so frames >= 1 continue frame 0 instead of
-            # jumping to another visit's appearance and pose.
-            memory_inj = memory + (first_frame - memory[:, :, 0:1])
-        if args.memory_appearance:
-            memory_inj = appearance_reference(
-                memory_inj, first_frame, args.memory_appearance
-            )
+        memory_inj = prepare_memory(
+            memory,
+            first_frame,
+            anchor=bool(args.anchor),
+            appearance=args.memory_appearance,
+        )
         features = torch.tensor(
             [record["features"]], dtype=torch.float32, device=device
         )
@@ -194,8 +194,8 @@ def main() -> None:
             "place": record["place"],
             "exposure": record["exposure"],
             "strength": strength,
-            "log_var_mem": float(gate_out["log_var_mem"]),
-            "log_var_base": float(gate_out["log_var_base"]),
+            "best_score": float(gate_out["best_score"]),
+            "best_index": int(gate_out["best_index"]),
             "memory_error": float(
                 torch.mean((memory_inj[:, :, 1:].float() - real[:, :, 1:].float()) ** 2)
             ),
@@ -204,32 +204,45 @@ def main() -> None:
             name = condition["name"]
             start = time.time()
             with torch.no_grad():
-                after_step = None
                 if condition["kind"] == "base":
-                    state, sigma = noise.clone(), 1.0
-                elif condition["kind"] == "fixed":
-                    sigma = float(condition["sigma"])
-                    state = (1.0 - sigma) * memory_inj + sigma * noise
-                    state = state.clone()
-                    state[:, :, 0:1] = first_frame
-                elif condition["kind"] == "guide":
-                    state, sigma = noise.clone(), 1.0
-                    after_step = memory_guidance(memory_inj, noise, strength)
-                else:
-                    state = memory_initial_state(
-                        memory_inj, gate_out["delta"], gate_out["strength"], first_frame, noise
+                    latents = denoise_video(
+                        model,
+                        noise.clone(),
+                        1.0,
+                        condition["steps"],
+                        context_r,
+                        mask_r,
+                        first_frame,
                     )
-                    sigma = 1.0 - strength
-                latents = denoise_video(
-                    model,
-                    state,
-                    sigma,
-                    condition["steps"],
-                    context_r,
-                    mask_r,
-                    first_frame,
-                    after_step=after_step,
-                )
+                elif condition["kind"] == "guide":
+                    latents = denoise_with_memory(
+                        model,
+                        memory_inj,
+                        noise,
+                        first_frame,
+                        strength,
+                        condition["steps"],
+                        context_r,
+                        mask_r,
+                        schedule=args.guide_schedule,
+                        sigma_stop=args.sigma_stop,
+                        delta=gate_out["delta"],
+                    )
+                elif condition["kind"] == "fixed":
+                    latents = denoise_with_memory(
+                        model,
+                        memory_inj,
+                        noise,
+                        first_frame,
+                        condition["strength"],
+                        condition["steps"],
+                        context_r,
+                        mask_r,
+                        schedule=args.guide_schedule,
+                        sigma_stop=args.sigma_stop,
+                    )
+                else:
+                    raise ValueError(f"unknown condition kind: {condition['kind']}")
             latency = time.time() - start
             metrics = {
                 "rel_l2": rel_l2(latents, real),
@@ -276,18 +289,12 @@ def main() -> None:
 
     summary["paired"] = {}
     for step in steps:
-        summary["paired"][f"gate@{step}_vs_base@{step}"] = paired(
-            f"gate@{step}", f"base@{step}"
-        )
         summary["paired"][f"guide@{step}_vs_base@{step}"] = paired(
             f"guide@{step}", f"base@{step}"
         )
-        summary["paired"][f"guide@{step}_vs_gate@{step}"] = paired(
-            f"guide@{step}", f"gate@{step}"
-        )
-        for sigma in fixed_sigmas:
-            summary["paired"][f"gate@{step}_vs_fixed{sigma}@{step}"] = paired(
-                f"gate@{step}", f"fixed{sigma}@{step}"
+        for strength in fixed_strengths:
+            summary["paired"][f"guide@{step}_vs_fixed{strength}@{step}"] = paired(
+                f"guide@{step}", f"fixed{strength}@{step}"
             )
     strengths = np.asarray([row["strength"] for row in rows], dtype=np.float64)
     errors = np.asarray([row["memory_error"] for row in rows], dtype=np.float64)
@@ -305,29 +312,29 @@ def main() -> None:
     half = len(rows) // 2
     summary["conformal"] = {}
     for step in steps:
-        fast = [row[f"gate@{step}"]["rel_l2"] for row in rows[:half]]
+        fast = [row[f"guide@{step}"]["rel_l2"] for row in rows[:half]]
         slow = [row[f"base@{step}"]["rel_l2"] for row in rows[:half]]
         deltas = [
-            row[f"gate@{step}"]["rel_l2"] - row[f"base@{step}"]["rel_l2"] - 0.05
+            row[f"guide@{step}"]["rel_l2"] - row[f"base@{step}"]["rel_l2"] - 0.05
             for row in rows[half:]
         ]
         threshold = split_conformal_threshold(fast, slow, delta=0.1, epsilon=0.05)
-        summary["conformal"][f"gate@{step}"] = {
+        summary["conformal"][f"guide@{step}"] = {
             "epsilon": 0.05,
             "delta": 0.1,
             "threshold": round(float(threshold), 4),
             "coverage": round(empirical_coverage(deltas, threshold), 4),
         }
 
-    if len(fixed_sigmas) >= 2:
-        lambdas = np.asarray([1.0 - sigma for sigma in fixed_sigmas], dtype=np.float64)
+    if len(fixed_strengths) >= 2:
+        lambdas = np.asarray(fixed_strengths, dtype=np.float64)
         decision = {}
         for step in steps:
-            gate_error = np.asarray([row[f"gate@{step}"]["rel_l2"] for row in rows])
+            guide_error = np.asarray([row[f"guide@{step}"]["rel_l2"] for row in rows])
             base_error = np.asarray([row[f"base@{step}"]["rel_l2"] for row in rows])
             grid = np.asarray(
                 [
-                    [row[f"fixed{sigma}@{step}"]["rel_l2"] for sigma in fixed_sigmas]
+                    [row[f"fixed{strength}@{step}"]["rel_l2"] for strength in fixed_strengths]
                     for row in rows
                 ]
             )
@@ -338,11 +345,11 @@ def main() -> None:
                 if strengths.std() > 0 and argmin.std() > 0
                 else 0.0
             )
-            decision[f"gate@{step}"] = {
+            decision[f"guide@{step}"] = {
                 "oracle_rel_l2": round(float(oracle.mean()), 4),
-                "gate_rel_l2": round(float(gate_error.mean()), 4),
-                "regret": round(float((gate_error - oracle).mean()), 4),
-                "beats_base": int((gate_error < base_error).sum()),
+                "guide_rel_l2": round(float(guide_error.mean()), 4),
+                "regret": round(float((guide_error - oracle).mean()), 4),
+                "beats_base": int((guide_error < base_error).sum()),
                 "strength_argmin_correlation": round(correlation, 4),
             }
         summary["decision"] = decision

@@ -12,14 +12,15 @@ unbiased estimators gives the memory weight
            = s_base^2 / (s_mem^2 + s_base^2)
            = sigmoid(log s_base^2 - log s_mem^2).
 
-With ``lambda = 1 - sigma`` this fixes the rectified-flow start state
-
-    x_sigma = lambda * (m + delta) + (1 - lambda) * eps,
-
-so ``lambda -> 0`` recovers the base model and ``lambda -> 1`` trusts the memory
-completely.  The earlier implementation weighted the memory against the sampler
-prior ``N(0, I)``; that prior is far weaker than the conditioned model, which is
-why its optimal strength (0.59) was well above the measured optimum (0.2-0.3).
+``lambda`` is the total memory retention handed to
+:func:`dcrm.rfwm.injection.delivery.denoise_with_memory`, which delivers it as
+per-step guidance with that total budget (and can optionally turn guidance off
+in a low-noise regime); ``lambda -> 0`` recovers the base model and
+``lambda -> 1`` trusts the memory completely.  The earlier implementation
+weighted the memory against the sampler prior ``N(0, I)``; that prior is far
+weaker than the conditioned model,
+which is why its optimal strength (0.59) was well above the measured optimum
+(0.2-0.3).
 
 The gate predicts both log-variances from the scenario descriptor and derives
 ``lambda`` analytically, so the strength is never a free scalar: it is a function
@@ -141,43 +142,6 @@ class SchemaGate(nn.Module):
         if latent_shape is not None:
             out["delta"] = self.refinement(hidden, latent_shape)
         return out
-
-    @torch.no_grad()
-    def initialise(
-        self,
-        features: torch.Tensor,
-        memory: torch.Tensor,
-        first_frame: torch.Tensor,
-        generator: Optional[torch.Generator] = None,
-    ) -> Dict[str, torch.Tensor]:
-        """Build ``x_sigma`` for inference from the scenario descriptor."""
-        out = self.forward(features, latent_shape=memory.shape[1:])
-        noise = torch.randn(
-            memory.shape,
-            generator=generator,
-            device=memory.device,
-            dtype=torch.float32,
-        ).to(memory.dtype)
-        state = memory_initial_state(
-            memory, out["delta"], out["strength"], first_frame, noise
-        )
-        out["state"] = state
-        return out
-
-
-def memory_initial_state(
-    memory: torch.Tensor,
-    delta: torch.Tensor,
-    strength: torch.Tensor,
-    first_frame: torch.Tensor,
-    noise: torch.Tensor,
-) -> torch.Tensor:
-    """``x_sigma = lambda * (m + delta) + (1 - lambda) * eps`` with frame 0 pinned."""
-    lam = strength.reshape(-1, 1, 1, 1, 1).to(memory.dtype)
-    delta = delta.to(memory.dtype)
-    state = lam * (memory + delta) + (1.0 - lam) * noise
-    state[:, :, 0:1] = first_frame
-    return state
 
 
 def count_parameters(module: nn.Module) -> int:

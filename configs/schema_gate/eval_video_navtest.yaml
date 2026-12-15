@@ -1,0 +1,16 @@
+# Full-split navtest video evaluation with the trained policy gate.
+pairs: outputs/rfwm/data/schema_pairs_test_mem-trainval_full.json
+index: outputs/clip_index_test.json
+checkpoint: outputs/rfwm/results/schema_gate/train_policy/gate.pt
+out: outputs/rfwm/results/schema_gate/eval_policy_navtest
+steps: 4
+seed: 0
+memory_appearance: lowpass4
+guide_schedule: budget
+sigma_stop: -1.0
+lpips_net: alex
+ssim_workers: 8
+prefetch_workers: 64
+prefetch_scenes: 16
+stride: 1
+limit: 0

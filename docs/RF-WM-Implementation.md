@@ -3,10 +3,13 @@
 ## 0. Scope
 
 The frozen world model (SimWAM video DiT + VAE) is never trained. The only
-learned component is a small gate that turns **place-level static features** into
-the **starting state of the video rollout**, so a familiar place begins its
-imagination from a remembered clip instead of from pure noise. Everything else
-(indexes, bank, metrics) is data plumbing and evaluation.
+learned component is a small gate that turns **scenario features** into a memory
+injection strength and a low-rank correction, so a familiar place begins its
+imagination from a remembered clip instead of from pure noise. The current video
+branch uses :class:`dcrm.rfwm.injection.policy.PolicyGate` over a strength grid
+with exact abstention; the inverse-variance :class:`SchemaGate` in
+`rfwm/injection/gate.py` remains only for the action-prior side branch.
+Everything else (indexes, bank, metrics) is data plumbing and evaluation.
 
 ## 1. Module map
 
@@ -15,13 +18,15 @@ imagination from a remembered clip instead of from pure noise. Everything else
 | `rfwm/route/place.py` | place ids, canonical route-relative frame, visit record | `PlaceId`, `CanonicalFrame`, `PlaceVisit` |
 | `rfwm/route/segmenter.py` | group consecutive place ids into visits | `segment_visits` |
 | `rfwm/route/matcher.py` | grid fallback + Viterbi lane matcher | `grid_place_id`, `match_poses_grid`, `viterbi` |
-| `rfwm/injection/features.py` | 10-D static schema descriptor | `FEATURE_NAMES`, `feature_vector`, `place_consistency` |
-| `rfwm/injection/gate.py` | static features -> (strength, correction) | `SchemaGate`, `memory_initial_state` |
+| `rfwm/injection/features.py` | 9-D scenario descriptor for video memory | `FEATURE_NAMES`, `feature_vector`, `place_consistency` |
+| `rfwm/injection/gate.py` | inverse-variance gate for the action prior | `SchemaGate`, `preference_loss` |
+| `rfwm/injection/policy.py` | decision-theoretic video gate over a strength grid with abstention | `PolicyGate`, `policy_gate_from_checkpoint` |
+| `rfwm/injection/delivery.py` | shared budgeted step-wise memory guidance | `guidance_weights`, `build_guidance`, `denoise_with_memory` |
 | `rfwm/injection/geometry.py` | ego tracks, arc-length retiming, road-plane homography | `relative_track`, `retime_schedule`, `ground_homography` |
-| `rfwm/injection/appearance.py` | moment matching and spatial low-pass of a memory clip | `match_moments`, `low_pass`, `appearance_reference` |
+| `rfwm/injection/appearance.py` | moment matching, spatial low-pass and shared clip preparation | `match_moments`, `low_pass`, `appearance_reference`, `prepare_memory` |
 | `rfwm/familiarity/conformal.py` | split-conformal risk control | `split_conformal_threshold`, `empirical_coverage` |
-| `rollout/video.py` | frozen DiT forward, partially noised schedule, step-wise memory guidance | `predict_velocity`, `sigma_schedule`, `denoise_video`, `memory_guidance` |
-| `rollout/joint.py` | video + action rollout with a video initial state | `denoise_joint` |
+| `rollout/video.py` | frozen DiT forward and partially noised schedule | `predict_velocity`, `sigma_schedule`, `denoise_video` |
+| `rollout/action.py` | action-only rollout and action normalisation | `denoise_action`, `normalize_poses`, `denormalize_action` |
 | `host/simwam.py` | frozen SimWAM load, conditioning, preprocessing | `SimWAMHost`, `SimWAMHostConfig` |
 
 Scripts, in data order:
@@ -47,99 +52,79 @@ Descriptor (fixed order):
 
 | # | Name | Meaning |
 |:--|:--|:--|
-| 1 | `log_exposure` | `log1p` of the number of visits to the place |
-| 2 | `log_n_logs` | `log1p` of distinct logs that visited it |
-| 3 | `kappa` | mean pairwise cosine of the place's visit signatures |
-| 4 | `retrieval_sim` | cosine of the chosen memory clip with the place mean signature |
+| 1 | `cos_mem_cur` | cosine between the memory clip signature and current frame signature |
+| 2 | `dpos` | ego position residual of the memory visit in the current frame, `/ 10 m` |
+| 3 | `dyaw` | signed heading residual of the memory visit, `/ pi` |
+| 4 | `log_speed_ratio` | `log(v_mem / v_now)`, clipped to `[0.2, 5.0]` |
 | 5 | `log_gap_days` | `log1p` of the time gap between memory and current visit |
-| 6 | `same_log` | memory and target come from the same log |
-| 7 | `command_match` | the navigation command is unchanged |
-| 8 | `speed_diff` | `abs(v_mem - v_now) / 10` |
-| 9 | `speed` | `v_now / 10` |
-| 10 | `memory_speed` | `v_mem / 10` |
+| 6 | `log_exposure` | `log1p` of the number of visits to the place |
+| 7 | `kappa` | mean pairwise cosine of the place's visit signatures |
+| 8 | `speed` | `v_now / 10` |
+| 9 | `command_match` | the navigation command is unchanged |
 
-## 3. Injection formula
+The action-prior branch uses a 7-D subset without the two clip-signature features
+(`ACTION_FEATURE_NAMES`).
 
-Let `z0` be the true future clip and `m` the latent clip of an earlier visit to
-the same place. Two estimators of `z0` are available when the rollout starts: the
-remembered clip `m + delta`, and the frozen model conditioned on the current
-frame and ego state. Write their errors as `s_mem^2` and `s_base^2`. Rectified
-flow defines
+## 3. Injection: PolicyGate and shared delivery
+
+The video branch selects a memory strength with
+:class:`dcrm.rfwm.injection.policy.PolicyGate`. Its input is the descriptor
+above; its candidates are a fixed grid of strengths with `0` always included as
+exact abstention. For every nonzero candidate the gate predicts the objective
+improvement over the base rollout (PSNR by default), trained on deployment
+rollouts produced by the shared delivery operator. Inference selects the
+candidate with the largest predicted improvement above the abstain margin
+calibrated on held-out places; otherwise it returns exactly `0`, which makes
+`denoise_with_memory` a no-op. `delta` is a low-rank, low-frequency correction
+(`4 x 6` spatial code, trilinear upsample, `1x1x1` channel map zero-initialised so
+step 0 equals the raw memory).
+
+`dcrm.rfwm.injection.delivery.denoise_with_memory` is the single operator used by
+label generation, training and evaluation. After every Euler step it moves the
+state toward `(1 - sigma) memory + sigma noise` with a per-step weight. The
+`budget` schedule splits the total strength `lambda` over active steps so that
+`1 - prod(1 - w_i) = lambda`; the `constant` schedule uses `lambda` on every
+active step. `sigma_stop` can drop low-noise steps; a negative value keeps all
+steps active.
+
+### Historical inverse-variance formula (action prior only)
+
+`rfwm/injection/gate.py` keeps the earlier two-estimator `SchemaGate` for the
+action-prior side branch. Let `z0` be the true future clip and `m` the latent
+clip of an earlier visit to the same place. The two estimators of `z0` are the
+remembered clip `m + delta` and the frozen model conditioned on the current frame
+and ego state. With errors `s_mem^2` and `s_base^2`, rectified flow defines
+`x_sigma = (1 - sigma) z0 + sigma eps`, so a start state built from memory is
+`x_sigma = lambda (m + delta) + (1 - lambda) eps` with `lambda = 1 - sigma`.
+Inverse-variance weighting gives
 
 ```text
-x_sigma = (1 - sigma) z0 + sigma eps,        eps ~ N(0, I),
+lambda = s_base^2 / (s_mem^2 + s_base^2)
+       = sigmoid(log s_base^2 - log s_mem^2),
 ```
 
-so a state built from the memory clip is
-
-```text
-x_sigma = (1 - sigma) (m + delta) + sigma eps = lambda (m + delta) + (1 - lambda) eps,
-```
-
-with `lambda = 1 - sigma`. The inverse-variance (MMSE) combination of the two
-unbiased estimators gives the memory weight
-
-```text
-lambda = (1 / s_mem^2) / (1 / s_mem^2 + 1 / s_base^2)
-       = s_base^2 / (s_mem^2 + s_base^2)
-       = sigmoid(log s_base^2 - log s_mem^2).
-```
-
-This is the standard inverse-variance weighting of two estimators; it has the two
-limits the problem needs (`s_mem -> 0` gives `lambda -> 1`, an untrustworthy memory
-gives `lambda -> 0`, i.e. the base model). The previous version weighted the
-memory against the sampler prior `N(0, I)`; the conditioned model is a far
-sharper estimator than that prior, which is why the prior-based formula asked for
-0.59 while the measured optimum is 0.2-0.3.
-
-Both log-variances are predicted per scene from the descriptor of section 2, so
-`lambda` is an output of the gate, not a hyper-parameter. It is clipped to
-`[0.02, 0.5]` (the measured optimum never exceeded 0.4) and the heads are
-initialised to `lambda = 0.2`, inside the empirically useful range. (Until this
-round the offset sat on the wrong head, so the initial `lambda` was clamped at
-0.5; the unit test caught it once torch was available.)
-
-`delta` is a low-rank spatio-temporal correction produced by a second head. It is
-deliberately low-frequency: a `4 x 6` code is trilinearly upsampled to the latent
-grid and mapped to channels by a `1x1x1` convolution, whose weights are
-zero-initialised so step 0 equals the raw memory.
-
-Parameter count at the default width (`hidden=256`, `rank=16`, `4x6` grid,
-`C=48`): **168,371** trainable parameters, all in the gate.
+clipped to `[0.02, 0.5]`; both log-variances are predicted from the scenario
+descriptor. Parameter count at the default width (`hidden=256`, `rank=16`,
+`4x6` grid, `C=48`): **168,371** trainable parameters, all in the gate.
 
 ## 4. Training objective
 
-Three measurements are collected once per training pair, without gradients
-(`--stage labels`):
+`scripts/train_schema_gate.py` runs three stages:
 
-```text
-e_mem  = mean((m - z_real)^2) / mean(z_real^2)            memory error
-e_base = mean((x_base - z_real)^2) / mean(z_real^2)       base model error, K steps
-E_a, E_b                                                  rollout error at lambda_a, lambda_b
-```
-
-The heads are fitted (`--stage fit`) with two losses that are standard for their
-purpose:
-
-```text
-L_var  = mean(log s2_mem + e_mem / s2_mem) + mean(log s2_base + e_base / s2_base)
-         (Gaussian negative log-likelihood with zero mean, Nix & Weigend 1994)
-L_pref = mean(prefer_high * relu(label_low - lambda + margin)
-             + (1 - prefer_high) * relu(lambda - label_high + margin))
-         (paired preference; the pair shares the noise sample, so the scene
-          difficulty cancels and only the ordering of the two strengths matters)
-```
-
-`L_var` gives `lambda` its decision-theoretic meaning; `L_pref` corrects the
-analytic formula against the real, non-Gaussian error curve. `prefer_high` is
-`E_b < E_a` on the labels, and the hinge acts on the *predicted* strength, so the
-term has a gradient. Until this round the term was written as
-`BCE((E_b - E_a) / tau, 1[E_a < E_b])`, i.e. on the labels alone, which is a
-constant: the logged `pref` loss never moved and no gradient ever reached the
-heads. Both trainers now share `dcrm.rfwm.injection.gate.preference_loss`.
-
-Finally `delta` is trained with the differentiable rollout loss at the predicted
-strength:
+1. `--stage labels` rolls out the frozen model on every training pair with the
+   shared delivery operator for the base plus every nonzero strength candidate,
+   using the same memory preparation, noise sample, steps and schedule as
+   deployment. It records decoded PSNR and LPIPS on future frames plus the
+   latent normalised error, and appends rows to a resumable `labels.jsonl`.
+   For analysis it also stores the bias-aware optimal linear mixing coefficient
+   `lambda_linear = clip(<z0 - base, m - base> / ||m - base||^2, 0, 1)`.
+2. `--stage fit` splits pairs by place into train and held-out calibration
+   places. The trunk and improvement head predict the objective improvement
+   over base for every nonzero candidate, fitted with a smooth-L1 loss on the
+   training places. The abstain margin is calibrated on the held-out places to
+   maximise mean objective gain; the default objective is PSNR.
+3. `delta` is trained with a differentiable rollout through the same delivery
+   operator at the selected strength:
 
 ```text
 L_delta = || x_K(lambda, delta) - z_real ||^2 + gamma * mean(delta^2)
@@ -149,27 +134,29 @@ The timestep fed to the model is taken from `sigma` without a gradient (the stat
 `x_sigma` carries the same information and differentiating the sinusoidal
 embedding adds bf16 noise for no benefit).
 
+The action-prior trainer (`experiment/train_action_gate.py`) keeps the earlier
+two-variance-head objective: a Gaussian NLL on log-variances plus the paired
+preference hinge shared in `dcrm.rfwm.injection.gate.preference_loss`.
+
 ## 5. Evaluation protocol
 
-`eval_schema_init.py` runs every condition on the same record, seed and noise
-sample:
+`scripts/eval_schema_init.py` runs every condition on the same record, seed and
+noise sample:
 
-| Condition | Start state |
+| Condition | Delivery |
 |:--|:--|
 | `base@K` | pure noise, `K` steps (the reference) |
-| `fixed{s}@K` | raw memory at noise level `s`, no learned part |
-| `gate@K` | `lambda (m + delta) + (1 - lambda) eps` from the gate |
-| `guide@K` | pure noise, but the gate's `lambda` re-applied after every Euler step |
+| `fixed{s}@K` | shared operator at fixed strength `s`, no learned part |
+| `guide@K` | shared operator with the gate's selected strength and correction `delta` |
 
-`gate` vs `fixed` isolates what the gate learns; `guide` vs `gate` the delivery
-mechanism (start state versus per-step); each against `base` is the claim.
-Reported: latent rel-L2 and cosine over frames `>= 1`, decoded last-frame PSNR /
-SSIM, temporal difference, flow-warp error and latency. The summary also
+`guide` vs `fixed` isolates what the gate learns; each against `base` is the
+claim. Reported: latent rel-L2 and cosine over frames `>= 1`, decoded last-frame
+PSNR / SSIM, temporal difference, flow-warp error and latency. The summary also
 contains the strength distribution, its correlation with the realised memory
 error, a *decision* block (per-record regret against the best of the fixed-strength
 grid and the base, plus the correlation between the predicted strength and the
 per-record argmin), and a split-conformal block: the threshold on
-`E_gate - E_base - epsilon` calibrated on half the test places and the coverage
+`E_guide - E_base - epsilon` calibrated on half the test places and the coverage
 achieved on the other half.
 
 ## 6. Pilot result
@@ -243,9 +230,10 @@ the prior with the model's own error.
 ### Step-wise delivery of the same gate (56 test places, 4 steps)
 
 The diagnostic below shows that a start state at `sigma = 1 - lambda` is largely
-overwritten by four Euler steps. `dcrm.rollout.video.memory_guidance` re-applies
-the same `lambda` after every step, and `eval_schema_init.py` reports it as
-`guide@K`:
+overwritten by four Euler steps. The step-wise operator (at the time
+`dcrm.rollout.video.memory_guidance`, now `dcrm.rfwm.injection.delivery`)
+re-applies the same `lambda` after every step, and `eval_schema_init.py` reported
+it as `guide@K`:
 
 | condition | rel-L2 | paired delta vs base | wins |
 |:--|--:|--:|--:|
@@ -545,14 +533,58 @@ epochs, delta 3 epochs): `lambda` mean 0.307 +/- 0.052 on trainval (range
   pairs of differentiable rollout, ~210 s per epoch); the labels stage is ~5 min
   and is cached in `labels.jsonl`, so `--stage fit` can reuse it.
 
+### Policy gate and delivery ablation (current video branch)
+
+`configs/schema_gate/train.yaml` trains the `PolicyGate` on 310 trainval pairs
+(248 train / 62 held-out calibration places) over the grid
+`{0, 0.05, ..., 0.9}` with PSNR improvement as the objective
+(31,227 trainable parameters). On the 56-place test set
+(`outputs/rfwm/results/schema_gate/eval_policy_pair/summary.json`):
+
+| condition | rel-L2 | cosine | PSNR | SSIM | warp |
+|:--|--:|--:|--:|--:|--:|
+| `base@4` | 0.6263 | 0.7858 | 19.10 | 0.6196 | 11.83 |
+| `guide@4` (`PolicyGate`, budget schedule) | **0.5927** | **0.8038** | **19.57** | **0.6390** | **10.50** |
+
+Paired rel-L2 delta -0.0336 (se 0.0030, 54/56 wins). On the 44 test scenes with a
+memory (`eval_policy_navtest56`), decoded PSNR improves +0.303 (se 0.038, 40/44
+wins) and SSIM +0.005 (35/9 wins/losses), but **LPIPS degrades +0.026 (0/44
+wins)**: low-passing the clip and guiding toward it smooths detail that LPIPS
+penalises even when MSE improves. This is an open trade-off.
+
+The delivery-schedule ablation (`experiment/ablate_injection_schedule.py`,
+config `configs/schema_gate/ablate_schedule.yaml`) shows `constant` per-step
+guidance is stronger than the `budget` schedule currently used in the training
+configs: at fixed strength 0.3, rel-L2 is 0.5843 (`constant`) vs 0.6075
+(`budget`), and PSNR +0.429 vs +0.263. Using `constant` or re-calibrating the
+strength grid under `budget` is an unresolved decision.
+
+Full-split navtest evaluation (`experiment/eval_video_gate_navtest.py`) was run
+once with the older `train_all` checkpoint (`SchemaGate`, 12,146 scenes, 11,273
+with memory) and degraded every metric: PSNR -0.134, SSIM -0.012, LPIPS +0.089
+(worse). It has not yet been rerun with the `PolicyGate` checkpoint through
+`configs/schema_gate/eval_video_navtest.yaml`, so out-of-split generalisation is
+still unverified.
+
+### VGGT static-memory prototype (exploratory, negative)
+
+`experiment/static_memory_vggt.py` fuses several trainval visits of a place into
+a VGGT-reconstructed static point cloud and renders a memory clip for the 56
+test pairs. `experiment/eval_static_memory_quality.py` shows it does not beat a
+single remembered clip: `static` vs `raw` rel-L2 +0.007 (28/28 wins), PSNR
+-1.14, SSIM -0.154, LPIPS +0.359; `static_lowpass` improves rel-L2 by 0.064
+(40/56) but degrades PSNR -0.73, SSIM -0.194 and LPIPS +0.553. Keep as an
+exploratory branch only.
+
 ## 7. Falsification
 
 | Question | Signal that would falsify the claim |
 |:--|:--|
-| Does memory help at matched steps? | `gate@K` rel-L2 >= `base@K` on the paired test set |
-| Is the gate doing anything? | `gate@K` <= `fixed{s}@K` for every fixed `s` |
-| Is the strength meaningful? | predicted `s^2` uncorrelated with the realised memory error |
-| Is it just the extra stochasticity? | `base@K` with matched start sigma matches `gate@K` |
+| Does memory help at matched steps? | `guide@K` rel-L2 >= `base@K` on the paired test set |
+| Is the gate doing anything? | `guide@K` >= `fixed{s}@K` for the selected strength |
+| Is the strength meaningful? | predicted improvement uncorrelated with realised objective gain |
+| Is it just the extra stochasticity? | `base@K` with matched schedule matches `guide@K` |
+| Does the gain generalise? | full-split navtest deltas <= 0 |
 
 ## 8. Risks
 

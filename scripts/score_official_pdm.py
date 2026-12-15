@@ -27,7 +27,7 @@ import numpy as np
 
 from dcrm.data.navtest import navtest_log_names, token_to_log
 from dcrm.eval.pdm_pool import PdmPool
-from dcrm.paths import SIMWAM_ROOT
+from dcrm.paths import NAVSIM_DATA_ROOT, SIMWAM_ROOT
 from dcrm.experiments.provenance import save_json
 
 KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
@@ -41,7 +41,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--eval-dir", required=True, help="output_dir of eval_navsim.py")
     parser.add_argument("--out", default="", help="defaults to --eval-dir")
-    parser.add_argument("--data-root", default="/opt/data/private/navsim_workspace/dataset")
+    parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
     parser.add_argument("--split-name", default="navtest", help="scene-filter name")
     parser.add_argument("--split", default="test", help="on-disk split directory")
     parser.add_argument("--workers", type=int, default=8)

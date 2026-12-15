@@ -1,8 +1,10 @@
 """Frozen SimWAM host.
 
-Loads the released checkpoint with the 5B video DiT skipped (`skip_dit_load_from_pretrain=True`)
-and only the VAE fetched from ModelScope. Text context is a zero tensor so no T5 download is
-needed; this is sufficient for representation/candidate extraction but not for final quality.
+Loads the released checkpoint with the 5B video DiT skipped
+(``skip_dit_load_from_pretrain=True``) and only the VAE fetched from
+ModelScope. The text context is the cached T5 prompt embedding built by the
+official precompute script; :func:`load_cached_context` raises a clear error
+when the cache is missing.
 """
 
 from __future__ import annotations
@@ -54,7 +56,8 @@ def load_cached_context(
     path = cached_context_path(prompt, cache_dir, context_len)
     if not path or not os.path.exists(path):
         raise FileNotFoundError(
-            f"missing prompt cache: {path}; run scripts/precompute_navsim_text_embeds.py"
+            "missing prompt cache: "
+            f"{path}; run third_party/SimWAM/scripts/precompute_navsim_text_embeds.py"
         )
     payload = torch.load(path, map_location="cpu")
     context = payload["context"].to(device=device, dtype=torch.bfloat16)

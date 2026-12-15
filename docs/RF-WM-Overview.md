@@ -1,7 +1,7 @@
 ---
 title: "RF-WM: Route Familiarity for Rollout World Models"
 status: framework-v1
-date_updated: "2026-12-06"
+date_updated: "2026-12-15"
 ---
 
 # 0. One-sentence thesis
@@ -39,25 +39,32 @@ the role of memory, and the evaluation target:
 ```text
 offline: map/grid place index -> visits, exposure statistics, latent bank
                      ↓
-online:  place id -> static descriptor (exposure, kappa, retrieval, speed, gap)
+online:  scenario descriptor (memory/current similarity, pose residual,
+         speed ratio, gap, exposure, kappa, command match)
                      ↓
-         gate -> (injection strength lambda, low-rank memory correction delta)
+         PolicyGate -> strength candidate on a grid (0 = abstain) + delta
                      ↓
-         x_sigma = lambda (m + delta) + (1 - lambda) eps      (sigma = 1 - lambda)
+         shared delivery: per-step guidance toward (1 - sigma) memory + sigma eps
                      ↓
          frozen world model denoises K steps -> rollout, decision
 ```
 
-The strength is derived, not tuned: with memory error variance `s^2` the MMSE
-weight of the memory against the sampler prior is `lambda = 1 / (1 + s^2)`, so
-the gate only has to predict *how wrong the remembered clip is*, a quantity it
-can learn from revisits.
+The video gate (`dcrm/rfwm/injection/policy.py`) is decision-theoretic rather
+than an analytic inverse-variance formula: it predicts the measured improvement
+over the base rollout for each candidate strength and abstains when no candidate
+clears a margin calibrated on held-out places. The inverse-variance
+`SchemaGate` (`dcrm/rfwm/injection/gate.py`) remains only for the action-prior
+branch. The shared delivery operator (`dcrm/rfwm/injection/delivery.py`) applies
+the selected strength and correction after each Euler step.
 
-Implementation status: the place unit, the static descriptor, the gate, the
-partially noised video rollout, the pair builder, the training loop and the
-test-set comparison are implemented. The decision layer (hazard prior, risk
-ranking) and the episodic / attention-context memory paths were removed from the
-tree; see `docs/RF-WM-Implementation.md` for the current contract.
+Implementation status: place unit, scenario descriptor, policy gate, shared
+delivery operator, low-frequency clip preparation, pair builder, config-driven
+training and test-set evaluation are implemented. The decision layer (hazard
+prior, risk ranking), episodic / attention-context memory and retired side
+scripts were removed from the tree. On the 56-place test set the low-passed
+memory lowers latent rel-L2 from 0.6263 to 0.5927, but LPIPS degrades and the
+full-split navtest result with the policy gate is still pending; see
+`docs/RF-WM-Implementation.md` for numbers and caveats.
 
 # 4. Novelty vs recent work
 
@@ -74,8 +81,8 @@ tree; see `docs/RF-WM-Implementation.md` for the current contract.
 - **RIWM** (2609.03774): safety-critical episodic memory + assurance; no fast
   path or exposure-dependent learning.
 
-The new combination is: **place-level static schema + MMSE-calibrated latent
-initialisation + low-rank memory correction + conformal risk control**.
+The new combination is: **place-level static schema + deployment-calibrated
+strength selection + low-rank memory correction + conformal risk control**.
 
 # 5. The data gate
 
