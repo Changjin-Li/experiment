@@ -202,7 +202,7 @@ def download_file(
     os.makedirs(download_dir, exist_ok=True)
     for attempt in range(1, retries + 1):
         resume = os.path.getsize(part) if os.path.exists(part) else 0
-        headers = {"User-Agent": "rfwm-navsim-downloader/1.0"}
+        headers = {"User-Agent": "navsim-downloader/1.0"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         if resume:

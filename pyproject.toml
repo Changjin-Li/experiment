@@ -1,7 +1,7 @@
 [project]
 name = "dcrm"
 version = "0.1.0"
-description = "RF-WM: Route-Familiarity World Models"
+description = "SimWAM baseline evaluation and NAVSIM dataset utilities"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.23"]
 

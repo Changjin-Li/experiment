@@ -171,12 +171,8 @@ def test_split_paths_v1_and_v2(monkeypatch):
 
 def test_output_names_are_version_aware(monkeypatch):
     monkeypatch.setattr(paths, "OUTPUTS_ROOT", "/outputs")
-    monkeypatch.setattr(paths, "RFWM_RESULTS", "/results")
     assert paths.clip_index_path("mini").endswith("clip_index.json")
     assert paths.clip_index_path("navtest", "v2").endswith("clip_index_navtest_v2.json")
-    assert paths.place_index_path("navhard").endswith("place_index_navhard_v2.json")
-    assert paths.result_path("eval.json").endswith("eval.json")
-    assert paths.result_path("eval.json", "v2").endswith("eval_v2.json")
 
 
 def test_split_spec_resolves_synthetic_dirs(monkeypatch):

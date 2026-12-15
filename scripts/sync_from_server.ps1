@@ -9,9 +9,9 @@
 # overridden with -RemoteRoot or the RFWM_SERVER_ROOT environment variable.
 # Sync direction is server -> local; same-name files are overwritten.
 #
-# Only source code and result JSON/log files are kept locally.  Latent banks,
-# checkpoints and pickles are regenerable artifacts: they stay on the server so
-# a results pull does not copy bulk data onto a local disk.
+# Only source code and result JSON/log files are kept locally. Checkpoints and
+# pickles are regenerable artifacts: they stay on the server so a results pull
+# does not copy bulk data onto a local disk.
 [CmdletBinding()]
 param(
     [ValidateSet("code", "results", "all")]
@@ -33,9 +33,9 @@ if (-not $LocalRoot) {
 }
 $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
-$CodeDirs = @("dcrm", "data", "scripts", "docs", "tests", "configs", "experiment")
+$CodeDirs = @("dcrm", "data", "scripts", "tests")
 $CodeFiles = @("README.md", "pyproject.toml")
-$ResultDirs = @("outputs/rfwm/results")
+$ResultDirs = @("outputs/official_eval", "outputs/rfwm/results")
 
 $SshArgs = @("-o", "StrictHostKeyChecking=accept-new")
 $ScpArgs = @("-o", "StrictHostKeyChecking=accept-new")
@@ -106,7 +106,7 @@ function Show-Summary {
 }
 
 function Remove-LocalPycache {
-    foreach ($dir in @("dcrm", "data", "scripts", "tests", "experiment")) {
+    foreach ($dir in @("dcrm", "data", "scripts", "tests")) {
         $target = Join-Path $LocalRoot $dir
         if (Test-Path $target) {
             Get-ChildItem $target -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
