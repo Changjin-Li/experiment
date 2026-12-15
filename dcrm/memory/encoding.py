@@ -66,6 +66,15 @@ def _preprocess_many(paths: list[str], size: tuple[int, int], workers: int = 1):
         return list(pool.map(lambda path: _preprocess(path, size), paths))
 
 
+def appearance_vector(latents: np.ndarray) -> np.ndarray:
+    """Compact channel mean/std signature of the first latent frame."""
+    array = np.asarray(latents, dtype=np.float32)
+    first = array[:, 0]
+    return np.concatenate(
+        [first.mean(axis=(1, 2)), first.std(axis=(1, 2))]
+    ).astype(np.float32)
+
+
 def encode_clip(
     vae,
     paths: list[str],
@@ -83,8 +92,4 @@ def encode_clip(
             [video.to(device=device, dtype=torch.bfloat16)], device=str(device)
         )[0].float()
     latents = latent.cpu().numpy().astype(np.float16)
-    first = latents[:, 0].astype(np.float32)
-    appearance = np.concatenate(
-        [first.mean(axis=(1, 2)), first.std(axis=(1, 2))]
-    ).astype(np.float32)
-    return latents, appearance
+    return latents, appearance_vector(latents)

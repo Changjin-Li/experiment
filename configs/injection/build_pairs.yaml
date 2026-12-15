@@ -1,0 +1,17 @@
+# Build retrieval-conditioned target/memory latent pairs for adapter training.
+memory: outputs/memory/trainval/memory_index.json
+index: outputs/clip_index_trainval.json
+out: outputs/injection/pairs_trainval.json
+targets_dir: outputs/injection/targets
+limit: 50
+stride: 1
+device: cuda
+encode_height: 384
+encode_width: 672
+encode_workers: 32
+sigma_pos: 2.0
+sigma_yaw: 0.15
+sigma_speed: 0.5
+min_retrieval_score: 0.35
+top_k_prototypes: 2
+exclude_same_log: 0

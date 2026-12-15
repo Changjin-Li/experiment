@@ -98,6 +98,22 @@ python scripts/build_memory.py --config configs/memory/build.yaml
 python scripts/retrieve_memory.py --config configs/memory/retrieve.yaml
 ```
 
+## Video-side memory injection
+
+`dcrm/injection` implements an uncertainty-aware spectral memory adapter:
+retrieved visual prototypes are anchored on the current frame latent, optionally
+retimed along retrieved progress, corrected by a low-rank residual, and split
+into radial spatial-frequency bands. Learned per-band/per-frame gains implement
+a Wiener/Kalman-style blending operator, while `beta` predicts the memory weight
+of a rectified-flow initialization state `x_sigma0 = beta * prior + (1-beta)*eps`
+with `sigma0 = 1 - beta`. Optional band-wise guidance is applied only above the
+configured `sigma_stop`.
+
+```bash
+python scripts/build_injection_pairs.py --config configs/injection/build_pairs.yaml
+python scripts/train_memory_adapter.py --config configs/injection/train_adapter.yaml
+```
+
 ## Server environment
 
 ```bash
