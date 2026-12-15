@@ -176,6 +176,7 @@ def test_path_storage_prototypes_cluster_and_rank_appearance(tmp_path):
 def test_structure_visits_and_low_frequency_fusion(tmp_path):
     from dcrm.memory.structure import (
         fuse_prototype_from_visits,
+        fuse_structure_with_confidence,
         low_frequency_part,
     )
 
@@ -205,6 +206,19 @@ def test_structure_visits_and_low_frequency_fusion(tmp_path):
     original_low = low_frequency_part(prototype, bands=4, structure_bands=2)
     fused_low = low_frequency_part(fused, bands=4, structure_bands=2)
     assert np.mean((fused_low - low) ** 2) <= np.mean((original_low - low) ** 2)
+
+    # Region-level disagreement should lower the consensus confidence map.
+    clean = [low.copy(), low.copy()]
+    noisy = low.copy()
+    noisy[:, :, 2:4, 2:4] += 5.0
+    _, _, consistency_clean = fuse_structure_with_confidence(
+        clean, [1.0, 1.0], bands=4, structure_bands=2
+    )
+    _, confidence_noisy, consistency_noisy = fuse_structure_with_confidence(
+        [low.copy(), noisy], [1.0, 1.0], bands=4, structure_bands=2
+    )
+    assert consistency_clean >= consistency_noisy
+    assert confidence_noisy.min() < confidence_noisy.max()
 
 
 def test_retrieval_abstains_for_unseen_pose(tmp_path):

@@ -195,15 +195,30 @@ def fuse_prototype_record_clip(
     )
     visit_latents = [latents.astype(np.float32) for latents, _ in encoded]
     qualities = [float(visit.get("quality", 1.0)) for visit in visits]
+    structure_bands = int(getattr(config, "structure_bands", 4))
+    structure_weight = float(getattr(config, "structure_weight", 0.9))
+    band_decay = float(getattr(config, "structure_band_decay", 1.0))
+    variance_tau = float(getattr(config, "structure_variance_tau", 4.0))
+    consistency_tau = float(getattr(config, "structure_consistency_tau", 4.0))
     fused = fuse_prototype_from_visits(
         prototype_latent,
         visit_latents,
         qualities,
         bands=4,
-        structure_bands=int(getattr(config, "structure_bands", 2)),
-        structure_weight=float(getattr(config, "structure_weight", 0.5)),
+        structure_bands=structure_bands,
+        structure_weight=structure_weight,
+        band_decay=band_decay,
+        variance_tau=variance_tau,
+        consistency_tau=consistency_tau,
     )
-    fused_name = os.path.splitext(os.path.basename(clip_key))[0] + "_fused.npz"
+    signature = (
+        f"b{structure_bands}_w{structure_weight:.3f}_d{band_decay:.3f}"
+        f"_v{variance_tau:.3f}_c{consistency_tau:.3f}"
+    ).replace(".", "p")
+    fused_name = (
+        os.path.splitext(os.path.basename(clip_key))[0]
+        + f"_fused_{signature}.npz"
+    )
     fused_path = os.path.join(memory_root, "fused_clips", fused_name)
     os.makedirs(os.path.dirname(fused_path), exist_ok=True)
     np.savez(fused_path, latents=fused.astype(np.float16))

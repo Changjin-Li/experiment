@@ -18,3 +18,8 @@ encode_width: 672
 encode_workers: 32
 min_retrieval_score: 0.2
 top_k_prototypes: 1
+structure_bands: 4
+structure_weight: 0.9
+structure_band_decay: 1.0
+structure_variance_tau: 4.0
+structure_consistency_tau: 4.0

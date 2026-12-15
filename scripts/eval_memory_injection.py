@@ -170,6 +170,11 @@ def main() -> None:
     parser.add_argument("--encode-workers", type=int, default=32)
     parser.add_argument("--min-retrieval-score", type=float, default=0.35)
     parser.add_argument("--top-k-prototypes", type=int, default=1)
+    parser.add_argument("--structure-bands", type=int, default=4)
+    parser.add_argument("--structure-weight", type=float, default=0.9)
+    parser.add_argument("--structure-band-decay", type=float, default=1.0)
+    parser.add_argument("--structure-variance-tau", type=float, default=4.0)
+    parser.add_argument("--structure-consistency-tau", type=float, default=4.0)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -412,6 +417,9 @@ def main() -> None:
                 bands=adapter_config.bands,
                 structure_bands=int(memory_config.structure_bands),
                 structure_weight=float(memory_config.structure_weight),
+                band_decay=float(memory_config.structure_band_decay),
+                variance_tau=float(memory_config.structure_variance_tau),
+                consistency_tau=float(memory_config.structure_consistency_tau),
             )
             prototype_latents[clip_path] = fused.astype(np.float16)
         else:

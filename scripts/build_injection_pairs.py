@@ -56,6 +56,11 @@ def main() -> None:
     parser.add_argument("--min-retrieval-score", type=float, default=0.35)
     parser.add_argument("--top-k-prototypes", type=int, default=2)
     parser.add_argument("--exclude-same-log", type=int, default=0)
+    parser.add_argument("--structure-bands", type=int, default=4)
+    parser.add_argument("--structure-weight", type=float, default=0.9)
+    parser.add_argument("--structure-band-decay", type=float, default=1.0)
+    parser.add_argument("--structure-variance-tau", type=float, default=4.0)
+    parser.add_argument("--structure-consistency-tau", type=float, default=4.0)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)

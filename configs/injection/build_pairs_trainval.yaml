@@ -15,3 +15,8 @@ sigma_speed: 0.5
 min_retrieval_score: 0.25
 top_k_prototypes: 2
 exclude_same_log: 1
+structure_bands: 4
+structure_weight: 0.9
+structure_band_decay: 1.0
+structure_variance_tau: 4.0
+structure_consistency_tau: 4.0
