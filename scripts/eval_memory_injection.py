@@ -332,6 +332,7 @@ def main() -> None:
         grid=(adapter_config.grid_h, adapter_config.grid_w),
         beta_min=adapter_config.beta_min,
         beta_max=adapter_config.beta_max,
+        band_prior_end=adapter_config.band_prior_end,
     ).to(device)
     adapter.load_state_dict(checkpoint["state_dict"])
     adapter.eval()

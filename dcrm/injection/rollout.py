@@ -172,6 +172,9 @@ def memory_conditioned_rollout(
     )
     prior_cast = memory_prior.to(dtype)
     noise_cast = noise.to(dtype)
+    # Both the initialization and the per-step guidance are scaled by the same
+    # learned confidence beta so that beta=0 is an exact base-model fallback.
+    effective_gains = band_gains.float() * beta.float().view(-1, 1, 1)
 
     def after_step(
         latents: torch.Tensor, sigma_after: torch.Tensor, _: int
@@ -182,7 +185,7 @@ def memory_conditioned_rollout(
         sigma_view = sigma_after.to(latents.dtype).view(-1, 1, 1, 1, 1)
         target = (1.0 - sigma_view) * prior_cast + sigma_view * noise_cast
         difference = (target - latents).float()
-        filtered = apply_band_filter(difference, band_gains.float(), masks=masks)
+        filtered = apply_band_filter(difference, effective_gains, masks=masks)
         filtered = filtered.to(latents.dtype)
         active_view = active.view(-1, 1, 1, 1, 1)
         return latents + active_view * filtered

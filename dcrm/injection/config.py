@@ -29,8 +29,9 @@ class AdapterConfig:
     bands: int = 4
     hidden: int = 128
     rank: int = 8
-    beta_min: float = 0.05
+    beta_min: float = 0.0
     beta_max: float = 0.8
+    band_prior_end: float = 1.5
     guidance_enabled: int = 1
     sigma_stop: float = 0.0
 

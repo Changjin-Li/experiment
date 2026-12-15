@@ -117,6 +117,43 @@ def test_adapter_shapes_gating_and_initial_state():
     assert all(torch.isfinite(gradient).all() for gradient in gradients)
 
 
+def test_guidance_is_gated_by_beta():
+    torch.manual_seed(0)
+    adapter = SpectralMemoryAdapter(
+        context_dim=9,
+        latent_channels=4,
+        latent_frames=3,
+        bands=3,
+        hidden=16,
+        rank=2,
+        grid=(2, 3),
+        beta_min=0.0,
+        beta_max=0.8,
+    )
+    with torch.no_grad():
+        adapter.beta_head.weight.zero_()
+        adapter.beta_head.bias.fill_(-100.0)
+    memory = torch.randn(1, 4, 3, 8, 12)
+    current = torch.randn(1, 4, 1, 8, 12)
+    context = torch.randn(1, 9)
+    noise = torch.randn_like(memory)
+    out = memory_conditioned_rollout(
+        _Model(),
+        adapter,
+        memory,
+        current,
+        context,
+        noise,
+        torch.zeros(1, 4),
+        torch.ones(1, 4, dtype=torch.bool),
+        steps=2,
+        use_guidance=True,
+        velocity_fn=lambda latents, sigma: torch.zeros_like(latents),
+    )
+    assert torch.allclose(out["latents"][:, :, 0:1], current)
+    assert torch.allclose(out["latents"][:, :, 1:], noise[:, :, 1:], atol=1e-5)
+
+
 def test_memory_conditioned_rollout_pins_frame_zero_and_trains_beta():
     torch.manual_seed(0)
     adapter = _adapter()

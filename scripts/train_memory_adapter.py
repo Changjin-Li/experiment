@@ -27,7 +27,7 @@ import torch
 from dcrm.experiments.config import apply_defaults
 from dcrm.experiments.provenance import save_json
 from dcrm.injection import SpectralMemoryAdapter
-from dcrm.injection.rollout import memory_conditioned_rollout
+from dcrm.injection.rollout import denoise_from_state, memory_conditioned_rollout
 from dcrm.injection.spectral import band_relative_mse, radial_band_masks
 from dcrm.paths import SIMWAM_CHECKPOINT
 
@@ -166,15 +166,21 @@ def compute_loss(
     target: torch.Tensor,
     masks: torch.Tensor,
     weights: dict,
-    target_retime: bool = False,
+    band_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict]:
     future = target[:, :, 1:].float()
     prior_future = out["memory_prior"].float()[:, :, 1:]
     denom = future.pow(2).mean().clamp_min(1e-6)
     prior_loss = (prior_future - future).pow(2).mean() / denom
-    spectral_loss = band_relative_mse(
+    band_losses = band_relative_mse(
         out["memory_prior"][:, :, 1:], target[:, :, 1:], masks=masks
-    ).mean()
+    )
+    if band_weights is not None:
+        spectral_loss = (band_losses * band_weights.view(1, -1)).sum(dim=1).mean() / (
+            band_weights.sum().clamp_min(1e-6)
+        )
+    else:
+        spectral_loss = band_losses.mean()
     delta_loss = out["delta"].float().pow(2).mean()
     metrics = {
         "prior": round(float(prior_loss.detach()), 5),
@@ -220,12 +226,15 @@ def main() -> None:
     parser.add_argument("--bands", type=int, default=4)
     parser.add_argument("--hidden", type=int, default=128)
     parser.add_argument("--rank", type=int, default=8)
-    parser.add_argument("--beta-min", type=float, default=0.05)
+    parser.add_argument("--beta-min", type=float, default=0.0)
     parser.add_argument("--beta-max", type=float, default=0.8)
-    parser.add_argument("--prior-weight", type=float, default=0.5)
-    parser.add_argument("--spectral-weight", type=float, default=0.5)
+    parser.add_argument("--band-prior-end", type=float, default=1.5)
+    parser.add_argument("--band-weights", default="1.0,0.5,0.25,0.125")
+    parser.add_argument("--prior-weight", type=float, default=0.2)
+    parser.add_argument("--spectral-weight", type=float, default=1.0)
     parser.add_argument("--rollout-weight", type=float, default=1.0)
-    parser.add_argument("--delta-weight", type=float, default=1e-3)
+    parser.add_argument("--delta-weight", type=float, default=0.05)
+    parser.add_argument("--eval-base", type=int, default=1)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--log-every", type=int, default=5)
     args = parser.parse_args()
@@ -262,7 +271,14 @@ def main() -> None:
         grid=(args.grid_h, args.grid_w),
         beta_min=args.beta_min,
         beta_max=args.beta_max,
+        band_prior_end=args.band_prior_end,
     ).to(device)
+    band_weight_values = [float(value) for value in args.band_weights.split(",") if value]
+    if len(band_weight_values) != args.bands:
+        raise ValueError(
+            f"--band-weights must contain {args.bands} values, got {len(band_weight_values)}"
+        )
+    band_weights = torch.tensor(band_weight_values, dtype=torch.float32, device=device)
     if args.init_adapter:
         payload = torch.load(args.init_adapter, map_location="cpu", weights_only=False)
         adapter.load_state_dict(payload["state_dict"])
@@ -348,7 +364,25 @@ def main() -> None:
                 retime_frames=batch["retime_frames"],
                 frame_confidence=batch["frame_confidence"],
             )
-        loss, metrics = compute_loss(out, batch["target"], masks, loss_weights)
+        loss, metrics = compute_loss(
+            out, batch["target"], masks, loss_weights, band_weights=band_weights
+        )
+        if not training and args.mode == "rollout" and args.eval_base:
+            base_latents = denoise_from_state(
+                model,
+                batch["noise"].clone(),
+                1.0,
+                args.steps,
+                context,
+                context_mask,
+                batch["current"],
+            )
+            future = batch["target"].float()[:, :, 1:]
+            base_error = (
+                (base_latents.float()[:, :, 1:] - future).pow(2).mean()
+                / future.pow(2).mean().clamp_min(1e-6)
+            )
+            metrics["base_rollout"] = round(float(base_error.detach()), 5)
         if training:
             return loss, metrics
         return None, metrics
@@ -419,6 +453,7 @@ def main() -> None:
             "rank": args.rank,
             "beta_min": args.beta_min,
             "beta_max": args.beta_max,
+            "band_prior_end": args.band_prior_end,
             "guidance_enabled": args.guidance_enabled,
             "sigma_stop": args.sigma_stop,
         },

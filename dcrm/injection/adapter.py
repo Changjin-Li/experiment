@@ -99,8 +99,9 @@ class SpectralMemoryAdapter(nn.Module):
         hidden: int = 128,
         rank: int = 8,
         grid: tuple[int, int] = (4, 6),
-        beta_min: float = 0.05,
+        beta_min: float = 0.0,
         beta_max: float = 0.8,
+        band_prior_end: float = 1.5,
     ) -> None:
         super().__init__()
         self.context_dim = int(context_dim)
@@ -123,7 +124,9 @@ class SpectralMemoryAdapter(nn.Module):
         self.beta_head = nn.Linear(hidden, 1)
         # Favour coarse structure at initialisation: low bands start open, high
         # bands start conservative; the head can move away from this prior.
-        prior_bias = torch.linspace(0.8, -0.8, self.bands)
+        prior_bias = torch.linspace(
+            float(band_prior_end), -float(band_prior_end), self.bands
+        )
         self.register_buffer("band_prior", prior_bias)
         pooled_dim = self.latent_channels * self.latent_frames * self.grid[0] * self.grid[1]
         self.residual_fc1 = nn.Linear(pooled_dim + hidden, hidden)
