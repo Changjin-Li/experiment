@@ -1,10 +1,11 @@
 # Build the full trainval route-memory index with path-stored visual prototypes.
 index: outputs/clip_index_trainval.json
-out: outputs/memory/trainval_full
+out: outputs/memory/trainval_full_v2
 max_logs: 0
 visual_enabled: 1
 visual_storage: paths
-max_visual_candidates: 2
+max_visual_candidates: 3
+appearance_pool: 8
 frames: 9
 frame_dt: 0.5
 segment_length_m: 24.0

@@ -6,6 +6,8 @@ import json
 import math
 import os
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Callable, Optional
 
 import numpy as np
@@ -280,31 +282,97 @@ def build_prototypes_paths(
     visits: list[dict],
     config: MemoryConfig,
     key: str,
+    descriptor_cache: Optional[dict[str, np.ndarray]] = None,
 ) -> list[dict]:
-    """Select prototype frame paths by metadata without reading images or VAE."""
-    order = sorted(visits, key=lambda item: (item["entry"]["ts"], item["entry"]["token"]))
-    count = max(1, min(int(config.max_prototypes), len(order)))
-    if len(order) <= count:
-        selected = list(order)
-    else:
-        indices = np.linspace(0, len(order) - 1, count).round().astype(int)
-        selected = []
-        for index in indices:
-            visit = order[int(index)]
-            if visit not in selected:
-                selected.append(visit)
+    """Cluster visits by cheap appearance descriptors and store medoid paths."""
+    from dcrm.memory.appearance import image_descriptor
+
+    candidates = _select_visual_candidates(visits, config)
+    cache = descriptor_cache if descriptor_cache is not None else {}
+    items = []
+    missing_paths = []
+    descriptor_fn = partial(image_descriptor, size=int(config.appearance_pool))
+    for visit in candidates:
+        path = visit["frame_paths"][0]
+        if path not in cache:
+            missing_paths.append(path)
+    if missing_paths:
+        workers = min(64, max(len(missing_paths), 1))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for path, descriptor in zip(
+                missing_paths, pool.map(descriptor_fn, missing_paths)
+            ):
+                cache[path] = descriptor
+    for visit in candidates:
+        descriptor = np.asarray(cache[visit["frame_paths"][0]], dtype=np.float32)
+        items.append(
+            {
+                "descriptor": descriptor,
+                "visit": visit,
+                "quality": float(visit["quality"]),
+            }
+        )
+    ordered = sorted(
+        items, key=lambda item: (-item["quality"], item["visit"]["entry"]["token"])
+    )
+    clusters: list[dict] = []
+    for item in ordered:
+        best_index = -1
+        best_similarity = -2.0
+        for index, cluster in enumerate(clusters):
+            similarity = _cosine(item["descriptor"], cluster["centroid"])
+            if similarity > best_similarity:
+                best_similarity = similarity
+                best_index = index
+        if (
+            not clusters
+            or (
+                best_similarity < float(config.appearance_threshold)
+                and len(clusters) < int(config.max_prototypes)
+            )
+        ):
+            clusters.append({"centroid": item["descriptor"].copy(), "members": [item]})
+        else:
+            cluster = clusters[best_index]
+            cluster["members"].append(item)
+            centroid = np.stack(
+                [member["descriptor"] for member in cluster["members"]]
+            ).mean(axis=0)
+            norm = float(np.linalg.norm(centroid))
+            cluster["centroid"] = centroid / norm if norm > 1e-12 else centroid
+
     prototypes = []
     safe_key = key.replace(":", "_")
-    for cluster_index, visit in enumerate(selected):
+    for cluster_index, cluster in enumerate(clusters):
+        members = cluster["members"]
+        pairs = []
+        for i in range(len(members)):
+            for j in range(i + 1, len(members)):
+                pairs.append(_cosine(members[i]["descriptor"], members[j]["descriptor"]))
+        intra = float(np.mean(pairs)) if pairs else 1.0
+        medoid = members[0]
+        if len(members) > 1:
+            centroid = np.mean([member["descriptor"] for member in members], axis=0)
+            medoid = max(
+                members, key=lambda member: _cosine(member["descriptor"], centroid)
+            )
+        visit = medoid["visit"]
         filename = f"{safe_key}_{cluster_index}.npz"
-        reliability = float(visit["quality"])
+        reliability = (
+            float(medoid["quality"])
+            * (0.5 + 0.5 * max(-1.0, min(1.0, intra)))
+            * (len(members) / (len(members) + 1.0))
+        )
         prototypes.append(
             {
                 "clip_path": f"clips/{filename}",
                 "frame_paths": list(visit["frame_paths"]),
-                "cluster_size": 1,
-                "intra_similarity": 1.0,
-                "reliability": round(reliability * 0.5, 6),
+                "appearance": [
+                    round(float(value), 5) for value in medoid["descriptor"].tolist()
+                ],
+                "cluster_size": len(members),
+                "intra_similarity": round(float(intra), 6),
+                "reliability": round(float(reliability), 6),
                 "valid_mask": [bool(value) for value in visit["valid"]],
                 "source": {
                     "log": visit["log"],
@@ -322,12 +390,13 @@ def build_prototypes(
     encode_fn: Optional[Callable[[list[str]], tuple[np.ndarray, np.ndarray]]],
     clips_dir: Optional[str],
     key: str,
+    descriptor_cache: Optional[dict[str, np.ndarray]] = None,
 ) -> list[dict]:
     """Encode visits, cluster appearance modes and keep medoid visual prototypes."""
     if not bool(config.visual_enabled):
         return []
     if str(config.visual_storage) == "paths":
-        return build_prototypes_paths(visits, config, key)
+        return build_prototypes_paths(visits, config, key, descriptor_cache)
     if encode_fn is None:
         return []
     if not clips_dir:
@@ -463,6 +532,30 @@ def build_memory(
             visit["log"] = log_name
             grouped[key].append(visit)
 
+    descriptor_cache: dict[str, np.ndarray] = {}
+    if bool(config.visual_enabled) and str(config.visual_storage) == "paths":
+        from dcrm.memory.appearance import image_descriptor
+
+        candidate_paths = set()
+        for key, visits in grouped.items():
+            if len(visits) < int(config.min_visits_per_segment):
+                continue
+            if len(visits) > int(config.max_visits_per_segment):
+                visits = sorted(
+                    visits, key=lambda item: (-item["quality"], item["entry"]["ts"])
+                )[: int(config.max_visits_per_segment)]
+            for visit in _select_visual_candidates(visits, config):
+                candidate_paths.add(visit["frame_paths"][0])
+        if candidate_paths:
+            ordered_paths = sorted(candidate_paths)
+            descriptor_fn = partial(image_descriptor, size=int(config.appearance_pool))
+            workers = min(64, len(ordered_paths))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for path, descriptor in zip(
+                    ordered_paths, pool.map(descriptor_fn, ordered_paths)
+                ):
+                    descriptor_cache[path] = descriptor
+
     segments = {}
     total_visits = 0
     total_prototypes = 0
@@ -492,7 +585,9 @@ def build_memory(
             "speed_q90": geometry["speed_q90"],
             "curvature_mean": geometry["curvature_mean"],
         }
-        prototypes = build_prototypes(aligned, config, encode_fn, clips_dir, key)
+        prototypes = build_prototypes(
+            aligned, config, encode_fn, clips_dir, key, descriptor_cache=descriptor_cache
+        )
         total_prototypes += len(prototypes)
 
         n_valid = len(aligned)
@@ -544,6 +639,7 @@ def build_memory(
             "max_prototypes": config.max_prototypes,
             "max_visual_candidates": config.max_visual_candidates,
             "visual_storage": config.visual_storage,
+            "appearance_pool": config.appearance_pool,
             "appearance_threshold": config.appearance_threshold,
             "min_visits_for_confidence": config.min_visits_for_confidence,
             "visual_enabled": int(config.visual_enabled),

@@ -110,6 +110,69 @@ def test_build_visual_prototypes_and_retrieval(tmp_path):
     assert abs(result["prototypes"][0]["weight"] + result["prototypes"][1]["weight"] - 1.0) < 1e-5
 
 
+def test_path_storage_prototypes_cluster_and_rank_appearance(tmp_path):
+    import cv2
+
+    def make_entries(log_name: str, pattern: str, offset: float):
+        entries = []
+        for index in range(9):
+            path = str(tmp_path / f"{log_name}_{index}.png")
+            image = np.zeros((32, 48, 3), dtype=np.uint8)
+            if pattern == "left":
+                image[:, :24] = (230, 40, 40)
+                image[:, 24:] = (20, 20, 20)
+            else:
+                image[:, :24] = (20, 20, 20)
+                image[:, 24:] = (40, 40, 230)
+            image[index % 8 : index % 8 + 4, :, :] = 200
+            cv2.imwrite(path, image)
+            entries.append(
+                {
+                    "i": index,
+                    "token": f"{log_name}_{index}",
+                    "path": path,
+                    "ts": int(index * 0.5 * 1e6),
+                    "cmd": [0, 1, 0, 0],
+                    "ego": [6.0, 0.0, 0.0, 0.0],
+                    "pose": [index * 3.0 + offset, 0.0, 0.0],
+                    "scene_token": f"scene_{log_name}",
+                }
+            )
+        return entries
+
+    raw = {
+        "log_a": make_entries("a", "left", 0.0),
+        "log_b": make_entries("b", "right", 0.1),
+    }
+    config = _config(
+        visual_enabled=1,
+        visual_storage="paths",
+        max_visual_candidates=2,
+        appearance_threshold=0.99,
+        min_retrieval_score=0.0,
+    )
+    memory = build_memory(raw, config)
+    segments = list(memory["segments"].values())
+    assert segments
+    prototypes = segments[0]["prototypes"]
+    assert len(prototypes) == 2
+    for prototype in prototypes:
+        assert prototype["frame_paths"]
+        assert len(prototype["appearance"]) == 3 * config.appearance_pool**2
+        assert (tmp_path / prototype["clip_path"]).parent.name == "clips"
+
+    entry = raw["log_a"][3]
+    query = {"pose": entry["pose"], "ego": entry["ego"], "cmd": entry["cmd"]}
+    from dcrm.memory.appearance import image_descriptor
+
+    query_signature = image_descriptor(entry["path"], size=config.appearance_pool)
+    result = retrieve_memory(memory, query, config, query_signature=query_signature)
+    assert not result["abstain"]
+    assert result["prototypes"]
+    assert result["confidence"]["appearance_score"] is not None
+    assert result["prototypes"][0]["appearance_score"] >= result["prototypes"][-1]["appearance_score"]
+
+
 def test_retrieval_abstains_for_unseen_pose(tmp_path):
     raw = {"log_a": _entries("a"), "log_b": _entries("b")}
     config = _config()

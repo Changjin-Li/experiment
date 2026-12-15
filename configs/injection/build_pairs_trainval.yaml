@@ -1,5 +1,5 @@
 # Build training pairs from the full trainval memory bank (cross-log memory).
-memory: outputs/memory/trainval_full/memory_index.json
+memory: outputs/memory/trainval_full_v2/memory_index.json
 index: outputs/clip_index_trainval.json
 out: outputs/injection/pairs_trainval.json
 targets_dir: outputs/injection/targets_trainval

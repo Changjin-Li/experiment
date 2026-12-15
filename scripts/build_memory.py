@@ -26,6 +26,7 @@ def main() -> None:
     parser.add_argument("--visual-enabled", type=int, default=1)
     parser.add_argument("--visual-storage", choices=("latent", "paths"), default="latent")
     parser.add_argument("--max-visual-candidates", type=int, default=6)
+    parser.add_argument("--appearance-pool", type=int, default=8)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--encode-height", type=int, default=384)
     parser.add_argument("--encode-width", type=int, default=672)

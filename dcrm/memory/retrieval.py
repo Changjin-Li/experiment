@@ -139,7 +139,9 @@ def _rank_prototypes(
             appearance_score = 0.5 * (cosine + 1.0)
         else:
             appearance_score = 1.0
-        weight = reliability * (0.5 + 0.5 * appearance_score)
+        # Strongly prefer visually compatible prototypes; a high geometric
+        # reliability should not override a poor appearance match.
+        weight = reliability * (appearance_score ** 2)
         ranked.append((weight, appearance_score, prototype))
     ranked.sort(key=lambda item: -item[0])
     top = ranked[: max(int(config.top_k_prototypes), 1)]

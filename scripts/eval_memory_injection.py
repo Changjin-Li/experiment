@@ -28,6 +28,7 @@ from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_
 from dcrm.injection import SpectralMemoryAdapter, context_vector, memory_conditioned_rollout
 from dcrm.injection.config import AdapterConfig
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
+from dcrm.memory.appearance import image_descriptor
 from dcrm.memory.encoding import encode_clips_batch
 from dcrm.paths import OUTPUTS_ROOT, SIMWAM_CHECKPOINT, clip_index_path
 
@@ -245,7 +246,18 @@ def main() -> None:
         )
     log(f"scenes={len(scenes)} skipped={skipped}")
 
-    descriptors = [None for _ in scenes]
+    if visual_storage == "paths" and scenes:
+        descriptor_fn = lambda path: image_descriptor(
+            path, size=int(memory_config.appearance_pool)
+        )
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(32, len(scenes))
+        ) as pool:
+            descriptors = list(
+                pool.map(descriptor_fn, [scene["entry"]["path"] for scene in scenes])
+            )
+    else:
+        descriptors = [None for _ in scenes]
 
     plans = []
     for scene, descriptor in zip(scenes, descriptors):

@@ -22,6 +22,7 @@ class MemoryConfig:
     max_prototypes: int = 4
     max_visual_candidates: int = 6
     visual_storage: str = "latent"
+    appearance_pool: int = 8
     appearance_threshold: float = 0.85
     huber_scale: float = 1.0
     consistency_sigma_x: float = 1.0

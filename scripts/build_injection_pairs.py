@@ -83,6 +83,7 @@ def main() -> None:
 
     import torch
 
+    from dcrm.memory.appearance import image_descriptor
     from dcrm.memory.encoding import (
         appearance_vector,
         build_vae,
@@ -124,7 +125,9 @@ def main() -> None:
             target_latent = None
             target_signature = None
             if visual_storage == "paths":
-                query_signature = None
+                query_signature = image_descriptor(
+                    entry["path"], size=int(config.appearance_pool)
+                )
             else:
                 target_latent, target_signature = encode_clip(
                     vae,

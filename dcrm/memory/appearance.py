@@ -14,7 +14,11 @@ def image_descriptor(path: str, size: int = 8) -> np.ndarray:
         raise FileNotFoundError(f"cannot decode frame: {path}")
     image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     image = cv2.resize(image, (int(size), int(size)), interpolation=cv2.INTER_AREA)
-    vector = image.astype(np.float32).reshape(-1) / 255.0
+    array = image.astype(np.float32) / 255.0
+    # Remove per-channel mean so the descriptor captures spatial layout and
+    # relative colour contrast rather than global exposure/white balance.
+    array = array - array.mean(axis=(0, 1), keepdims=True)
+    vector = array.reshape(-1)
     norm = float(np.linalg.norm(vector))
     if norm > 1e-8:
         vector = vector / norm
