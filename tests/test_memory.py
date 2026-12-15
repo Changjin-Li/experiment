@@ -173,6 +173,40 @@ def test_path_storage_prototypes_cluster_and_rank_appearance(tmp_path):
     assert result["prototypes"][0]["appearance_score"] >= result["prototypes"][-1]["appearance_score"]
 
 
+def test_structure_visits_and_low_frequency_fusion(tmp_path):
+    from dcrm.memory.structure import (
+        fuse_prototype_from_visits,
+        low_frequency_part,
+    )
+
+    raw = {"log_a": _entries("a"), "log_b": _entries("b", offset=0.2)}
+    config = _config(min_visits_per_segment=2)
+    memory = build_memory(raw, config)
+    segment = next(iter(memory["segments"].values()))
+    assert segment["structure_visits"]
+    assert len(segment["structure_visits"][0]["frame_paths"]) == config.frames
+
+    rng = np.random.default_rng(0)
+    low = rng.normal(size=(2, 2, 8, 8)).astype(np.float32)
+    low = low_frequency_part(low, bands=4, structure_bands=2)
+    prototype = low + 0.5 * rng.normal(size=low.shape).astype(np.float32)
+    visit_one = low + 0.5 * rng.normal(size=low.shape).astype(np.float32)
+    visit_two = low + 0.5 * rng.normal(size=low.shape).astype(np.float32)
+    fused = fuse_prototype_from_visits(
+        prototype,
+        [visit_one, visit_two],
+        [1.0, 1.0],
+        bands=4,
+        structure_bands=2,
+        structure_weight=1.0,
+    )
+    assert fused.shape == prototype.shape
+    assert np.isfinite(fused).all()
+    original_low = low_frequency_part(prototype, bands=4, structure_bands=2)
+    fused_low = low_frequency_part(fused, bands=4, structure_bands=2)
+    assert np.mean((fused_low - low) ** 2) <= np.mean((original_low - low) ** 2)
+
+
 def test_retrieval_abstains_for_unseen_pose(tmp_path):
     raw = {"log_a": _entries("a"), "log_b": _entries("b")}
     config = _config()

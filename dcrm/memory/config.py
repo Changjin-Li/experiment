@@ -21,6 +21,9 @@ class MemoryConfig:
     max_visits_per_segment: int = 12
     max_prototypes: int = 4
     max_visual_candidates: int = 6
+    max_structure_visits: int = 3
+    structure_bands: int = 2
+    structure_weight: float = 0.5
     visual_storage: str = "latent"
     appearance_pool: int = 8
     appearance_threshold: float = 0.85

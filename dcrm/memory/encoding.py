@@ -154,6 +154,63 @@ def resolve_prototype_clip(
     return clip_path
 
 
+def fuse_prototype_record_clip(
+    prototype: dict,
+    segment: dict,
+    memory_root: str,
+    config,
+    vae,
+    size: tuple[int, int] = (384, 672),
+    device: str = "cuda",
+    workers: int = 32,
+    cache: dict | None = None,
+) -> str:
+    """Encode/load multiple visits and return a fused low-frequency prototype path."""
+    from dcrm.memory.structure import fuse_prototype_from_visits
+
+    cache = cache if cache is not None else {}
+    clip_key = prototype.get("clip_path", "")
+    if clip_key in cache:
+        return cache[clip_key]
+    prototype_path = resolve_prototype_clip(
+        prototype, memory_root, vae, size=size, device=device, workers=workers
+    )
+    visits = [
+        visit
+        for visit in segment.get("structure_visits", [])
+        if visit.get("frame_paths")
+    ]
+    if not visits:
+        cache[clip_key] = prototype_path
+        return prototype_path
+    with np.load(prototype_path) as data:
+        prototype_latent = np.asarray(data["latents"], dtype=np.float32)
+    encoded = encode_clips_batch(
+        vae,
+        [list(visit["frame_paths"]) for visit in visits],
+        size=size,
+        device=device,
+        workers=workers,
+        batch_size=min(4, max(len(visits), 1)),
+    )
+    visit_latents = [latents.astype(np.float32) for latents, _ in encoded]
+    qualities = [float(visit.get("quality", 1.0)) for visit in visits]
+    fused = fuse_prototype_from_visits(
+        prototype_latent,
+        visit_latents,
+        qualities,
+        bands=4,
+        structure_bands=int(getattr(config, "structure_bands", 2)),
+        structure_weight=float(getattr(config, "structure_weight", 0.5)),
+    )
+    fused_name = os.path.splitext(os.path.basename(clip_key))[0] + "_fused.npz"
+    fused_path = os.path.join(memory_root, "fused_clips", fused_name)
+    os.makedirs(os.path.dirname(fused_path), exist_ok=True)
+    np.savez(fused_path, latents=fused.astype(np.float16))
+    cache[clip_key] = fused_path
+    return fused_path
+
+
 def encode_prototypes_batch(
     prototypes: list[dict],
     memory_root: str,

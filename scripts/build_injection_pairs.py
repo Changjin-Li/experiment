@@ -88,7 +88,7 @@ def main() -> None:
         appearance_vector,
         build_vae,
         encode_clip,
-        resolve_prototype_clip,
+        fuse_prototype_record_clip,
     )
 
     torch.set_num_threads(1)
@@ -97,6 +97,7 @@ def main() -> None:
     visual_storage = str(memory.get("config", {}).get("visual_storage", "latent"))
 
     records = []
+    fused_cache: dict[str, str] = {}
     skipped = {"short": 0, "abstain": 0, "no_prototype": 0, "same_log": 0, "missing": 0}
     visited = 0
     for log_name in sorted(raw):
@@ -162,14 +163,18 @@ def main() -> None:
                 if candidate.get("clip_path") == chosen.get("clip_path"):
                     prototype_record = candidate
                     break
+            segment_record = memory.get("segments", {}).get(result["segment_key"], {})
             if prototype_record is not None and prototype_record.get("frame_paths"):
-                memory_clip = resolve_prototype_clip(
+                memory_clip = fuse_prototype_record_clip(
                     prototype_record,
+                    segment_record,
                     memory_root,
+                    config,
                     vae,
                     size=size,
                     device=args.device,
                     workers=args.encode_workers,
+                    cache=fused_cache,
                 )
             else:
                 memory_clip = os.path.normpath(

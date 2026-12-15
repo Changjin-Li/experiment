@@ -30,6 +30,7 @@ from dcrm.injection.config import AdapterConfig
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
 from dcrm.memory.appearance import image_descriptor
 from dcrm.memory.encoding import encode_clips_batch
+from dcrm.memory.structure import fuse_prototype_from_visits
 from dcrm.paths import OUTPUTS_ROOT, SIMWAM_CHECKPOINT, clip_index_path
 
 FRAME_SIZE = (672, 384)  # cv2 (width, height)
@@ -350,33 +351,71 @@ def main() -> None:
     adapter.eval()
 
     unique_prototypes = {}
+    prototype_segment_keys = {}
     for plan in active:
         prototype = plan["prototype"]
-        unique_prototypes[prototype["clip_path"]] = prototype
-    log(f"prototype clips missing-encoding check: unique={len(unique_prototypes)}")
-    prototypes_with_frames = [
-        prototype
-        for prototype in unique_prototypes.values()
-        if prototype.get("frame_paths")
-    ]
-    prototype_latents = {}
-    if prototypes_with_frames:
+        clip_path = prototype["clip_path"]
+        unique_prototypes[clip_path] = prototype
+        prototype_segment_keys[clip_path] = plan["result"].get("segment_key")
+    task_paths: dict[tuple[str, ...], list[str]] = {}
+    for clip_path, prototype in unique_prototypes.items():
+        if prototype.get("frame_paths"):
+            key = tuple(prototype["frame_paths"])
+            task_paths[key] = list(prototype["frame_paths"])
+        segment = memory.get("segments", {}).get(
+            prototype_segment_keys.get(clip_path), {}
+        )
+        for visit in segment.get("structure_visits", []):
+            paths = visit.get("frame_paths") or []
+            if paths:
+                task_paths[tuple(paths)] = list(paths)
+    log(
+        f"prototype clips encoding check: unique={len(unique_prototypes)} "
+        f"clip_tasks={len(task_paths)}"
+    )
+    encoded_map: dict[tuple[str, ...], np.ndarray] = {}
+    if task_paths:
         encoded = encode_clips_batch(
             model.vae,
-            [list(prototype["frame_paths"]) for prototype in prototypes_with_frames],
+            list(task_paths.values()),
             size=(args.encode_height, args.encode_width),
             device=args.device,
             workers=args.encode_workers,
             batch_size=16,
         )
-        for prototype, (latents, _) in zip(prototypes_with_frames, encoded):
-            prototype_latents[prototype["clip_path"]] = latents
+        for key, (latents, _) in zip(task_paths.keys(), encoded):
+            encoded_map[key] = latents.astype(np.float32)
+    prototype_latents = {}
     for clip_path, prototype in unique_prototypes.items():
-        if clip_path in prototype_latents:
-            continue
-        prototype_path = os.path.normpath(os.path.join(memory_root, clip_path))
-        with np.load(prototype_path) as data:
-            prototype_latents[clip_path] = np.asarray(data["latents"], dtype=np.float16)
+        prototype_key = tuple(prototype.get("frame_paths") or [])
+        if prototype_key and prototype_key in encoded_map:
+            prototype_latent = encoded_map[prototype_key]
+        else:
+            prototype_path = os.path.normpath(os.path.join(memory_root, clip_path))
+            with np.load(prototype_path) as data:
+                prototype_latent = np.asarray(data["latents"], dtype=np.float32)
+        segment = memory.get("segments", {}).get(
+            prototype_segment_keys.get(clip_path), {}
+        )
+        visit_latents = []
+        qualities = []
+        for visit in segment.get("structure_visits", []):
+            key = tuple(visit.get("frame_paths") or [])
+            if key in encoded_map:
+                visit_latents.append(encoded_map[key])
+                qualities.append(float(visit.get("quality", 1.0)))
+        if visit_latents:
+            fused = fuse_prototype_from_visits(
+                prototype_latent,
+                visit_latents,
+                qualities,
+                bands=adapter_config.bands,
+                structure_bands=int(memory_config.structure_bands),
+                structure_weight=float(memory_config.structure_weight),
+            )
+            prototype_latents[clip_path] = fused.astype(np.float16)
+        else:
+            prototype_latents[clip_path] = prototype_latent.astype(np.float16)
     log(f"prototype latents ready: {len(prototype_latents)}")
 
     started = time.time()

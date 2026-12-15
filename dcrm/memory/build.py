@@ -589,6 +589,21 @@ def build_memory(
             aligned, config, encode_fn, clips_dir, key, descriptor_cache=descriptor_cache
         )
         total_prototypes += len(prototypes)
+        structure_order = sorted(
+            aligned, key=lambda item: (-item["quality"], item["entry"]["ts"])
+        )[: max(int(config.max_structure_visits), 1)]
+        structure_visits = [
+            {
+                "frame_paths": list(visit["frame_paths"]),
+                "quality": round(float(visit["quality"]), 6),
+                "source": {
+                    "log": visit["log"],
+                    "token": visit["entry"]["token"],
+                    "ts": visit["entry"]["ts"],
+                },
+            }
+            for visit in structure_order
+        ]
 
         n_valid = len(aligned)
         n0 = max(float(config.min_visits_for_confidence), 1e-6)
@@ -611,6 +626,7 @@ def build_memory(
             "geometry": geometry,
             "motion": motion,
             "prototypes": prototypes,
+            "structure_visits": structure_visits,
             "reliability": round(float(max(0.0, min(1.0, reliability))), 6),
             "source_visits": [
                 {
@@ -638,6 +654,9 @@ def build_memory(
             "max_visits_per_segment": config.max_visits_per_segment,
             "max_prototypes": config.max_prototypes,
             "max_visual_candidates": config.max_visual_candidates,
+            "max_structure_visits": config.max_structure_visits,
+            "structure_bands": config.structure_bands,
+            "structure_weight": config.structure_weight,
             "visual_storage": config.visual_storage,
             "appearance_pool": config.appearance_pool,
             "appearance_threshold": config.appearance_threshold,
