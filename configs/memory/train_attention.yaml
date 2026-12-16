@@ -1,8 +1,8 @@
 # Train the geometry-conditioned cross-visit latent attention fusion module.
 samples_dir: outputs/memory/trainval_3d_attention_samples
 out: outputs/injection/train_3d_attention/attention.pt
-epochs: 20
-lr: 0.002
+epochs: 80
+lr: 0.003
 weight_decay: 0.0001
 hidden: 32
 bands: 4

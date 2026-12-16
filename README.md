@@ -302,6 +302,19 @@ slightly and stays disabled by default (`visibility_consensus: 0`). Results and
 sidecars are under `outputs/evaluation/navtest_video_3d_visibility_pilot/` and
 `outputs/memory/trainval_3d_visibility_pilot/`.
 
+The geometry-conditioned attention fusion path was trained on the 30-segment
+pilot samples (83 prototypes, `9,697` parameters, 80 epochs) and evaluated on
+the same 273 scenes together with the visibility consensus geometry. The
+learned attention stayed close to uniform (mean normalized entropy `0.990`,
+mean max attention `0.230`, fusion confidence `0.774`) and it scored PSNR
+`19.4808`, SSIM `0.55155`, LPIPS `0.27443`; paired against the rebuilt base
+memory it scored PSNR `-0.0102` (SE `0.0066`, 116/125/32 wins/losses/ties),
+SSIM `-0.00034`, LPIPS `+0.00061`. It therefore also stays disabled by default
+(`attention_fusion: 0`); artifacts are under
+`outputs/evaluation/navtest_video_3d_attention_pilot/`,
+`outputs/memory/trainval_3d_attention_pilot/` and
+`outputs/injection/train_3d_attention/`.
+
 The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
 and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and
 `outputs/memory/trainval_3d_pilot/`.
