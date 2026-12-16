@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 
-from dcrm_3D.consensus import build_visit_static_maps, build_voxel_consensus
-from dcrm_3D.fusion import (
+from dcrm.memory3d.consensus import build_visit_static_maps, build_voxel_consensus
+from dcrm.memory3d.fusion import (
     appearance_weights_from_descriptors,
     fuse_prototype_with_3d_consensus,
 )
-from dcrm_3D.geometry import (
+from dcrm.memory3d.geometry import (
     align_similarity,
     camera_intrinsics,
     camera_rotation,
@@ -18,7 +18,7 @@ from dcrm_3D.geometry import (
     map_to_local,
     posterior_latent_bins,
 )
-from dcrm_3D.reconstruction import choose_sampled_slots
+from dcrm.memory3d.reconstruction import choose_sampled_slots
 
 
 def test_local_map_conversion_round_trip():
@@ -175,7 +175,7 @@ def test_3d_consensus_fusion_suppresses_dynamic_outlier():
 
 def test_resolve_segment_visits_expands_source_visits():
     from dcrm.memory import MemoryConfig
-    from dcrm_3D.pipeline import _resolve_segment_visits
+    from dcrm.memory3d.pipeline import _resolve_segment_visits
 
     def entries(log_name, offset):
         rows = []

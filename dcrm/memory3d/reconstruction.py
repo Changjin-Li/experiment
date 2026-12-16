@@ -5,13 +5,13 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
 
 from dcrm.data.clip_index import relative_track
-from dcrm_3D.geometry import (
+from dcrm.memory3d.geometry import (
     align_similarity,
     camera_intrinsics,
     camera_poses_from_extrinsic,
@@ -33,12 +33,6 @@ class VisitReconstruction:
     image_shape: tuple[int, int]  # VGGT depth map (height, width)
     total_frames: int  # full clip length, e.g. 9
     depth_scale: float
-    raw_points: int
-    metadata: dict = field(default_factory=dict)
-
-    @property
-    def n_slots(self) -> int:
-        return len(self.sampled_positions)
 
 
 def load_vggt_model(vggt_root: str, checkpoint: str, device: str = "cuda"):
@@ -162,7 +156,7 @@ def _sample_pixels(
     conf_quantile: float,
     max_depth: float,
     point_stride: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     height, width = depth_frame.shape
     depth_values = depth_frame.astype(np.float64)
     confidence_values = conf_frame.astype(np.float64)
@@ -173,7 +167,6 @@ def _sample_pixels(
         & np.isfinite(confidence_values)
         & (confidence_values > 0.0)
     )
-    raw_points = int(valid.sum())
     if conf_quantile > 0.0 and np.any(valid):
         threshold = float(np.quantile(confidence_values[valid], float(conf_quantile)))
         valid &= confidence_values >= threshold
@@ -182,7 +175,7 @@ def _sample_pixels(
     sample_x = np.arange(0, width, stride)
     grid = valid[np.ix_(sample_y, sample_x)]
     yy, xx = np.meshgrid(sample_y, sample_x, indexing="ij")
-    return yy[grid], xx[grid], np.asarray([raw_points], dtype=np.int64)
+    return yy[grid], xx[grid]
 
 
 def reconstruct_visit(
@@ -290,16 +283,14 @@ def reconstruct_visit(
     slot_list = []
     pixel_y_list = []
     pixel_x_list = []
-    raw_points = 0
     for slot in range(frames):
-        py, px, frame_raw = _sample_pixels(
+        py, px = _sample_pixels(
             depth[slot],
             confidence[slot],
             conf_quantile=conf_quantile,
             max_depth=max_depth,
             point_stride=point_stride,
         )
-        raw_points += int(frame_raw[0])
         if len(py) == 0:
             continue
         rotation, center, intrinsic, depth_multiplier = cam_to_world[slot]
@@ -339,10 +330,4 @@ def reconstruct_visit(
         image_shape=(int(height), int(width)),
         total_frames=int(total_frames),
         depth_scale=float(depth_scale),
-        raw_points=raw_points,
-        metadata={
-            "window_indices": window_indices,
-            "paths": paths,
-            "unprojection": unprojection,
-        },
     )

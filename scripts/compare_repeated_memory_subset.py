@@ -85,15 +85,15 @@ def _action_paired(tokens: list[str], base: dict[str, dict], memory: dict[str, d
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--video-rows", default="outputs/evaluation/navtest_full/rows.jsonl"
+        "--video-rows", default="outputs/evaluation/navtest_video/rows.jsonl"
     )
     parser.add_argument(
         "--action-rows",
-        default="outputs/evaluation/navtest_action_memory/rows.jsonl",
+        default="outputs/evaluation/navtest_action/rows.jsonl",
     )
     parser.add_argument(
         "--action-base-rows",
-        default="outputs/rfwm/results/official_navtest/rows.jsonl",
+        default="outputs/baseline/navtest_action/rows.jsonl",
     )
     parser.add_argument(
         "--out", default="outputs/evaluation/navtest_repeated_memory_subset"
@@ -114,7 +114,7 @@ def main() -> None:
                 "navtest scenes with a matched trainval repeated-traversal memory "
                 "segment (video retrieval has_memory=True)"
             ),
-            "memory_bank": "outputs/memory/trainval_full_v4/memory_index.json",
+            "memory_bank": "outputs/memory/trainval/memory_index.json",
             "min_visits_per_segment": 2,
             "min_retrieval_score": 0.2,
             "n_test_total": len(video_rows),

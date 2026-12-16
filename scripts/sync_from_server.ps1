@@ -6,7 +6,7 @@
 #   powershell -File scripts/sync_from_server.ps1 -What all
 #
 # The server root defaults to /opt/data/private/experiment and can be
-# overridden with -RemoteRoot or the RFWM_SERVER_ROOT environment variable.
+# overridden with -RemoteRoot or the EXPERIMENT_SERVER_ROOT environment variable.
 # Sync direction is server -> local; same-name files are overwritten.
 #
 # Only source code and result JSON/log files are kept locally. Checkpoints and
@@ -19,7 +19,7 @@ param(
     [string]$RemoteHost = "amax",
     [int]$Port = 0,
     [string]$IdentityFile = "",
-    [string]$RemoteRoot = $env:RFWM_SERVER_ROOT,
+    [string]$RemoteRoot = $env:EXPERIMENT_SERVER_ROOT,
     [string]$LocalRoot = ""
 )
 
@@ -33,11 +33,11 @@ if (-not $LocalRoot) {
 }
 $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
-$CodeDirs = @("dcrm", "dcrm_3D", "data", "scripts", "tests", "configs")
+$CodeDirs = @("dcrm", "data", "scripts", "tests", "configs")
 $CodeFiles = @("README.md", "pyproject.toml")
 $ResultDirs = @(
     "outputs/official_eval",
-    "outputs/rfwm/results",
+    "outputs/baseline",
     "outputs/memory",
     "outputs/injection",
     "outputs/evaluation"
@@ -112,7 +112,7 @@ function Show-Summary {
 }
 
 function Remove-LocalPycache {
-    foreach ($dir in @("dcrm", "dcrm_3D", "data", "scripts", "tests", "configs")) {
+    foreach ($dir in @("dcrm", "data", "scripts", "tests", "configs")) {
         $target = Join-Path $LocalRoot $dir
         if (Test-Path $target) {
             Get-ChildItem $target -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |

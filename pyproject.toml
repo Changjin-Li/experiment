@@ -1,13 +1,12 @@
 [project]
 name = "dcrm"
 version = "0.1.0"
-description = "SimWAM baseline evaluation and NAVSIM dataset utilities"
+description = "Route-memory construction, memory injection and SimWAM evaluation"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.23"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "scikit-learn>=1.0"]
-policy = ["scikit-learn>=1.0"]
+dev = ["pytest>=7"]
 torch = ["torch>=2.0"]
 
 [build-system]

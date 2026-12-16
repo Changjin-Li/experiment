@@ -18,7 +18,6 @@ import json
 import os
 import sys
 import time
-from pathlib import Path
 
 import numpy as np
 import yaml
@@ -36,6 +35,7 @@ from dcrm.injection.action_memory import (
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
 from dcrm.paths import (
     NAVSIM_DATA_ROOT,
+    OUTPUTS_ROOT,
     SIMWAM_ASSETS,
     SIMWAM_CHECKPOINT,
     SIMWAM_ROOT,
@@ -47,7 +47,7 @@ def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
 
 
-def _quote_tokens(cfg_path: str, data_root: str, simwam_root: str, out_dir: str, tokens: list[str]) -> str:
+def _quote_tokens(cfg_path: str, data_root: str, simwam_root: str, tokens: list[str]) -> str:
     os.environ.setdefault("NUPLAN_MAPS_ROOT", os.path.join(data_root, "maps"))
     from dcrm.data.navtest import navtest_log_names
 
@@ -140,7 +140,11 @@ def main() -> None:
     parser.add_argument("--min-retrieval-score", type=float, default=0.2)
     parser.add_argument("--beta-max", type=float, default=0.05)
     parser.add_argument("--beta-gate", choices=("none", "score", "reliability"), default="none")
-    parser.add_argument("--speed-mode", choices=("scaled", "query", "memory"), default="scaled")
+    parser.add_argument(
+        "--speed-mode", choices=("scaled", "query", "memory", "hybrid"), default="scaled"
+    )
+    parser.add_argument("--guidance-weight", type=float, default=0.0)
+    parser.add_argument("--guidance-stop-sigma", type=float, default=0.0)
     parser.add_argument("--horizon", type=int, default=8)
     parser.add_argument("--frame-dt", type=float, default=0.5)
     parser.add_argument("--active-stride", type=int, default=1)
@@ -151,10 +155,14 @@ def main() -> None:
         apply_defaults(parser, args.config)
         args = parser.parse_args()
 
-    memory_path = args.memory or "outputs/memory/trainval_full_v4/memory_index.json"
-    index_path = args.index or "outputs/clip_index_test.json"
-    base_actions = args.base_actions or "outputs/official_eval/navtest/pred_actions"
-    out_dir = args.out or "outputs/evaluation/navtest_action_memory"
+    memory_path = args.memory or os.path.join(
+        OUTPUTS_ROOT, "memory", "trainval", "memory_index.json"
+    )
+    index_path = args.index or clip_index_path("test")
+    base_actions = args.base_actions or os.path.join(
+        OUTPUTS_ROOT, "official_eval", "navtest", "pred_actions"
+    )
+    out_dir = args.out or os.path.join(OUTPUTS_ROOT, "evaluation", "navtest_action")
     pred_dir = os.path.join(out_dir, "pred_actions")
     os.makedirs(pred_dir, exist_ok=True)
     os.makedirs(os.path.join(out_dir, "filters"), exist_ok=True)
@@ -254,7 +262,6 @@ def main() -> None:
             os.path.join(out_dir, "filters", "active_tokens.yaml"),
             args.data_root,
             args.simwam_root,
-            out_dir,
             pending_tokens,
         )
         import torch
@@ -324,6 +331,8 @@ def main() -> None:
                     seed=int(kwargs["seed"]),
                     rand_device=str(kwargs["rand_device"]),
                     tiled=bool(kwargs["tiled"]),
+                    guidance_weight=float(args.guidance_weight),
+                    guidance_stop_sigma=float(args.guidance_stop_sigma),
                 )
             pred_action = output["action"]
             denorm = dataset.denormalize_action(pred_action.unsqueeze(0))

@@ -246,16 +246,16 @@ def main() -> None:
         args = parser.parse_args()
 
     memory_path = args.memory or os.path.join(
-        OUTPUTS_ROOT, "memory", "trainval_full", "memory_index.json"
+        OUTPUTS_ROOT, "memory", "trainval", "memory_index.json"
     )
     adapter_path = args.adapter or os.path.join(
         OUTPUTS_ROOT, "injection", "train_adapter", "adapter.pt"
     )
     index_path = args.index or clip_index_path("test")
     base_rows_path = args.base_rows or os.path.join(
-        OUTPUTS_ROOT, "rfwm", "results", "schema_gate", "eval_navtest_video", "rows.jsonl"
+        OUTPUTS_ROOT, "baseline", "navtest_video", "rows.jsonl"
     )
-    out_dir = args.out or os.path.join(OUTPUTS_ROOT, "evaluation", "navtest_full")
+    out_dir = args.out or os.path.join(OUTPUTS_ROOT, "evaluation", "navtest_video")
     os.makedirs(out_dir, exist_ok=True)
     torch.set_num_threads(1)
 

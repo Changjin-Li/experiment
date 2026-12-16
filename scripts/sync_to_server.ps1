@@ -15,7 +15,7 @@ param(
     [string]$RemoteHost = "amax",
     [int]$Port = 0,
     [string]$IdentityFile = "",
-    [string]$RemoteRoot = $env:RFWM_SERVER_ROOT,
+    [string]$RemoteRoot = $env:EXPERIMENT_SERVER_ROOT,
     [string]$LocalRoot = "",
     [switch]$IncludeThirdParty
 )
@@ -30,7 +30,7 @@ if (-not $LocalRoot) {
 }
 $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
-$CodeDirs = @("dcrm", "dcrm_3D", "data", "scripts", "tests", "configs")
+$CodeDirs = @("dcrm", "data", "scripts", "tests", "configs")
 $CodeFiles = @("README.md", "pyproject.toml")
 if ($IncludeThirdParty) {
     $CodeDirs += "third_party"

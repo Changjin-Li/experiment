@@ -37,13 +37,13 @@ from dcrm.paths import (
     VGGT_ROOT,
     clip_index_path,
 )
-from dcrm_3D.consensus import build_visit_static_maps, build_voxel_consensus
-from dcrm_3D.fusion import (
+from dcrm.memory3d.consensus import build_visit_static_maps, build_voxel_consensus
+from dcrm.memory3d.fusion import (
     appearance_weights_from_descriptors,
     fuse_prototype_with_3d_consensus,
 )
-from dcrm_3D.geometry import map_to_canonical
-from dcrm_3D.reconstruction import load_vggt_model, reconstruct_visit
+from dcrm.memory3d.geometry import map_to_canonical
+from dcrm.memory3d.reconstruction import load_vggt_model, reconstruct_visit
 
 
 def log(message: str) -> None:
@@ -465,12 +465,12 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument(
         "--memory",
-        default=os.path.join(OUTPUTS_ROOT, "memory", "trainval_full_v4", "memory_index.json"),
+        default=os.path.join(OUTPUTS_ROOT, "memory", "trainval", "memory_index.json"),
     )
     parser.add_argument("--index", default=clip_index_path("trainval"))
     parser.add_argument(
         "--out-root",
-        default=os.path.join(OUTPUTS_ROOT, "memory", "trainval_full_v4_3d"),
+        default=os.path.join(OUTPUTS_ROOT, "memory", "trainval_3d"),
     )
     parser.add_argument("--vggt-root", default=VGGT_ROOT)
     parser.add_argument("--vggt-checkpoint", default=VGGT_CHECKPOINT)
@@ -501,12 +501,10 @@ def main() -> None:
     parser.add_argument("--encode-height", type=int, default=384)
     parser.add_argument("--encode-width", type=int, default=672)
     parser.add_argument("--encode-workers", type=int, default=32)
-    parser.add_argument("--vae-batch-size", type=int, default=16)
     parser.add_argument("--cache-dir", default="")
     parser.add_argument("--save-static-cloud", type=int, default=1)
     parser.add_argument("--max-static-points", type=int, default=150000)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--overwrite", type=int, default=1)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)

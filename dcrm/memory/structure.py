@@ -124,24 +124,6 @@ def fuse_structure_with_confidence(
     return fused, confidence, max(0.0, min(1.0, consistency))
 
 
-def fuse_structure_latents(
-    latents: Sequence[np.ndarray],
-    qualities: Sequence[float] | None = None,
-    bands: int = 4,
-    structure_bands: int = 4,
-    robust_tau: float = 4.0,
-) -> tuple[np.ndarray, float]:
-    """Backward-compatible wrapper returning ``(fused_structure, consistency)``."""
-    fused, _, consistency = fuse_structure_with_confidence(
-        latents,
-        qualities=qualities,
-        bands=bands,
-        structure_bands=structure_bands,
-        robust_tau=robust_tau,
-    )
-    return fused, consistency
-
-
 def fuse_prototype_with_structure(
     prototype: np.ndarray,
     structure_low: np.ndarray,

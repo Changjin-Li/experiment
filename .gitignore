@@ -221,7 +221,7 @@ __marimo__/
 
 
 
-# RF-WM local artifacts
+# Local artifacts
 outputs/
 third_party/
 .trae/

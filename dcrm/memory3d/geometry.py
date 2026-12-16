@@ -80,11 +80,6 @@ def map_to_canonical(points: np.ndarray, canonical_frame: np.ndarray) -> np.ndar
     return map_to_local(points, canonical_frame)
 
 
-def canonical_to_map(points: np.ndarray, canonical_frame: np.ndarray) -> np.ndarray:
-    """Express canonical segment points back in map coordinates."""
-    return local_to_map(points, canonical_frame)
-
-
 def kabsch_rotation(source: np.ndarray, target: np.ndarray) -> np.ndarray:
     """Rotation ``R`` minimizing ``||R a_i - b_i||`` over frame pairs."""
     matrix = np.zeros((3, 3), dtype=np.float64)
@@ -134,30 +129,6 @@ def camera_poses_from_extrinsic(
         centers.append(-r_c2w @ t_w2c)
         rotations.append(r_c2w)
     return np.stack(centers, axis=0), np.stack(rotations, axis=0)
-
-
-def unproject_depth_frame(
-    depth: np.ndarray,
-    intrinsic: np.ndarray,
-    rotation: np.ndarray,
-    center: np.ndarray,
-) -> np.ndarray:
-    """Back-project one z-depth map into the surrounding world frame.
-
-    ``rotation`` maps camera axes to world axes and ``center`` is the camera
-    center in world coordinates.  Returns ``[H, W, 3]`` points.
-    """
-    array = np.asarray(depth, dtype=np.float64)
-    height, width = array.shape
-    fx, fy = float(intrinsic[0, 0]), float(intrinsic[1, 1])
-    cx, cy = float(intrinsic[0, 2]), float(intrinsic[1, 2])
-    u, v = np.meshgrid(np.arange(width), np.arange(height))
-    x_cam = (u - cx) * array / fx
-    y_cam = (v - cy) * array / fy
-    camera_points = np.stack([x_cam, y_cam, array], axis=-1)
-    rotation = np.asarray(rotation, dtype=np.float64)
-    center = np.asarray(center, dtype=np.float64).reshape(1, 1, 3)
-    return (camera_points @ rotation.T + center).astype(np.float32)
 
 
 def estimate_road_depth_scale(

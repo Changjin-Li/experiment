@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from dcrm_3D.geometry import posterior_latent_bins
+from dcrm.memory3d.geometry import posterior_latent_bins
 
 DEFAULT_REGION_BOUNDS = (
     (-30.0, 30.0),  # x_right in metres
