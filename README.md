@@ -136,6 +136,53 @@ python scripts/eval_memory_action.py --config configs/evaluation/eval_memory_act
 python scripts/score_official_pdm.py --eval-dir outputs/evaluation/navtest_action_memory --workers 8
 ```
 
+## 3D-consensus multi-visit memory fusion
+
+High-repeat route segments store many visits, but the historical visual memory
+fused at most three visits and weighted them only by latent residuals, so
+additional repeated observations did not necessarily improve the memory. The
+`dcrm_3D` package adds an optional 3D-reconstruction consensus stage:
+
+- `dcrm_3D.reconstruction` runs frozen VGGT on sampled frames of every visit,
+  aligns the predicted cameras/depth to the known ego trajectory with a
+  similarity transform, and builds metric point clouds in the canonical segment
+  frame;
+- `dcrm_3D.consensus` voxelizes all visits together, keeps voxels observed by
+  multiple distinct visits, and projects per-point 3D static support into
+  per-visit `[T, h, w]` latent support maps;
+- `dcrm_3D.fusion` combines all selected visits with 3D-support weights,
+  robust per-element reweighting, effective-visit confidence, and prototype
+  appearance weighting before the spectral prototype blend.
+
+```bash
+# high-repeat segments -> fused clips mirroring the original memory index
+python -m dcrm_3D.pipeline --config configs/memory/build_3d_fusion.yaml
+# evaluate video metrics with the new memory root
+python scripts/eval_memory_injection.py \
+  --config configs/evaluation/eval_navtest_full.yaml \
+  --memory outputs/memory/trainval_full_v4_3d/memory_index.json \
+  --out outputs/evaluation/navtest_full_3d
+```
+
+The new memory root reuses the original `memory_index.json` (hardlinked or
+copied) and writes only 3D-fused clips under `fused_clips/`, so existing
+retrieval, adapter training and evaluation code works unchanged. The pipeline
+caches VGGT depth/confidence/cameras per visit and saves static clouds plus a
+per-segment sidecar JSONL for inspection.
+
+Pilot validation on the 30 highest-frequency high-repeat segments (`12` valid
+visits, 54 prototypes, 817 navtest memory scenes) used all 12 visits per
+segment instead of the old cap of 3; the mean effective visit count was 9.04
+with mean 3D static mass 0.689. On the same 817 scenes the 3D-consensus memory
+improved over the original fused memory on all three video metrics:
+paired new-old PSNR `+0.013705` (SE `0.008508`, 431/372/14 wins/losses/ties),
+SSIM `+0.000247` (SE `0.000190`, 408/395/14), LPIPS `-0.000362` (SE `0.000315`,
+428/375/14); with respect to base the memory gains rose from
+PSNR `+0.243546` to `+0.257251`, SSIM `+0.004997` to `+0.005244`, and LPIPS
+`-0.014737` to `-0.015098`. Results and sidecars are under
+`outputs/evaluation/navtest_high_repeat_3d_pilot/` and
+`outputs/memory/trainval_full_v4_3d_pilot/`.
+
 ## Server environment
 
 ```bash

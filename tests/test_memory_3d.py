@@ -1,0 +1,245 @@
+"""Tests for the 3D-consensus multi-visit memory fusion modules."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from dcrm_3D.consensus import build_visit_static_maps, build_voxel_consensus
+from dcrm_3D.fusion import (
+    appearance_weights_from_descriptors,
+    fuse_prototype_with_3d_consensus,
+)
+from dcrm_3D.geometry import (
+    align_similarity,
+    camera_intrinsics,
+    camera_rotation,
+    estimate_road_depth_scale,
+    local_to_map,
+    map_to_local,
+    posterior_latent_bins,
+)
+from dcrm_3D.reconstruction import choose_sampled_slots
+
+
+def test_local_map_conversion_round_trip():
+    pose = np.asarray([100.0, -50.0, 0.7])
+    points = np.asarray([[1.0, 2.0, 3.0], [-4.0, 0.5, 12.0]], dtype=np.float64)
+    mapped = local_to_map(points, pose)
+    restored = map_to_local(mapped, pose)
+    assert np.allclose(restored, points, atol=1e-4)
+    # Positive yaw turns left: forward maps toward negative local x.
+    forward = camera_rotation(0.5) @ np.asarray([0.0, 0.0, 1.0])
+    assert forward[0] < 0.0 and forward[2] > 0.0
+
+
+def test_road_depth_scale_recovers_synthetic_scale():
+    height, width = 90, 160
+    intrinsic = camera_intrinsics(width, height)
+    grid_y = np.arange(height, dtype=np.float64)[:, None]
+    grid_x = np.arange(width, dtype=np.float64)[None, :]
+    fy, cx, cy = intrinsic[1, 1], intrinsic[0, 2], intrinsic[1, 2]
+    road_depth = 1.7 * fy / np.maximum(grid_y - cy, 1.0)
+    depth = np.broadcast_to(road_depth, (2, height, width)).astype(np.float32) / 10.0
+    confidence = np.ones_like(depth)
+    scale = estimate_road_depth_scale(depth, confidence, intrinsic, ground_height=1.7)
+    assert abs(scale - 10.0) < 0.5
+
+
+def test_similarity_alignment_recovers_scale_and_offset():
+    yaws = [0.0, 0.2, 0.4]
+    rotations = np.stack([camera_rotation(yaw) for yaw in yaws], axis=0)
+    known_centers = np.asarray(
+        [[0.0, 0.0, 0.0], [0.8, 0.0, 4.0], [1.5, 0.0, 8.0]], dtype=np.float64
+    )
+    scale = 3.0
+    translation = np.asarray([1.0, -2.0, 5.0], dtype=np.float64)
+    vggt_centers = (known_centers - translation) / scale
+    fitted_scale, rotation, fitted_translation = align_similarity(
+        rotations, vggt_centers, rotations, known_centers
+    )
+    assert abs(fitted_scale - scale) < 1e-6
+    assert np.allclose(rotation, np.eye(3), atol=1e-6)
+    assert np.allclose(fitted_translation, translation, atol=1e-6)
+
+
+def test_sampled_slots_deduplicate_resampled_frames():
+    window_entries = [{"path": f"/fake/{index}.jpg"} for index in range(9)]
+    visit_indices = [0, 1, 2, 3, 4, 4, 5, 6, 7]
+    positions, window_indices, paths = choose_sampled_slots(
+        window_entries, visit_indices, total_frames=9, n_vggt_frames=5
+    )
+    assert len(positions) == len(window_indices) == len(paths)
+    assert len(set(window_indices)) == len(window_indices)
+    assert paths[0].endswith("/fake/0.jpg")
+
+
+def test_latent_temporal_bins():
+    bins = posterior_latent_bins(9, 3, [0, 2, 4, 6, 8])
+    assert bins == {0: [0], 1: [1, 2], 2: [3, 4]}
+
+
+def test_voxel_consensus_keeps_cross_visit_static_points():
+    static = np.asarray(
+        [[1.0, 2.0, 10.0], [1.05, 2.02, 10.05], [2.0, 3.0, 15.0]], dtype=np.float32
+    )
+    dynamic = np.asarray([[5.0, 1.0, 8.0], [5.02, 1.01, 8.01]], dtype=np.float32)
+    visit_one = np.concatenate([static, dynamic], axis=0)
+    visit_two = static + np.asarray([0.01, 0.0, 0.0], dtype=np.float32)
+    visit_three = static + np.asarray([0.0, 0.02, 0.0], dtype=np.float32)
+    consensus = build_voxel_consensus(
+        [visit_one, visit_two, visit_three], voxel_size=0.3, min_visits=2
+    )
+    assert consensus["stats"]["static_voxels"] > 0
+    support_one = consensus["point_support"][0]
+    assert support_one[:3].min() >= 2
+    assert support_one[3:].max() == 1
+    static_points = consensus["static_points"]
+    assert len(static_points) > 0
+    assert np.all(static_points[:, 2] > 5.0)
+
+
+def test_static_maps_follow_consensus_support():
+    slots = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int64)
+    pixel_y = np.asarray([0, 0, 4, 4], dtype=np.int64).repeat(2)
+    pixel_x = np.asarray([0, 4, 0, 4], dtype=np.int64).repeat(2)
+    support = np.asarray([3, 1, 3, 1], dtype=np.int32).repeat(2)
+    maps = build_visit_static_maps(
+        slots,
+        pixel_y,
+        pixel_x,
+        support,
+        image_shape=(16, 16),
+        sampled_positions=[0, 4],
+        total_frames=9,
+        latent_shape=(3, 4, 4),
+        support_tau=1.0,
+    )
+    assert maps.shape == (3, 4, 4)
+    assert maps[0, 0, 0] > 0.5
+    assert maps[1, 1, 0] > 0.5
+    assert maps[1, 1, 1] < 0.1
+    assert maps[2, 1, 0] > 0.5
+
+
+def test_appearance_weights_prefer_similar_visit():
+    prototype = np.asarray([1.0, 0.0, 0.0], dtype=np.float32)
+    descriptors = [
+        np.asarray([1.0, 0.0, 0.0], dtype=np.float32),
+        np.asarray([0.0, 1.0, 0.0], dtype=np.float32),
+    ]
+    weights = appearance_weights_from_descriptors(
+        descriptors, prototype, floor=0.05
+    )
+    assert weights[0] > weights[1]
+    assert abs(float(weights[0]) - 1.0) < 1e-5
+    assert abs(float(weights[1]) - 0.25) < 1e-5
+
+
+def test_3d_consensus_fusion_suppresses_dynamic_outlier():
+    rng = np.random.default_rng(0)
+    shape = (4, 2, 8, 8)
+    signal = rng.normal(size=shape).astype(np.float32)
+    clean_visits = [
+        signal + 0.05 * rng.normal(size=shape).astype(np.float32)
+        for _ in range(5)
+    ]
+    outlier = signal.copy()
+    outlier[:, :, :, :4] += 4.0
+    visit_latents = [outlier] + clean_visits
+    prototype = signal + 0.3 * rng.normal(size=shape).astype(np.float32)
+    static_maps = [np.zeros((2, 8, 8), dtype=np.float32)] + [
+        np.ones((2, 8, 8), dtype=np.float32) for _ in clean_visits
+    ]
+    qualities = [1.0] * len(visit_latents)
+    fused, diagnostics = fuse_prototype_with_3d_consensus(
+        prototype,
+        visit_latents,
+        qualities,
+        static_maps,
+        support_floor=0.0,
+        structure_weight=1.0,
+        static_conf_floor=0.25,
+        static_conf_target=0.5,
+    )
+    assert fused.shape == prototype.shape
+    assert diagnostics["visits"] == len(visit_latents)
+    assert diagnostics["mean_static_mass"] > 0.0
+    region = slice(0, 4)
+    clean_mean = np.mean([latent[:, :, :, region] for latent in clean_visits], axis=0)
+    error_fused = float(np.mean((fused[None, :, :, :, region] - clean_mean) ** 2))
+    error_proto = float(
+        np.mean((prototype[None, :, :, :, region] - clean_mean) ** 2)
+    )
+    assert error_fused < error_proto
+
+
+def test_resolve_segment_visits_expands_source_visits():
+    from dcrm.memory import MemoryConfig
+    from dcrm_3D.pipeline import _resolve_segment_visits
+
+    def entries(log_name, offset):
+        rows = []
+        for index in range(20):
+            rows.append(
+                {
+                    "i": index,
+                    "token": f"{log_name}_{index}",
+                    "path": f"/fake/{log_name}_{index}.jpg",
+                    "ts": int(index * 0.5 * 1e6),
+                    "cmd": [0, 1, 0, 0],
+                    "ego": [6.0, 0.0, 0.0, 0.0],
+                    "pose": [index * 3.0 + offset, 0.0, 0.0],
+                }
+            )
+        return rows
+
+    raw = {"a": entries("a", 0.0), "b": entries("b", 0.1)}
+    positions = {
+        (log_name, row["token"]): index
+        for log_name, table in raw.items()
+        for index, row in enumerate(table)
+    }
+    segment = {
+        "source_visits": [
+            {"log": "a", "token": "a_2", "ts": 1, "quality": 1.0},
+            {"log": "b", "token": "b_2", "ts": 2, "quality": 0.8},
+        ]
+    }
+    config = MemoryConfig.from_mapping(
+        {
+            "frames": 5,
+            "frame_dt": 0.5,
+            "segment_length_m": 10.0,
+            "min_progress_coverage": 0.8,
+        }
+    )
+    visits = _resolve_segment_visits(segment, raw, positions, config, max_visits=5)
+    assert len(visits) == 2
+    assert len(visits[0]["frame_paths"]) == 5
+    assert len(visits[0]["window_entries"]) == 5
+    assert len(visits[0]["frame_indices"]) == 5
+    limited = _resolve_segment_visits(segment, raw, positions, config, max_visits=1)
+    assert len(limited) == 1
+
+
+def test_fusion_confidence_grows_with_consistent_visits():
+    rng = np.random.default_rng(1)
+    signal = rng.normal(size=(3, 2, 6, 6)).astype(np.float32)
+    prototype = signal + 0.2 * rng.normal(size=signal.shape).astype(np.float32)
+    few = [
+        signal + 0.05 * rng.normal(size=signal.shape).astype(np.float32)
+        for _ in range(2)
+    ]
+    many = [
+        signal + 0.05 * rng.normal(size=signal.shape).astype(np.float32)
+        for _ in range(8)
+    ]
+    maps = [np.ones((2, 6, 6), dtype=np.float32)]
+    _, diag_few = fuse_prototype_with_3d_consensus(
+        prototype, few, [1.0, 1.0], maps * 2
+    )
+    _, diag_many = fuse_prototype_with_3d_consensus(
+        prototype, many, [1.0] * 8, maps * 8
+    )
+    assert diag_many["mean_effective_visits"] > diag_few["mean_effective_visits"]
+    assert diag_many["mean_confidence"] > diag_few["mean_confidence"]

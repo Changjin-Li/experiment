@@ -45,6 +45,12 @@ SIMWAM_ASSETS = os.environ.get("SIMWAM_ASSETS", os.path.join(CACHE_ROOT, "simwam
 SIMWAM_CHECKPOINT = os.environ.get(
     "SIMWAM_CHECKPOINT", os.path.join(CACHE_ROOT, "simwam_ckpt", "SimWAM.pt")
 )
+VGGT_ROOT = os.environ.get(
+    "VGGT_ROOT", os.path.join(PROJECT_ROOT, "third_party", "VGGT")
+)
+VGGT_CHECKPOINT = os.environ.get(
+    "VGGT_CHECKPOINT", os.path.join(CACHE_ROOT, "vggt_ckpt", "model.pt")
+)
 
 
 _V1_DATA_SPLITS = {
