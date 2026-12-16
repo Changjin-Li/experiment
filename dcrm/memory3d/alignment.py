@@ -143,6 +143,53 @@ def render_static_points_to_latent_view(
     return target_points.astype(np.float32), target_valid.astype(bool)
 
 
+def _bilinear_indices(
+    sample_y: np.ndarray, sample_x: np.ndarray, height: int, width: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    y0 = np.floor(sample_y).astype(np.int64)
+    x0 = np.floor(sample_x).astype(np.int64)
+    wy = (sample_y - y0).astype(np.float64)
+    wx = (sample_x - x0).astype(np.float64)
+    y0c = np.clip(y0, 0, height - 1)
+    y1c = np.clip(y0 + 1, 0, height - 1)
+    x0c = np.clip(x0, 0, width - 1)
+    x1c = np.clip(x0 + 1, 0, width - 1)
+    return y0c, y1c, x0c, x1c, wy, wx
+
+
+def _bilinear_sample_single(
+    array: np.ndarray, sample_y: np.ndarray, sample_x: np.ndarray
+) -> np.ndarray:
+    values = np.asarray(array, dtype=np.float64)
+    height, width = values.shape
+    y0c, y1c, x0c, x1c, wy, wx = _bilinear_indices(sample_y, sample_x, height, width)
+    return (
+        values[y0c, x0c] * (1.0 - wy) * (1.0 - wx)
+        + values[y0c, x1c] * (1.0 - wy) * wx
+        + values[y1c, x0c] * wy * (1.0 - wx)
+        + values[y1c, x1c] * wy * wx
+    )
+
+
+def _bilinear_sample_features(
+    features: np.ndarray, sample_y: np.ndarray, sample_x: np.ndarray
+) -> np.ndarray:
+    values = np.asarray(features, dtype=np.float64)
+    channels, height, width = values.shape
+    y0c, y1c, x0c, x1c, wy, wx = _bilinear_indices(sample_y, sample_x, height, width)
+    w00 = (1.0 - wy) * (1.0 - wx)
+    w01 = (1.0 - wy) * wx
+    w10 = wy * (1.0 - wx)
+    w11 = wy * wx
+    sampled = (
+        values[:, y0c, x0c] * w00[None, :]
+        + values[:, y0c, x1c] * w01[None, :]
+        + values[:, y1c, x0c] * w10[None, :]
+        + values[:, y1c, x1c] * w11[None, :]
+    )
+    return sampled.astype(np.float32)
+
+
 def warp_visit_to_prototype_view(
     visit_latent: np.ndarray,
     visit_static_map: np.ndarray | None,
@@ -153,9 +200,22 @@ def warp_visit_to_prototype_view(
     image_size: tuple[int, int],
     intrinsics: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, dict]:
-    """Sample a visit latent at prototype-view static 3D points."""
+    """Warp a visit latent to prototype view using high-resolution geometry.
+
+    ``target_points_map`` and ``target_valid`` may be rendered on a grid finer
+    than the VAE latent grid. All valid sub-cells inside one latent cell are
+    projected into the visit camera, their mean source coordinate is computed,
+    and the visit latent is sampled there with bilinear interpolation.
+    """
     latent = np.asarray(visit_latent, dtype=np.float32)
     channels, latent_frames, latent_h, latent_w = latent.shape
+    grid_h, grid_w = target_valid.shape[1], target_valid.shape[2]
+    row_to_latent = np.minimum(
+        (np.arange(grid_h) * latent_h) // max(grid_h, 1), latent_h - 1
+    )
+    column_to_latent = np.minimum(
+        (np.arange(grid_w) * latent_w) // max(grid_w, 1), latent_w - 1
+    )
     image_h, image_w = int(image_size[0]), int(image_size[1])
     intrinsic = (
         camera_intrinsics(image_w, image_h)
@@ -179,15 +239,15 @@ def warp_visit_to_prototype_view(
         warped_static[:] = 0.0
     if warped_observed is not None:
         warped_observed[:] = 0.0
-    total_valid = 0
-    total_warped = 0
+    cells_per_frame = latent_h * latent_w
+    total_warped_cells = 0
     coordinate_shift = []
     for slot in range(latent_frames):
         valid = np.asarray(target_valid[slot], dtype=bool).reshape(-1)
-        total_valid += int(valid.sum())
         if not np.any(valid):
             continue
         points = np.asarray(target_points_map[slot], dtype=np.float64).reshape(-1, 3)
+        valid_indices = np.flatnonzero(valid)
         first_pose, center, rotation = visit_camera_frames[slot]
         local = map_to_local(points[valid], first_pose)
         camera_points = (local - center[None, :]) @ rotation
@@ -203,34 +263,51 @@ def warp_visit_to_prototype_view(
         )
         if not np.any(good):
             continue
-        cell_x = np.clip((u[good] / image_w * latent_w).astype(np.int64), 0, latent_w - 1)
-        cell_y = np.clip((v[good] / image_h * latent_h).astype(np.int64), 0, latent_h - 1)
-        valid_indices = np.flatnonzero(valid)
+        source_x = u[good] / image_w * latent_w - 0.5
+        source_y = v[good] / image_h * latent_h - 0.5
         good_indices = valid_indices[good]
-        target_y = good_indices // latent_w
-        target_x = good_indices % latent_w
-        warped[:, slot, target_y, target_x] = latent[:, slot, cell_y, cell_x]
+        grid_rows = good_indices // grid_w
+        grid_columns = good_indices % grid_w
+        low_rows = row_to_latent[grid_rows]
+        low_columns = column_to_latent[grid_columns]
+        low_cells = low_rows * latent_w + low_columns
+        counts = np.bincount(low_cells, minlength=cells_per_frame)
+        sum_x = np.bincount(low_cells, weights=source_x, minlength=cells_per_frame)
+        sum_y = np.bincount(low_cells, weights=source_y, minlength=cells_per_frame)
+        filled = np.flatnonzero(counts > 0)
+        if len(filled) == 0:
+            continue
+        mean_x = sum_x[filled] / counts[filled]
+        mean_y = sum_y[filled] / counts[filled]
+        sampled = _bilinear_sample_features(latent[:, slot], mean_y, mean_x)
+        target_y = filled // latent_w
+        target_x = filled % latent_w
+        warped[:, slot, target_y, target_x] = sampled
         if warped_static is not None:
-            warped_static[slot, target_y, target_x] = visit_static_map[
-                slot, cell_y, cell_x
-            ]
-        if warped_observed is not None:
-            warped_observed[slot, target_y, target_x] = visit_observed_map[
-                slot, cell_y, cell_x
-            ]
-        total_warped += int(good.sum())
-        if len(target_y) > 0:
-            cell_target = target_y * latent_w + target_x
-            cell_source = cell_y * latent_w + cell_x
-            coordinate_shift.append(
-                float(np.mean(np.abs(cell_target - cell_source))) / max(latent_w * latent_h, 1)
+            warped_static[slot, target_y, target_x] = _bilinear_sample_single(
+                visit_static_map[slot], mean_y, mean_x
             )
-    coverage = float(total_warped / max(total_valid, 1))
+        if warped_observed is not None:
+            warped_observed[slot, target_y, target_x] = _bilinear_sample_single(
+                visit_observed_map[slot], mean_y, mean_x
+            )
+        total_warped_cells += int(len(filled))
+        coordinate_shift.append(
+            float(
+                np.mean(
+                    np.abs(mean_y - target_y) + np.abs(mean_x - target_x)
+                )
+            )
+            / max(latent_h + latent_w, 1)
+        )
+    total_cells = max(latent_frames * cells_per_frame, 1)
+    coverage = float(total_warped_cells / total_cells)
     stats = {
         "target_valid_fraction": round(float(np.asarray(target_valid).mean()), 4),
         "warp_coverage": round(coverage, 4),
         "mean_latent_cell_shift": round(
             float(np.mean(coordinate_shift)) if coordinate_shift else 0.0, 4
         ),
+        "target_grid_shape": [int(grid_h), int(grid_w)],
     }
     return warped, warped_static, warped_observed, stats

@@ -421,6 +421,27 @@ def _process_segment(
     image_size = (int(args.encode_height), int(args.encode_width))
     intrinsics = camera_intrinsics(int(args.encode_width), int(args.encode_height))
     static_points_map = local_to_map(consensus["static_points"], canonical_frame)
+    dense_static_points_map = static_points_map
+    if bool(args.view_alignment):
+        dense_parts = []
+        static_threshold = int(
+            consensus.get("min_required_visits", int(args.min_static_visits))
+        )
+        for item in visit_recons:
+            mask = np.asarray(item["support"]) >= static_threshold
+            if np.any(mask):
+                dense_parts.append(
+                    local_to_map(item["canonical_points"][mask], canonical_frame)
+                )
+        if dense_parts:
+            dense_points = np.concatenate(dense_parts, axis=0)
+            limit = int(args.max_dense_static_points)
+            if limit > 0 and len(dense_points) > limit:
+                rng = np.random.default_rng(int(args.seed))
+                chosen = rng.choice(len(dense_points), size=limit, replace=False)
+                chosen.sort()
+                dense_points = dense_points[chosen]
+            dense_static_points_map = dense_points
 
     for prototype in segment.get("prototypes", []):
         clip_path = str(prototype.get("clip_path", ""))
@@ -490,11 +511,16 @@ def _process_segment(
                     int(memory_config.frames),
                     latent_frames,
                 )
+                alignment_scale = max(int(args.alignment_scale), 1)
                 target_points, target_valid = render_static_points_to_latent_view(
-                    static_points_map,
+                    dense_static_points_map,
                     prototype_frames,
                     image_size,
-                    (latent_frames, latent_h, latent_w),
+                    (
+                        latent_frames,
+                        latent_h * alignment_scale,
+                        latent_w * alignment_scale,
+                    ),
                     intrinsics,
                 )
                 if float(target_valid.mean()) > 0.02:
@@ -531,6 +557,12 @@ def _process_segment(
                     selected_observed = warped_observed
                     view_alignment_stats = {
                         "applied": True,
+                        "alignment_scale": alignment_scale,
+                        "dense_static_points": int(len(dense_static_points_map)),
+                        "target_grid_shape": [
+                            int(latent_h * alignment_scale),
+                            int(latent_w * alignment_scale),
+                        ],
                         "target_valid_fraction": round(
                             float(np.mean(target_valid)), 4
                         ),
@@ -622,6 +654,8 @@ def main() -> None:
     parser.add_argument("--fusion-variance-tau", type=float, default=4.0)
     parser.add_argument("--fusion-structure-bands", type=int, default=2)
     parser.add_argument("--view-alignment", type=int, default=0)
+    parser.add_argument("--alignment-scale", type=int, default=2)
+    parser.add_argument("--max-dense-static-points", type=int, default=400000)
     parser.add_argument("--min-effective-visits", type=float, default=1.0)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)

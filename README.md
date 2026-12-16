@@ -181,12 +181,11 @@ High-repeat construction improvements on top of the first prototype:
   stays anchored to the prototype;
 - prototype member lists and a sharper appearance weighting reduce mixing
   between appearance modes;
-- `dcrm.memory3d.alignment` renders the segment static 3D cloud into the
-  prototype's 9-frame camera trajectory at latent resolution and reprojects the
-  static points into each visit camera, warping every selected visit latent,
-  static map and observed map into the prototype view before fusion
-  (`view_alignment: 1`; experimental and disabled by default pending finer
-  geometry/feature alignment).
+- `dcrm.memory3d.alignment` builds a dense static geometry source from all
+  consensus-supported visit points, renders it into the prototype's 9-frame
+  camera trajectory on a finer grid (`alignment_scale=2`, e.g. `48x84` for a
+  `24x42` latent grid), and reprojects each visit with bilinear latent sampling
+  per target cell (`view_alignment: 1`; experimental and disabled by default).
 
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index
@@ -221,11 +220,16 @@ rebuilt base fused memory on this subset:
 - SSIM: `-0.000176` (SE `0.000108`, 123/118/32)
 - LPIPS: `+0.000341` (SE `0.000168`, 112/129/32)
 
-The prototype-view alignment prototype was also evaluated on the same 273
-scenes (applied to all 83 prototypes, target static coverage `0.84-0.99`,
-warp coverage `0.89-0.94`); it scored PSNR `-0.0088` (SE `0.0082`) and SSIM
-`-0.00024` vs the previous 3D fusion, so it stays disabled by default until the
-static geometry resolution and warping accuracy are improved.
+The prototype-view alignment prototype was evaluated on the same 273 scenes in
+two variants. The latent-grid variant (target coverage `0.99`, warp coverage
+`0.89`) scored PSNR `-0.0088` (SE `0.0082`) vs the previous 3D fusion. Switching
+to dense consensus-supported geometry (capped at 400k points), a `48x84` render
+grid and bilinear per-cell sampling gave target coverage `0.802` and warp
+coverage `0.760`, and PSNR `-0.0113` vs the previous 3D fusion
+(`-0.0025` vs the latent-grid variant, SE `0.0030`), SSIM `-0.00026` and LPIPS
+`+0.00039`. Alignment therefore remains disabled by default; the limiting
+factor appears to be geometry/occlusion accuracy and latent feature
+correspondence rather than render resolution alone.
 
 The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
 and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and

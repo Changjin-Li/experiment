@@ -22,6 +22,8 @@ robust_tau: 4.0
 fusion_variance_tau: 4.0
 fusion_structure_bands: 2
 view_alignment: 0
+alignment_scale: 2
+max_dense_static_points: 400000
 min_effective_visits: 1.0
 appearance_weighting: 1
 appearance_floor: 0.05
