@@ -217,6 +217,7 @@ def build_visit_static_and_observed_maps(
     latent_shape: tuple[int, int, int],
     point_conf: np.ndarray | None = None,
     support_target: float = 2.0,
+    point_weight: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return per-visit latent static-support and observed-coverage maps."""
     n_slots = len(sampled_positions)
@@ -231,6 +232,10 @@ def build_visit_static_and_observed_maps(
         score = np.clip((support - 1.0) / (target - 1.0), 0.0, 1.0)
         if point_conf is not None:
             score = score * np.clip(np.asarray(point_conf, dtype=np.float64), 0.0, 1.0)
+        if point_weight is not None:
+            score = score * np.clip(
+                np.asarray(point_weight, dtype=np.float64), 0.0, 1.0
+            )
         slots = np.asarray(frame_slots, dtype=np.int64)
         np.add.at(slot_values, (slots, pixel_y, pixel_x), score)
         np.add.at(slot_mask, (slots, pixel_y, pixel_x), 1.0)

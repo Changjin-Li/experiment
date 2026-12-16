@@ -40,6 +40,14 @@ surfel_depth_tolerance: 0.75
 surfel_depth_sigma: 0.5
 surfel_structure_bands: 2
 surfel_min_coverage: 0.02
+visibility_consensus: 0
+visibility_surface_tolerance: 0.75
+visibility_surface_ratio: 0.06
+visibility_conflict_weight: 1.0
+visibility_max_conflict_fraction: 0.5
+visibility_consistency_sigma: 0.75
+visibility_observation_sigma: 0.75
+visibility_grid_scale: 4
 min_effective_visits: 1.0
 appearance_weighting: 1
 appearance_floor: 0.05

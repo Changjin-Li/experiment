@@ -29,6 +29,7 @@ from dcrm.memory3d.surfel import (
     build_visit_surfels,
     fuse_surfels_for_prototype,
 )
+from dcrm.memory3d.visibility import build_visibility_consensus
 from dcrm.memory3d.rgbd import (
     build_colored_voxel_surface,
     fill_render_holes,
@@ -483,6 +484,96 @@ def test_fuse_surfels_renders_to_prototype_view():
     assert rendered["confidence"][0, cell_y, cell_x] > 0.3
     assert np.allclose(latent[:, 0, cell_y, cell_x], [1.0, 2.0], atol=1e-4)
     assert rendered["stats"]["fused_surfels"] == 1
+
+
+def _plane_points(
+    image_size: tuple[int, int],
+    grid_scale: int,
+    depth: float,
+    cells: list[tuple[int, int]] | None = None,
+) -> np.ndarray:
+    image_h, image_w = image_size
+    intrinsic = camera_intrinsics(image_w, image_h)
+    fx, fy = intrinsic[0, 0], intrinsic[1, 1]
+    cx, cy = intrinsic[0, 2], intrinsic[1, 2]
+    grid_h = max(image_h // grid_scale, 4)
+    grid_w = max(image_w // grid_scale, 4)
+    if cells is None:
+        cells = [
+            (row, column)
+            for row in range(grid_h)
+            for column in range(grid_w)
+        ]
+    points = []
+    for row, column in cells:
+        u = (column + 0.5) * image_w / grid_w
+        v = (row + 0.5) * image_h / grid_h
+        points.append(
+            [
+                (u - cx) * depth / fx,
+                (v - cy) * depth / fy,
+                depth,
+            ]
+        )
+    return np.asarray(points, dtype=np.float32)
+
+
+def test_visibility_consensus_rejects_free_space_conflicts():
+    image_size = (32, 48)
+    frames = [
+        (np.zeros(3), np.zeros(3), camera_rotation(0.0))
+    ]
+    plane = _plane_points(image_size, 4, 10.0)
+    dynamic = _plane_points(
+        image_size,
+        4,
+        5.0,
+        cells=[(row, column) for row in range(2, 4) for column in range(3, 6)],
+    )
+    visits = [np.concatenate([plane, dynamic], axis=0), plane, plane]
+    consensus = build_visibility_consensus(
+        visits,
+        [frames, frames, frames],
+        np.zeros(3),
+        image_size,
+        voxel_size=0.5,
+        min_visits=1,
+        conflict_weight=1.0,
+        max_conflict_fraction=0.5,
+        grid_scale=4,
+    )
+    assert consensus["stats"]["rejected_by_visibility"] > 0
+    assert len(consensus["static_points"]) > 0
+    assert np.all(consensus["static_points"][:, 2] > 8.0)
+    weights = consensus["point_static_weight"][0]
+    plane_count = len(plane)
+    assert np.all(weights[:plane_count] > 0.0)
+    assert np.all(weights[plane_count:] == 0.0)
+
+
+def test_visibility_consensus_does_not_penalize_occlusion():
+    image_size = (32, 48)
+    frames = [
+        (np.zeros(3), np.zeros(3), camera_rotation(0.0))
+    ]
+    plane = _plane_points(image_size, 4, 10.0)
+    occluder = _plane_points(image_size, 4, 3.0)
+    consensus = build_visibility_consensus(
+        [plane, plane, occluder],
+        [frames, frames, frames],
+        np.zeros(3),
+        image_size,
+        voxel_size=0.5,
+        min_visits=2,
+        conflict_weight=1.0,
+        max_conflict_fraction=0.5,
+        grid_scale=4,
+    )
+    assert consensus["stats"]["static_voxels"] > 0
+    assert np.all(consensus["static_points"][:, 2] > 8.0)
+    plane_count = len(plane)
+    assert np.all(consensus["point_static_weight"][0][:plane_count] > 0.0)
+    assert np.all(consensus["point_static_weight"][2] == 0.0)
 
 
 def test_fusion_confidence_grows_with_consistent_visits():

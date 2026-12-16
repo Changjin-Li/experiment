@@ -201,7 +201,15 @@ High-repeat construction improvements on top of the first prototype:
   and fused with inverse-variance appearance weights and robust Mahalanobis
   reweighting; the fused surfels are projected into the prototype's latent
   camera trajectory with z-buffer depth gating and Gaussian depth weighting,
-  then blended into the prototype low-frequency bands.
+  then blended into the prototype low-frequency bands;
+- `dcrm.memory3d.visibility` implements visibility/free-space constrained
+  multi-visit consistency (`visibility_consensus: 1`, experimental and disabled
+  by default): every visit z-buffers its point cloud into per-camera depth maps,
+  every occupied voxel is projected into those maps to separate surface
+  support, free-space conflict, occlusion and unknown observations, voxels need
+  enough supported visits and few free-space conflicts to stay static, and
+  cross-visit centroid dispersion plus per-point distance to the robust voxel
+  centroid down-weight depth-error outliers in the static maps.
 
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index

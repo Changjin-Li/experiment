@@ -68,6 +68,7 @@ from dcrm.memory3d.surfel import (
     build_segment_surfels,
     fuse_surfels_for_prototype,
 )
+from dcrm.memory3d.visibility import build_visibility_consensus
 
 
 def log(message: str) -> None:
@@ -328,46 +329,6 @@ def _process_segment(
     record["visits_used"] = len(visit_recons)
     record["visits_detail"] = visit_records
 
-    consensus = build_voxel_consensus(
-        [item["canonical_points"] for item in visit_recons],
-        voxel_size=float(args.voxel_size),
-        min_visits=int(args.min_static_visits),
-        point_conf_per_visit=[
-            item["reconstruction"].point_conf for item in visit_recons
-        ],
-        min_visit_fraction=float(args.min_static_visit_fraction),
-    )
-    record["voxel_consensus"] = consensus["stats"]
-    if consensus["stats"].get("static_voxels", 0) == 0:
-        record["skipped"] = "no static voxels"
-        return record
-    for item, support in zip(visit_recons, consensus["point_support"]):
-        item["support"] = support
-
-    if bool(args.save_static_cloud):
-        os.makedirs(canonical_cloud_dir, exist_ok=True)
-        cloud_path = os.path.join(canonical_cloud_dir, f"{_safe_key(segment_key)}.npz")
-        static_points = consensus["static_points"]
-        static_support = consensus["static_support"]
-        if int(args.max_static_points) > 0 and len(static_points) > int(
-            args.max_static_points
-        ):
-            rng = np.random.default_rng(int(args.seed))
-            chosen = rng.choice(
-                len(static_points),
-                size=int(args.max_static_points),
-                replace=False,
-            )
-            chosen.sort()
-            static_points = static_points[chosen]
-            static_support = static_support[chosen]
-        np.savez_compressed(
-            cloud_path,
-            points=static_points.astype(np.float16),
-            support=static_support.astype(np.int16),
-        )
-        record["static_cloud"] = cloud_path
-
     visit_latents = []
     valid_visit_recons = []
     for item in visit_recons:
@@ -391,7 +352,81 @@ def _process_segment(
                 f"inconsistent visit latent shapes: {latent.shape} vs {latent_shape}"
             )
     visit_recons = valid_visit_recons
+    latent_frames = int(latent_shape[1])
+    latent_h = int(latent_shape[2])
+    latent_w = int(latent_shape[3])
+    if bool(args.visibility_consensus):
+        visit_frames = [
+            visit_camera_frames(
+                item["visit"]["window_entries"],
+                item["visit"]["frame_indices"],
+                int(memory_config.frames),
+                latent_frames,
+            )
+            for item in visit_recons
+        ]
+        consensus = build_visibility_consensus(
+            [item["canonical_points"] for item in visit_recons],
+            visit_frames,
+            canonical_frame,
+            (int(args.encode_height), int(args.encode_width)),
+            voxel_size=float(args.voxel_size),
+            min_visits=int(args.min_static_visits),
+            point_conf_per_visit=[
+                item["reconstruction"].point_conf for item in visit_recons
+            ],
+            min_visit_fraction=float(args.min_static_visit_fraction),
+            surface_tolerance=float(args.visibility_surface_tolerance),
+            surface_ratio=float(args.visibility_surface_ratio),
+            conflict_weight=float(args.visibility_conflict_weight),
+            max_conflict_fraction=float(args.visibility_max_conflict_fraction),
+            consistency_sigma=float(args.visibility_consistency_sigma),
+            observation_sigma=float(args.visibility_observation_sigma),
+            grid_scale=int(args.visibility_grid_scale),
+        )
+        record["visibility_consensus"] = {"applied": True}
+    else:
+        consensus = build_voxel_consensus(
+            [item["canonical_points"] for item in visit_recons],
+            voxel_size=float(args.voxel_size),
+            min_visits=int(args.min_static_visits),
+            point_conf_per_visit=[
+                item["reconstruction"].point_conf for item in visit_recons
+            ],
+            min_visit_fraction=float(args.min_static_visit_fraction),
+        )
+        record["visibility_consensus"] = {"applied": False}
+    record["voxel_consensus"] = consensus["stats"]
+    if consensus["stats"].get("static_voxels", 0) == 0:
+        record["skipped"] = "no static voxels"
+        return record
+    for item, support in zip(visit_recons, consensus["point_support"]):
+        item["support"] = support
+    if bool(args.save_static_cloud):
+        os.makedirs(canonical_cloud_dir, exist_ok=True)
+        cloud_path = os.path.join(canonical_cloud_dir, f"{_safe_key(segment_key)}.npz")
+        static_points = consensus["static_points"]
+        static_support = consensus["static_support"]
+        if int(args.max_static_points) > 0 and len(static_points) > int(
+            args.max_static_points
+        ):
+            rng = np.random.default_rng(int(args.seed))
+            chosen = rng.choice(
+                len(static_points),
+                size=int(args.max_static_points),
+                replace=False,
+            )
+            chosen.sort()
+            static_points = static_points[chosen]
+            static_support = static_support[chosen]
+        np.savez_compressed(
+            cloud_path,
+            points=static_points.astype(np.float16),
+            support=static_support.astype(np.int16),
+        )
+        record["static_cloud"] = cloud_path
     point_supports = [item["support"] for item in visit_recons]
+    point_weights = consensus.get("point_static_weight")
     surfels = None
     if bool(args.surfel_fusion):
         surfels = build_segment_surfels(
@@ -412,16 +447,16 @@ def _process_segment(
         else:
             record["surfels"] = {"count": 0}
 
-    latent_frames = int(latent_shape[1])
-    latent_h = int(latent_shape[2])
-    latent_w = int(latent_shape[3])
     static_maps = []
     observed_maps = []
     support_target = float(
         consensus.get("min_required_visits", int(args.min_static_visits))
     )
-    for item, support in zip(visit_recons, point_supports):
+    for index, (item, support) in enumerate(zip(visit_recons, point_supports)):
         reconstruction = item["reconstruction"]
+        point_weight = (
+            point_weights[index] if point_weights is not None else None
+        )
         static_map, observed_map = build_visit_static_and_observed_maps(
             reconstruction.frame_slots,
             reconstruction.pixel_y,
@@ -433,6 +468,7 @@ def _process_segment(
             (latent_frames, latent_h, latent_w),
             point_conf=reconstruction.point_conf,
             support_target=support_target,
+            point_weight=point_weight,
         )
         static_maps.append(static_map)
         observed_maps.append(observed_map)
@@ -910,6 +946,14 @@ def main() -> None:
     parser.add_argument("--surfel-depth-sigma", type=float, default=0.5)
     parser.add_argument("--surfel-structure-bands", type=int, default=2)
     parser.add_argument("--surfel-min-coverage", type=float, default=0.02)
+    parser.add_argument("--visibility-consensus", type=int, default=0)
+    parser.add_argument("--visibility-surface-tolerance", type=float, default=0.75)
+    parser.add_argument("--visibility-surface-ratio", type=float, default=0.06)
+    parser.add_argument("--visibility-conflict-weight", type=float, default=1.0)
+    parser.add_argument("--visibility-max-conflict-fraction", type=float, default=0.5)
+    parser.add_argument("--visibility-consistency-sigma", type=float, default=0.75)
+    parser.add_argument("--visibility-observation-sigma", type=float, default=0.75)
+    parser.add_argument("--visibility-grid-scale", type=int, default=4)
     parser.add_argument("--min-effective-visits", type=float, default=1.0)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)
