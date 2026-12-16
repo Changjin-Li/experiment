@@ -42,10 +42,26 @@ def load_latent(path: str, device: torch.device) -> torch.Tensor:
     return torch.from_numpy(array).unsqueeze(0).to(device=device)
 
 
-def load_pair(record: dict, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    memory = load_latent(record["memory_latent"], device)
+def load_memory_clip(
+    path: str, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    with np.load(path) as data:
+        array = np.asarray(data["latents"], dtype=np.float32)
+        memory = torch.from_numpy(array).unsqueeze(0).to(device=device)
+        reliability = None
+        if "reliability" in data.files:
+            reliability = torch.from_numpy(
+                np.asarray(data["reliability"], dtype=np.float32)
+            ).unsqueeze(0).to(device=device)
+    return memory, reliability
+
+
+def load_pair(
+    record: dict, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    memory, reliability = load_memory_clip(record["memory_latent"], device)
     target = load_latent(record["target_latent"], device)
-    return memory, target
+    return memory, target, reliability
 
 
 def split_records(records: list[dict], val_fraction: float, seed: int) -> tuple[list, list]:
@@ -74,7 +90,7 @@ def prepare_inputs(
     device: torch.device,
     model_dtype: torch.dtype | None = None,
 ):
-    memory, target = load_pair(record, device)
+    memory, target, reliability = load_pair(record, device)
     current = target[:, :, 0:1].clone()
     context = torch.tensor(record["context"], dtype=torch.float32, device=device).unsqueeze(0)
     retime = None
@@ -96,6 +112,7 @@ def prepare_inputs(
         "context": context,
         "retime": retime,
         "frame_confidence": frame_confidence,
+        "reliability": reliability,
     }
 
 
@@ -123,8 +140,12 @@ def collate_records(
     context = torch.cat([item["context"] for item in prepared], dim=0)
     retime = []
     confidence = []
+    reliability = []
     proprio = []
     frames = 9
+    latent_frames_shape = int(memory.shape[2])
+    latent_height = int(memory.shape[-2])
+    latent_width = int(memory.shape[-1])
     for record, item in zip(records, prepared):
         if item["retime"] is not None:
             retime.append(item["retime"])
@@ -139,6 +160,16 @@ def collate_records(
             confidence.append(
                 torch.ones(1, latent_frames, device=device, dtype=torch.float32)
             )
+        if item["reliability"] is not None:
+            reliability.append(item["reliability"])
+        else:
+            reliability.append(
+                torch.ones(
+                    (1, latent_frames_shape, latent_height, latent_width),
+                    device=device,
+                    dtype=torch.float32,
+                )
+            )
         proprio.append(
             torch.tensor(
                 [record.get("proprio", [0.0] * 8)],
@@ -150,6 +181,7 @@ def collate_records(
     noise = make_noise(target.shape, device, seed, noise_dtype)
     return {
         "memory": memory,
+        "memory_reliability": torch.cat(reliability, dim=0),
         "target": target,
         "current": current,
         "context": context,
@@ -281,7 +313,7 @@ def main() -> None:
     band_weights = torch.tensor(band_weight_values, dtype=torch.float32, device=device)
     if args.init_adapter:
         payload = torch.load(args.init_adapter, map_location="cpu", weights_only=False)
-        adapter.load_state_dict(payload["state_dict"])
+        adapter.load_state_dict(payload["state_dict"], strict=False)
         log(f"initialised adapter from {args.init_adapter}")
     optimizer = torch.optim.AdamW(
         adapter.parameters(), lr=args.lr, weight_decay=args.weight_decay
@@ -352,6 +384,7 @@ def main() -> None:
                 retime=batch["retime"],
                 retime_frames=batch["retime_frames"],
                 frame_confidence=batch["frame_confidence"],
+                memory_reliability=batch["memory_reliability"],
                 use_guidance=bool(args.guidance_enabled),
                 sigma_stop=args.sigma_stop,
             )
@@ -363,6 +396,7 @@ def main() -> None:
                 retime=batch["retime"],
                 retime_frames=batch["retime_frames"],
                 frame_confidence=batch["frame_confidence"],
+                memory_reliability=batch["memory_reliability"],
             )
         loss, metrics = compute_loss(
             out, batch["target"], masks, loss_weights, band_weights=band_weights

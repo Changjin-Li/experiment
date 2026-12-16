@@ -146,6 +146,23 @@ def test_memory_reliability_gates_initial_state_and_prior():
         1.0 - expected_weight
     ) * noise
     assert torch.allclose(state[:, :, 1:], expected[:, :, 1:])
+    zero_reliability = torch.zeros(1, 3, 8, 12)
+    zero_out = adapter(
+        memory,
+        current,
+        context,
+        memory_reliability=zero_reliability,
+    )
+    expanded_current = current.expand_as(memory)
+    assert torch.allclose(zero_out["memory_prior"], expanded_current)
+    zero_state = adapter.make_initial_state(
+        zero_out["memory_prior"],
+        noise,
+        zero_out["beta"],
+        current,
+        reliability=zero_out["memory_reliability"],
+    )
+    assert torch.allclose(zero_state[:, :, 1:], noise[:, :, 1:])
 
 
 def test_guidance_is_gated_by_beta():

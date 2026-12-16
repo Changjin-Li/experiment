@@ -128,6 +128,9 @@ class SpectralMemoryAdapter(nn.Module):
             nn.GELU(),
         )
         self.frame_proj = nn.Linear(3, hidden)
+        self.reliability_proj = nn.Linear(4, hidden)
+        nn.init.zeros_(self.reliability_proj.weight)
+        nn.init.zeros_(self.reliability_proj.bias)
         self.gain_head = nn.Linear(hidden, self.bands)
         self.beta_head = nn.Linear(hidden, 1)
         # Favour coarse structure at initialisation: low bands start open, high
@@ -223,7 +226,30 @@ class SpectralMemoryAdapter(nn.Module):
         anchored = memory + (current - memory[:, :, 0:1])
         anchored = torch.cat([current, anchored[:, :, 1:]], dim=2)
 
+        reliability_map = None
         hidden_context = self.context_net(context / self.context_scale)
+        current_expanded = current.expand(batch, memory.shape[1], frames, height, width)
+        if reliability is not None:
+            reliability_map = reliability[:, None]
+            anchored = (
+                reliability_map * anchored
+                + (1.0 - reliability_map) * current_expanded
+            )
+            future_reliability = (
+                reliability[:, 1:] if frames > 1 else reliability
+            )
+            reliability_summary = torch.stack(
+                [
+                    future_reliability.mean(dim=(1, 2, 3)),
+                    future_reliability.std(dim=(1, 2, 3), unbiased=False),
+                    (future_reliability > 0.05).float().mean(dim=(1, 2, 3)),
+                    future_reliability.flatten(1).amin(dim=1),
+                ],
+                dim=-1,
+            )
+            hidden_context = hidden_context + self.reliability_proj(
+                reliability_summary
+            )
         if frame_confidence is None:
             frame_confidence = torch.ones(
                 batch, frames, device=memory.device, dtype=torch.float32
@@ -252,8 +278,15 @@ class SpectralMemoryAdapter(nn.Module):
         beta = self.beta_min + (self.beta_max - self.beta_min) * torch.sigmoid(beta_logit)
 
         delta = self.refine(anchored, hidden_context)
+        if reliability_map is not None:
+            delta = delta * reliability_map
         processed = anchored + delta
         prior = apply_band_filter(processed, gains)
+        if reliability_map is not None:
+            prior = (
+                reliability_map * prior
+                + (1.0 - reliability_map) * current_expanded
+            )
         prior = torch.cat([current, prior[:, :, 1:]], dim=2)
         return {
             "memory_prior": prior,

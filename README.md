@@ -175,9 +175,16 @@ segments and removes dynamic-scene distractors before injection:
   back to the prototype latent, and a per-cell static reliability map is stored
   with the fused clip;
 - `scripts/eval_memory_injection.py` reads the reliability map and passes it to
-  `dcrm.injection.adapter.SpectralMemoryAdapter`, which gates both the memory
-  initialization weight `beta * reliability` and the spectral guidance so
-  remembered dynamic regions fall back to the current observation / base model.
+  `dcrm.injection.adapter.SpectralMemoryAdapter`; the adapter explicitly masks
+  the anchored memory, low-rank residual correction, spectral prior and
+  reliability summary features with the static reliability map, and both the
+  initialization weight `beta * reliability` and spectral guidance are gated
+  so remembered dynamic regions fall back to the current observation / base
+  model. `scripts/train_memory_adapter.py` reads reliability maps directly from
+  fused clip files and trains the reliability-conditioned adapter through the
+  same rollout/prior objective; `scripts/build_injection_pairs.py` supports
+  `--require-fused-clips` to build training pairs only for SSM memory clips
+  that contain reliability maps.
 
 ```bash
 # build SSM static memories for selected trainval route segments

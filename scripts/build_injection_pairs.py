@@ -61,6 +61,7 @@ def main() -> None:
     parser.add_argument("--structure-band-decay", type=float, default=1.0)
     parser.add_argument("--structure-variance-tau", type=float, default=4.0)
     parser.add_argument("--structure-consistency-tau", type=float, default=4.0)
+    parser.add_argument("--require-fused-clips", type=int, default=0)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -103,7 +104,14 @@ def main() -> None:
     visual_storage = str(memory.get("config", {}).get("visual_storage", "latent"))
     vae = None
 
-    skipped = {"short": 0, "abstain": 0, "no_prototype": 0, "same_log": 0, "missing": 0}
+    skipped = {
+        "short": 0,
+        "abstain": 0,
+        "no_prototype": 0,
+        "same_log": 0,
+        "missing": 0,
+        "missing_fused": 0,
+    }
     visited = 0
     tasks = []
     for log_name in sorted(raw):
@@ -165,6 +173,17 @@ def main() -> None:
             if chosen is None:
                 skipped["same_log"] += 1
                 continue
+            if bool(args.require_fused_clips):
+                fused_path = os.path.normpath(
+                    os.path.join(
+                        memory_root,
+                        "fused_clips",
+                        fusion_cache_name(chosen.get("clip_path", ""), config),
+                    )
+                )
+                if not os.path.exists(fused_path):
+                    skipped["missing_fused"] += 1
+                    continue
             segment = memory.get("segments", {}).get(result["segment_key"], {})
             prototype_record = None
             for candidate in segment.get("prototypes", []):

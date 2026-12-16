@@ -423,7 +423,7 @@ def main() -> None:
         beta_max=beta_max,
         band_prior_end=adapter_config.band_prior_end,
     ).to(device)
-    adapter.load_state_dict(checkpoint["state_dict"])
+    adapter.load_state_dict(checkpoint["state_dict"], strict=False)
     adapter.eval()
 
     unique_prototypes = {}
