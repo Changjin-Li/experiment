@@ -29,10 +29,14 @@ def _as_float_array(values: Iterable) -> np.ndarray:
     )
 
 
-def point_on_geometry(geometry: dict, progress: float) -> Optional[tuple[float, float, float, float]]:
+def point_on_geometry(
+    geometry: dict,
+    progress: float,
+    use_curvature: bool = True,
+) -> Optional[tuple[float, float, float, float]]:
     """Interpolate ``(x_right, z_forward, yaw, speed)`` at an arc-length progress.
 
-    Beyond the stored progress range the last heading and speed are integrated
+    Beyond the stored progress range the last curvature and speed are integrated
     forward so that a 4-second action horizon can extend past the 24 m memory
     segment.
     """
@@ -41,6 +45,7 @@ def point_on_geometry(geometry: dict, progress: float) -> Optional[tuple[float, 
     zs = _as_float_array(geometry["z_mean"])
     yaws = _as_float_array(geometry["yaw_mean"])
     speeds = _as_float_array(geometry["speed_median"])
+    curvatures = _as_float_array(geometry.get("curvature_mean", []))
     valid = np.isfinite(xs) & np.isfinite(zs) & np.isfinite(yaws)
     indices = np.flatnonzero(valid)
     if len(indices) == 0:
@@ -50,6 +55,11 @@ def point_on_geometry(geometry: dict, progress: float) -> Optional[tuple[float, 
     zs = zs[indices]
     yaws = np.unwrap(yaws[indices])
     speeds = speeds[indices]
+    if len(curvatures) == len(geometry.get("progress", [])):
+        curvatures = curvatures[indices]
+        curvatures = np.where(np.isfinite(curvatures), curvatures, 0.0)
+    else:
+        curvatures = np.zeros_like(xs)
     if not np.all(np.isfinite(speeds)):
         fill = float(np.nanmedian(speeds)) if np.any(np.isfinite(speeds)) else 6.0
         speeds = np.where(np.isfinite(speeds), speeds, fill)
@@ -60,11 +70,23 @@ def point_on_geometry(geometry: dict, progress: float) -> Optional[tuple[float, 
             float(np.interp(progress, grid, yaws)),
             float(np.interp(progress, grid, speeds)),
         )
-    ds = float(progress - grid[-1])
+    ds_total = float(progress - grid[-1])
     last_yaw = float(yaws[-1])
+    if use_curvature and np.any(np.abs(curvatures) > 1e-6):
+        x, z, yaw = float(xs[-1]), float(zs[-1]), last_yaw
+        kappa = float(np.clip(curvatures[-1], -0.2, 0.2))
+        remaining = ds_total
+        while remaining > 1e-9:
+            step = min(0.25, remaining)
+            mid = yaw + 0.5 * kappa * step
+            x -= step * math.sin(mid)
+            z += step * math.cos(mid)
+            yaw += kappa * step
+            remaining -= step
+        return x, z, yaw, float(speeds[-1])
     return (
-        float(xs[-1] - math.sin(last_yaw) * ds),
-        float(zs[-1] + math.cos(last_yaw) * ds),
+        float(xs[-1] - math.sin(last_yaw) * ds_total),
+        float(zs[-1] + math.cos(last_yaw) * ds_total),
         last_yaw,
         float(speeds[-1]),
     )
@@ -81,7 +103,14 @@ def memory_action_prior(
     geometry = result["geometry"]
     frame = result["canonical_frame"]
     pose = entry["pose"][:3]
+    ego_values = [float(value) for value in entry.get("ego", [])]
     speed = max(ego_speed(entry), 0.1)
+    if len(ego_values) >= 4:
+        vx, vy, ax, ay = ego_values[:4]
+        accel_long = (vx * ax + vy * ay) / max(speed, 0.1)
+    else:
+        accel_long = 0.0
+    accel_long = float(np.clip(accel_long, -4.0, 3.0))
     speed_ratio = float(
         np.clip(float(result.get("confidence", {}).get("speed_ratio", 1.0)), 0.5, 2.0)
     )
@@ -94,15 +123,20 @@ def memory_action_prior(
     query_yaw = float(pose[2])
     heading_offset = wrap_angle(query_yaw - (canonical_yaw + yaw0))
     poses = []
-    for _ in range(int(horizon)):
+    for step_index in range(int(horizon)):
         info = point_on_geometry(geometry, progress)
         if info is None:
             return None
         _, _, _, local_speed = info
+        t = float(frame_dt) * (step_index + 1)
         if speed_mode == "query":
             advance = speed
         elif speed_mode == "memory":
             advance = max(local_speed, 0.1)
+        elif speed_mode == "hybrid":
+            query_speed = max(speed + accel_long * t, 0.3)
+            memory_speed = max(local_speed * speed_ratio, 0.3)
+            advance = 0.6 * query_speed + 0.4 * memory_speed
         else:
             advance = max(local_speed * speed_ratio, 0.1)
         progress += advance * float(frame_dt)
@@ -156,6 +190,7 @@ def _action_schedule(model, start_sigma: float, steps: int, device, dtype):
         sigma[:, :-1].transpose(0, 1).to(dtype),
         timesteps.transpose(0, 1).to(dtype),
         deltas.transpose(0, 1).to(dtype),
+        sigma[:, 1:].transpose(0, 1).to(dtype),
     )
 
 
@@ -173,6 +208,8 @@ def infer_action_with_memory(
     seed: int = 0,
     rand_device: str = "cpu",
     tiled: bool = False,
+    guidance_weight: float = 0.0,
+    guidance_stop_sigma: float = 0.0,
 ):
     """SimWAM action-only inference with a memory-initialized action latent.
 
@@ -259,9 +296,14 @@ def infer_action_with_memory(
         video_attention_mask=attention_mask[:video_seq_len, :video_seq_len],
     )
     start_sigma = 1.0 - beta
-    _, timesteps, deltas = _action_schedule(
+    _, timesteps, deltas, sigma_after = _action_schedule(
         model, start_sigma, num_inference_steps, model.device, model.torch_dtype
     )
+    prior_tensor = None
+    if prior_norm is not None:
+        prior_tensor = torch.as_tensor(
+            prior_norm, device=model.device, dtype=torch.float32
+        ).reshape(1, action_horizon, model.action_expert.action_dim)
     for step_index in range(timesteps.shape[0]):
         timestep_action = timesteps[step_index].to(
             dtype=latents_action.dtype, device=model.device
@@ -282,5 +324,13 @@ def infer_action_with_memory(
         latents_action = model.infer_action_scheduler.step(
             pred_action, deltas[step_index], latents_action
         )
+        if guidance_weight > 0.0 and prior_tensor is not None:
+            sigma_next = float(sigma_after[step_index].float().mean().item())
+            if sigma_next > float(guidance_stop_sigma):
+                target = (1.0 - sigma_next) * prior_tensor + sigma_next * noise.float().to(model.device)
+                latents_action = (
+                    latents_action.float()
+                    + float(guidance_weight) * (target - latents_action.float())
+                ).to(dtype=model.torch_dtype)
     action_out = latents_action[0].detach().to(device="cpu", dtype=torch.float32)
     return {"action": action_out}
