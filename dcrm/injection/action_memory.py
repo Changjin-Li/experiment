@@ -1,0 +1,286 @@
+"""Action-side memory prior from retrieved route geometry.
+
+The hierarchical memory bank stores a fused canonical geometry per route
+segment (progress, x_right, z_forward, yaw, speed). A causal retrieval result
+gives the current progress and ego pose; this module converts the retrieved
+geometry into an eight-step future trajectory prior in the current ego frame
+and into the normalized action space used by SimWAM's action expert.
+
+The prior can be injected as a rectified-flow latent initialization:
+``x_{sigma0} = beta * prior_norm + (1 - beta) * noise`` with
+``sigma0 = 1 - beta``, matching the uncertainty-aware initialization on the
+video side.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Iterable, Optional
+
+import numpy as np
+
+from dcrm.memory.segments import ego_speed, global_to_local, wrap_angle
+
+
+def _as_float_array(values: Iterable) -> np.ndarray:
+    return np.asarray(
+        [np.nan if value is None else float(value) for value in values],
+        dtype=np.float64,
+    )
+
+
+def point_on_geometry(geometry: dict, progress: float) -> Optional[tuple[float, float, float, float]]:
+    """Interpolate ``(x_right, z_forward, yaw, speed)`` at an arc-length progress.
+
+    Beyond the stored progress range the last heading and speed are integrated
+    forward so that a 4-second action horizon can extend past the 24 m memory
+    segment.
+    """
+    grid = np.asarray(geometry["progress"], dtype=np.float64)
+    xs = _as_float_array(geometry["x_mean"])
+    zs = _as_float_array(geometry["z_mean"])
+    yaws = _as_float_array(geometry["yaw_mean"])
+    speeds = _as_float_array(geometry["speed_median"])
+    valid = np.isfinite(xs) & np.isfinite(zs) & np.isfinite(yaws)
+    indices = np.flatnonzero(valid)
+    if len(indices) == 0:
+        return None
+    grid = grid[indices]
+    xs = xs[indices]
+    zs = zs[indices]
+    yaws = np.unwrap(yaws[indices])
+    speeds = speeds[indices]
+    if not np.all(np.isfinite(speeds)):
+        fill = float(np.nanmedian(speeds)) if np.any(np.isfinite(speeds)) else 6.0
+        speeds = np.where(np.isfinite(speeds), speeds, fill)
+    if progress <= grid[-1]:
+        return (
+            float(np.interp(progress, grid, xs)),
+            float(np.interp(progress, grid, zs)),
+            float(np.interp(progress, grid, yaws)),
+            float(np.interp(progress, grid, speeds)),
+        )
+    ds = float(progress - grid[-1])
+    last_yaw = float(yaws[-1])
+    return (
+        float(xs[-1] - math.sin(last_yaw) * ds),
+        float(zs[-1] + math.cos(last_yaw) * ds),
+        last_yaw,
+        float(speeds[-1]),
+    )
+
+
+def memory_action_prior(
+    entry: dict,
+    result: dict,
+    horizon: int = 8,
+    frame_dt: float = 0.5,
+    speed_mode: str = "scaled",
+) -> Optional[np.ndarray]:
+    """Return ``[horizon, 3]`` physical poses in ego frame ``[x forward, y left, yaw]``."""
+    geometry = result["geometry"]
+    frame = result["canonical_frame"]
+    pose = entry["pose"][:3]
+    speed = max(ego_speed(entry), 0.1)
+    speed_ratio = float(
+        np.clip(float(result.get("confidence", {}).get("speed_ratio", 1.0)), 0.5, 2.0)
+    )
+    progress = float(result["current_progress"])
+    start = point_on_geometry(geometry, progress)
+    if start is None:
+        return None
+    x0, z0, yaw0, _ = start
+    canonical_yaw = float(frame[2])
+    query_yaw = float(pose[2])
+    heading_offset = wrap_angle(query_yaw - (canonical_yaw + yaw0))
+    poses = []
+    for _ in range(int(horizon)):
+        info = point_on_geometry(geometry, progress)
+        if info is None:
+            return None
+        _, _, _, local_speed = info
+        if speed_mode == "query":
+            advance = speed
+        elif speed_mode == "memory":
+            advance = max(local_speed, 0.1)
+        else:
+            advance = max(local_speed * speed_ratio, 0.1)
+        progress += advance * float(frame_dt)
+        info = point_on_geometry(geometry, progress)
+        if info is None:
+            return None
+        x_local, z_local, yaw_local, _ = info
+        dxr = x_local - x0
+        dzf = z_local - z0
+        world_x = dxr * math.sin(canonical_yaw) + dzf * math.cos(canonical_yaw)
+        world_y = -dxr * math.cos(canonical_yaw) + dzf * math.sin(canonical_yaw)
+        forward = world_x * math.cos(query_yaw) + world_y * math.sin(query_yaw)
+        left = -world_x * math.sin(query_yaw) + world_y * math.cos(query_yaw)
+        yaw_rel = wrap_angle(yaw_local - yaw0 - heading_offset)
+        poses.append([forward, left, yaw_rel])
+    return np.asarray(poses, dtype=np.float32)
+
+
+def normalize_action_poses(poses: np.ndarray) -> np.ndarray:
+    """Apply the official SimWAM NAVSIM ``norm_odo`` bounds."""
+    array = np.asarray(poses, dtype=np.float32)
+    x = 2.0 * (array[..., 0:1] + 1.57) / 66.74 - 1.0
+    y = 2.0 * (array[..., 1:2] + 19.68) / 42.0 - 1.0
+    heading = 2.0 * (array[..., 2:3] + 1.67) / 3.53 - 1.0
+    return np.concatenate([x, y, heading], axis=-1).astype(np.float32)
+
+
+def denormalize_action_poses(poses: np.ndarray) -> np.ndarray:
+    """Inverse of :func:`normalize_action_poses`."""
+    array = np.asarray(poses, dtype=np.float32)
+    x = (array[..., 0:1] + 1.0) / 2.0 * 66.74 - 1.57
+    y = (array[..., 1:2] + 1.0) / 2.0 * 42.0 - 19.68
+    heading = (array[..., 2:3] + 1.0) / 2.0 * 3.53 - 1.67
+    return np.concatenate([x, y, heading], axis=-1).astype(np.float32)
+
+
+def _action_schedule(model, start_sigma: float, steps: int, device, dtype):
+    import torch
+
+    scheduler = model.infer_action_scheduler
+    shift = float(scheduler.shift)
+    sigma0 = torch.full((1,), float(start_sigma), device=device, dtype=torch.float32)
+    sigma0 = sigma0.clamp(1e-3, 1.0)
+    u0 = sigma0 / (shift - (shift - 1.0) * sigma0)
+    grid = torch.linspace(0.0, 1.0, int(steps) + 1, device=device, dtype=torch.float32)
+    u = u0[:, None] * (1.0 - grid[None, :])
+    sigma = shift * u / (1.0 + (shift - 1.0) * u)
+    timesteps = sigma[:, :-1] * float(scheduler.num_train_timesteps)
+    deltas = sigma[:, 1:] - sigma[:, :-1]
+    return (
+        sigma[:, :-1].transpose(0, 1).to(dtype),
+        timesteps.transpose(0, 1).to(dtype),
+        deltas.transpose(0, 1).to(dtype),
+    )
+
+
+def infer_action_with_memory(
+    model,
+    *,
+    input_image,
+    context,
+    context_mask,
+    proprio,
+    action_horizon: int,
+    prior_norm,
+    beta: float,
+    num_inference_steps: int = 20,
+    seed: int = 0,
+    rand_device: str = "cpu",
+    tiled: bool = False,
+):
+    """SimWAM action-only inference with a memory-initialized action latent.
+
+    Mirrors ``SimWAMModel.infer_action`` for batch size one and starts the
+    action rectified-flow trajectory at ``sigma0 = 1 - beta`` from
+    ``beta * prior_norm + (1 - beta) * noise``. ``beta = 0`` reproduces the
+    official base action inference exactly.
+    """
+    import torch
+
+    model.eval()
+    if input_image.ndim == 3:
+        input_image = input_image.unsqueeze(0)
+    _, _, height, width = input_image.shape
+    if height % 16 != 0 or width % 16 != 0:
+        raise ValueError(f"input image size must be divisible by 16, got {height}x{width}")
+    if proprio is not None:
+        if proprio.ndim == 1:
+            proprio = proprio.unsqueeze(0)
+        proprio = proprio.to(device=model.device, dtype=model.torch_dtype)
+
+    noise = torch.randn(
+        (1, action_horizon, model.action_expert.action_dim),
+        generator=torch.Generator(device=rand_device).manual_seed(int(seed)),
+        device=rand_device,
+        dtype=torch.float32,
+    )
+    latents_action = noise.to(device=model.device, dtype=model.torch_dtype)
+    beta = float(beta)
+    if beta > 0.0 and prior_norm is not None:
+        prior_tensor = torch.as_tensor(
+            prior_norm, device=model.device, dtype=torch.float32
+        ).reshape(1, action_horizon, model.action_expert.action_dim)
+        latents_action = (
+            beta * prior_tensor + (1.0 - beta) * latents_action.float()
+        ).to(dtype=model.torch_dtype)
+
+    input_image = input_image.to(device=model.device, dtype=model.torch_dtype)
+    first_frame_latents = model._encode_input_image_latents_tensor(
+        input_image=input_image, tiled=bool(tiled)
+    )
+    fuse_flag = bool(getattr(model.video_expert, "fuse_vae_embedding_in_latents", False))
+    if context is None or context_mask is None:
+        raise ValueError("context and context_mask are required")
+    if context.ndim == 2:
+        context = context.unsqueeze(0)
+    if context_mask.ndim == 1:
+        context_mask = context_mask.unsqueeze(0)
+    context = context.to(device=model.device, dtype=model.torch_dtype, non_blocking=True)
+    context_mask = context_mask.to(device=model.device, dtype=torch.bool, non_blocking=True)
+    if proprio is not None:
+        context, context_mask = model._append_proprio_to_context(
+            context=context, context_mask=context_mask, proprio=proprio
+        )
+
+    timestep_video = torch.zeros(
+        (first_frame_latents.shape[0],),
+        dtype=first_frame_latents.dtype,
+        device=model.device,
+    )
+    video_pre = model.video_expert.pre_dit(
+        x=first_frame_latents,
+        timestep=timestep_video,
+        context=context,
+        context_mask=context_mask,
+        action=None,
+        fuse_vae_embedding_in_latents=fuse_flag,
+    )
+    video_seq_len = int(video_pre["tokens"].shape[1])
+    attention_mask = model._build_mot_attention_mask(
+        video_seq_len=video_seq_len,
+        action_seq_len=int(action_horizon),
+        video_tokens_per_frame=int(video_pre["meta"]["tokens_per_frame"]),
+        device=video_pre["tokens"].device,
+    )
+    video_kv_cache = model.mot.prefill_video_cache(
+        video_tokens=video_pre["tokens"],
+        video_freqs=video_pre["freqs"],
+        video_t_mod=video_pre["t_mod"],
+        video_context_payload={
+            "context": video_pre["context"],
+            "mask": video_pre["context_mask"],
+        },
+        video_attention_mask=attention_mask[:video_seq_len, :video_seq_len],
+    )
+    start_sigma = 1.0 - beta
+    _, timesteps, deltas = _action_schedule(
+        model, start_sigma, num_inference_steps, model.device, model.torch_dtype
+    )
+    for step_index in range(timesteps.shape[0]):
+        timestep_action = timesteps[step_index].to(
+            dtype=latents_action.dtype, device=model.device
+        )
+        pred_action = model._predict_action_noise_with_cache(
+            latents_action=latents_action,
+            timestep_action=timestep_action,
+            context=context,
+            context_mask=context_mask,
+            video_kv_cache=video_kv_cache,
+            attention_mask=attention_mask,
+            video_seq_len=video_seq_len,
+        )
+        if model.action_prediction_type == "sample":
+            pred_action = model._action_x_to_v(
+                pred_action, latents_action, timestep_action
+            )
+        latents_action = model.infer_action_scheduler.step(
+            pred_action, deltas[step_index], latents_action
+        )
+    action_out = latents_action[0].detach().to(device="cpu", dtype=torch.float32)
+    return {"action": action_out}

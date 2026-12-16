@@ -1,0 +1,18 @@
+# Action-side memory prior injection evaluation on the official NAVSIM navtest split.
+memory: outputs/memory/trainval_full_v4/memory_index.json
+index: outputs/clip_index_test.json
+base_actions: outputs/official_eval/navtest/pred_actions
+out: outputs/evaluation/navtest_action_memory
+split: navtest
+device: cuda
+num_inference_steps: 20
+seed: 0
+min_retrieval_score: 0.2
+beta_max: 0.4
+beta_gate: none
+speed_mode: scaled
+horizon: 8
+frame_dt: 0.5
+active_stride: 1
+limit: 0
+link_baseline: 1
