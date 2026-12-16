@@ -48,6 +48,9 @@ visibility_max_conflict_fraction: 0.5
 visibility_consistency_sigma: 0.75
 visibility_observation_sigma: 0.75
 visibility_grid_scale: 4
+attention_fusion: 0
+attention_checkpoint: outputs/injection/train_3d_attention/attention.pt
+export_attention_dir: ""
 min_effective_visits: 1.0
 appearance_weighting: 1
 appearance_floor: 0.05

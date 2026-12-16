@@ -209,7 +209,15 @@ High-repeat construction improvements on top of the first prototype:
   support, free-space conflict, occlusion and unknown observations, voxels need
   enough supported visits and few free-space conflicts to stay static, and
   cross-visit centroid dispersion plus per-point distance to the robust voxel
-  centroid down-weight depth-error outliers in the static maps.
+  centroid down-weight depth-error outliers in the static maps;
+- `dcrm.memory3d.attention` implements geometry-conditioned cross-visit latent
+  attention fusion (`attention_fusion: 1`, experimental and disabled by
+  default): a small per-cell attention module combines low-frequency latent
+  features with static/observed geometry channels and visit appearance/quality
+  scalars to mix visit structures and estimate confidence, and is trained
+  self-supervised with leave-one-visit-out reconstruction by
+  `scripts/train_attention_fusion.py` using samples exported from the 3D
+  pipeline (`export_attention_dir`).
 
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index
@@ -219,6 +227,12 @@ python scripts/eval_memory_injection.py \
   --config configs/evaluation/eval_video.yaml \
   --memory outputs/memory/trainval_3d/memory_index.json \
   --out outputs/evaluation/navtest_video_3d
+# optional: export attention samples, train the geometry attention fusion module
+python -m dcrm.memory3d.pipeline --config configs/memory/build_3d.yaml \
+  --visibility-consensus 1 \
+  --export-attention-dir outputs/memory/trainval_3d_attention_samples
+python scripts/train_attention_fusion.py \
+  --config configs/memory/train_attention.yaml
 ```
 
 The 3D memory root reuses the base `memory_index.json` (hardlinked or copied)

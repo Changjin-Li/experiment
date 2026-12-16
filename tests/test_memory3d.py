@@ -576,6 +576,63 @@ def test_visibility_consensus_does_not_penalize_occlusion():
     assert np.all(consensus["point_static_weight"][2] == 0.0)
 
 
+def test_attention_low_frequency_matches_numpy_structure():
+    pytest = __import__("pytest")
+    torch = pytest.importorskip("torch")
+    from dcrm.memory.structure import low_frequency_part
+    from dcrm.memory3d.attention import low_frequency_structure
+
+    rng = np.random.default_rng(5)
+    latent = rng.normal(size=(2, 2, 8, 12)).astype(np.float32)
+    expected = low_frequency_part(latent, bands=4, structure_bands=2)
+    result = low_frequency_structure(
+        torch.from_numpy(latent), bands=4, structure_bands=2
+    ).numpy()
+    assert np.allclose(result, expected, atol=1e-4)
+
+
+def test_geometry_attention_fusion_shapes_and_attention():
+    pytest = __import__("pytest")
+    torch = pytest.importorskip("torch")
+    from dcrm.memory3d.attention import GeometryConditionedFusion
+
+    torch.manual_seed(0)
+    channels, frames, height, width, visits = 4, 2, 8, 12, 3
+    module = GeometryConditionedFusion(
+        channels=channels,
+        geometry_channels=3,
+        scalar_dim=2,
+        hidden=8,
+        bands=4,
+        structure_bands=2,
+        confidence_tau=4.0,
+    )
+    latents = torch.randn(visits, channels, frames, height, width)
+    static = torch.rand(visits, frames, height, width)
+    observed = torch.rand(visits, frames, height, width)
+    geometry = torch.stack([static, observed, static * observed], dim=1)
+    scalars = torch.tensor(
+        [[1.0, 1.0], [0.5, 0.8], [0.2, 0.9]], dtype=torch.float32
+    )
+    output = module(
+        latents,
+        geometry,
+        scalars,
+        return_attention=True,
+        return_stats=True,
+    )
+    assert output["structure"].shape == (channels, frames, height, width)
+    assert output["confidence"].shape == (frames, height, width)
+    assert torch.all(output["confidence"] >= 0.0)
+    assert torch.all(output["confidence"] <= 1.0)
+    attention = output["attention"]
+    assert attention.shape == (visits, frames, height, width)
+    assert torch.allclose(
+        attention.sum(dim=0), torch.ones(frames, height, width), atol=1e-5
+    )
+    assert "mean_max_attention" in output["attention_stats"]
+
+
 def test_fusion_confidence_grows_with_consistent_visits():
     rng = np.random.default_rng(1)
     signal = rng.normal(size=(3, 2, 6, 6)).astype(np.float32)

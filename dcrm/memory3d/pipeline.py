@@ -587,9 +587,25 @@ def _process_segment(
         selected_static = [static_maps[i] for i in selected_indices]
         selected_observed = [observed_maps[i] for i in selected_indices]
         selected_appearance = appearance[selected_indices]
+        if str(args.export_attention_dir):
+            export_dir = str(args.export_attention_dir)
+            os.makedirs(export_dir, exist_ok=True)
+            sample_name = (
+                f"{_safe_key(segment_key)}__"
+                f"{os.path.splitext(os.path.basename(clip_path))[0]}.npz"
+            )
+            np.savez_compressed(
+                os.path.join(export_dir, sample_name),
+                latents=np.stack(selected_latents).astype(np.float16),
+                static=np.stack(selected_static).astype(np.float16),
+                observed=np.stack(selected_observed).astype(np.float16),
+                appearance=np.asarray(selected_appearance, dtype=np.float32),
+                quality=np.asarray(selected_qualities, dtype=np.float32),
+            )
         view_alignment_stats = {"applied": False}
         static_render_stats = {"applied": False}
         surfel_stats = {"applied": False}
+        attention_stats = {"applied": False}
         prototype_camera = None
         if (
             bool(args.view_alignment)
@@ -775,98 +791,162 @@ def _process_segment(
                             "render_scale": render_scale,
                         }
         if not surfel_applied and not static_render_applied:
-            if bool(args.view_alignment) and prototype_camera is not None:
-                prototype_window, prototype_indices = prototype_camera
-                prototype_frames = visit_camera_frames(
-                    prototype_window,
-                    prototype_indices,
-                    int(memory_config.frames),
-                    latent_frames,
+            attention_applied = False
+            if bool(args.attention_fusion):
+                checkpoint = str(args.attention_checkpoint)
+                if not os.path.exists(checkpoint):
+                    raise FileNotFoundError(checkpoint)
+                from dcrm.memory3d.attention import (
+                    fuse_with_attention_checkpoint,
                 )
-                alignment_scale = max(int(args.alignment_scale), 1)
-                target_points, target_valid = render_static_points_to_latent_view(
-                    dense_static_points_map,
-                    prototype_frames,
-                    image_size,
-                    (
-                        latent_frames,
-                        latent_h * alignment_scale,
-                        latent_w * alignment_scale,
-                    ),
-                    intrinsics,
+
+                attention_result = fuse_with_attention_checkpoint(
+                    checkpoint,
+                    selected_latents,
+                    selected_static,
+                    selected_observed,
+                    selected_appearance,
+                    selected_qualities,
+                    device=device,
                 )
-                if float(target_valid.mean()) > 0.02:
-                    warped_latents = []
-                    warped_static = []
-                    warped_observed = []
-                    coverages = []
-                    shifts = []
-                    for index in selected_indices:
-                        item = visit_recons[index]
-                        visit_frames = visit_camera_frames(
-                            item["visit"]["window_entries"],
-                            item["visit"]["frame_indices"],
-                            int(memory_config.frames),
-                            latent_frames,
-                        )
-                        warped, warped_s, warped_o, stats = warp_visit_to_prototype_view(
-                            visit_latents[index],
-                            static_maps[index],
-                            observed_maps[index],
-                            visit_frames,
-                            target_points,
-                            target_valid,
-                            image_size,
-                            intrinsics,
-                        )
-                        warped_latents.append(warped)
-                        warped_static.append(warped_s)
-                        warped_observed.append(warped_o)
-                        coverages.append(float(stats["warp_coverage"]))
-                        shifts.append(float(stats["mean_latent_cell_shift"]))
-                    selected_latents = warped_latents
-                    selected_static = warped_static
-                    selected_observed = warped_observed
-                    view_alignment_stats = {
-                        "applied": True,
-                        "alignment_scale": alignment_scale,
-                        "dense_static_points": int(len(dense_static_points_map)),
-                        "target_grid_shape": [
-                            int(latent_h * alignment_scale),
-                            int(latent_w * alignment_scale),
-                        ],
-                        "target_valid_fraction": round(
-                            float(np.mean(target_valid)), 4
+                if attention_result is not None:
+                    attention_confidence = attention_result["confidence"]
+                    fused = fuse_prototype_with_structure(
+                        prototype_latent,
+                        attention_result["structure"],
+                        bands=int(attention_result["bands"]),
+                        structure_bands=int(
+                            attention_result["structure_bands"]
                         ),
-                        "mean_warp_coverage": round(
-                            float(np.mean(coverages)) if coverages else 0.0, 4
+                        structure_weight=float(memory_config.structure_weight),
+                        confidence_map=attention_confidence,
+                        band_decay=float(memory_config.structure_band_decay),
+                    )
+                    diagnostics = {
+                        "visits": int(len(selected_indices)),
+                        "mean_confidence": round(
+                            float(attention_confidence.mean()), 6
                         ),
-                        "mean_latent_cell_shift": round(
-                            float(np.mean(shifts)) if shifts else 0.0, 4
+                        "mean_static_mass": round(
+                            float(
+                                np.mean([np.mean(item) for item in selected_static])
+                            ),
+                            6,
+                        ),
+                        "static_fraction": round(
+                            float((attention_confidence > 0.05).mean()), 6
+                        ),
+                        "signal_scale": round(
+                            float(np.mean(fused.astype(np.float64) ** 2)), 6
                         ),
                     }
-            fused, diagnostics = fuse_prototype_with_3d_consensus(
-                prototype_latent,
-                selected_latents,
-                selected_qualities,
-                selected_static,
-                selected_appearance,
-                selected_observed,
-                bands=4,
-                structure_bands=int(args.fusion_structure_bands),
-                structure_weight=float(memory_config.structure_weight),
-                band_decay=float(memory_config.structure_band_decay),
-                robust_tau=float(args.robust_tau),
-                variance_tau=float(args.fusion_variance_tau),
-                min_effective_visits=float(args.min_effective_visits),
-                support_floor=float(args.support_floor),
-                unobserved_weight=float(args.unobserved_weight),
-            )
-            diagnostics["cluster_members_available"] = bool(members)
-            diagnostics["cluster_members_matched"] = len(selected_indices)
-            diagnostics["view_alignment"] = view_alignment_stats
+                    diagnostics["cluster_members_available"] = bool(members)
+                    diagnostics["cluster_members_matched"] = len(
+                        selected_indices
+                    )
+                    diagnostics["view_alignment"] = view_alignment_stats
+                    attention_stats = {
+                        "applied": True,
+                        **attention_result["attention_stats"],
+                        "structure_bands": int(
+                            attention_result["structure_bands"]
+                        ),
+                    }
+                    attention_applied = True
+            if not attention_applied:
+                if bool(args.view_alignment) and prototype_camera is not None:
+                    prototype_window, prototype_indices = prototype_camera
+                    prototype_frames = visit_camera_frames(
+                        prototype_window,
+                        prototype_indices,
+                        int(memory_config.frames),
+                        latent_frames,
+                    )
+                    alignment_scale = max(int(args.alignment_scale), 1)
+                    target_points, target_valid = render_static_points_to_latent_view(
+                        dense_static_points_map,
+                        prototype_frames,
+                        image_size,
+                        (
+                            latent_frames,
+                            latent_h * alignment_scale,
+                            latent_w * alignment_scale,
+                        ),
+                        intrinsics,
+                    )
+                    if float(target_valid.mean()) > 0.02:
+                        warped_latents = []
+                        warped_static = []
+                        warped_observed = []
+                        coverages = []
+                        shifts = []
+                        for index in selected_indices:
+                            item = visit_recons[index]
+                            visit_frames = visit_camera_frames(
+                                item["visit"]["window_entries"],
+                                item["visit"]["frame_indices"],
+                                int(memory_config.frames),
+                                latent_frames,
+                            )
+                            warped, warped_s, warped_o, stats = warp_visit_to_prototype_view(
+                                visit_latents[index],
+                                static_maps[index],
+                                observed_maps[index],
+                                visit_frames,
+                                target_points,
+                                target_valid,
+                                image_size,
+                                intrinsics,
+                            )
+                            warped_latents.append(warped)
+                            warped_static.append(warped_s)
+                            warped_observed.append(warped_o)
+                            coverages.append(float(stats["warp_coverage"]))
+                            shifts.append(float(stats["mean_latent_cell_shift"]))
+                        selected_latents = warped_latents
+                        selected_static = warped_static
+                        selected_observed = warped_observed
+                        view_alignment_stats = {
+                            "applied": True,
+                            "alignment_scale": alignment_scale,
+                            "dense_static_points": int(len(dense_static_points_map)),
+                            "target_grid_shape": [
+                                int(latent_h * alignment_scale),
+                                int(latent_w * alignment_scale),
+                            ],
+                            "target_valid_fraction": round(
+                                float(np.mean(target_valid)), 4
+                            ),
+                            "mean_warp_coverage": round(
+                                float(np.mean(coverages)) if coverages else 0.0, 4
+                            ),
+                            "mean_latent_cell_shift": round(
+                                float(np.mean(shifts)) if shifts else 0.0, 4
+                            ),
+                        }
+                fused, diagnostics = fuse_prototype_with_3d_consensus(
+                    prototype_latent,
+                    selected_latents,
+                    selected_qualities,
+                    selected_static,
+                    selected_appearance,
+                    selected_observed,
+                    bands=4,
+                    structure_bands=int(args.fusion_structure_bands),
+                    structure_weight=float(memory_config.structure_weight),
+                    band_decay=float(memory_config.structure_band_decay),
+                    robust_tau=float(args.robust_tau),
+                    variance_tau=float(args.fusion_variance_tau),
+                    min_effective_visits=float(args.min_effective_visits),
+                    support_floor=float(args.support_floor),
+                    unobserved_weight=float(args.unobserved_weight),
+                )
+                diagnostics["cluster_members_available"] = bool(members)
+                diagnostics["cluster_members_matched"] = len(selected_indices)
+                diagnostics["view_alignment"] = view_alignment_stats
         diagnostics["static_render"] = static_render_stats
         diagnostics["surfel_fusion"] = surfel_stats
+        diagnostics["attention_fusion"] = attention_stats
         fused_name = fusion_cache_name(clip_path, memory_config)
         fused_path = os.path.join(out_root, "fused_clips", fused_name)
         os.makedirs(os.path.dirname(fused_path), exist_ok=True)
@@ -954,6 +1034,14 @@ def main() -> None:
     parser.add_argument("--visibility-consistency-sigma", type=float, default=0.75)
     parser.add_argument("--visibility-observation-sigma", type=float, default=0.75)
     parser.add_argument("--visibility-grid-scale", type=int, default=4)
+    parser.add_argument("--attention-fusion", type=int, default=0)
+    parser.add_argument(
+        "--attention-checkpoint",
+        default=os.path.join(
+            OUTPUTS_ROOT, "injection", "train_3d_attention", "attention.pt"
+        ),
+    )
+    parser.add_argument("--export-attention-dir", default="")
     parser.add_argument("--min-effective-visits", type=float, default=1.0)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)
