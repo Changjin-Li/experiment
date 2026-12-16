@@ -24,6 +24,12 @@ from dcrm.memory3d.alignment import (
     warp_visit_to_prototype_view,
 )
 from dcrm.memory3d.reconstruction import choose_sampled_slots
+from dcrm.memory3d.rgbd import (
+    build_colored_voxel_surface,
+    fill_render_holes,
+    pool_frame_masks_to_latent,
+    render_colored_surface,
+)
 
 
 def test_local_map_conversion_round_trip():
@@ -153,6 +159,42 @@ def test_render_and_warp_identity_in_prototype_view():
     assert stats["warp_coverage"] > 0.9
     assert np.allclose(warped[:, target_valid], latent[:, target_valid], atol=1e-5)
     assert warped_static is not None and warped_observed is not None
+
+
+def test_colored_surface_voxelization_and_rendering():
+    local_points = np.asarray(
+        [
+            [0.0, 0.0, 10.0],
+            [0.0, 0.01, 10.01],
+            [5.0, 0.0, 10.0],
+        ],
+        dtype=np.float32,
+    )
+    points = local_to_map(local_points, np.zeros(3))
+    colors = np.asarray([[200, 50, 10], [100, 50, 10], [20, 30, 240]], dtype=np.uint8)
+    weights = np.asarray([1.0, 3.0, 1.0], dtype=np.float32)
+    centers, voxel_colors = build_colored_voxel_surface(
+        points, colors, weights, voxel_size=1.0
+    )
+    assert len(centers) == 2
+    assert voxel_colors.shape == (2, 3)
+    frames, masks = render_colored_surface(
+        centers,
+        voxel_colors,
+        [([0.0, 0.0, 0.0], np.zeros(3), camera_rotation(0.0))],
+        (64, 96),
+        camera_intrinsics(96, 64),
+    )
+    assert frames.shape == (1, 64, 96, 3)
+    assert masks.any()
+    filled = fill_render_holes(frames, masks)
+    assert filled.shape == frames.shape
+    assert np.any(filled > 0)
+    coverage = pool_frame_masks_to_latent(
+        np.repeat(masks, 9, axis=0), (3, 4, 6)
+    )
+    assert coverage.shape == (3, 4, 6)
+    assert np.all((coverage >= 0.0) & (coverage <= 1.0))
 
 
 def test_voxel_consensus_adaptive_fraction_and_confidence():

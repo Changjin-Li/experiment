@@ -24,6 +24,12 @@ fusion_structure_bands: 2
 view_alignment: 0
 alignment_scale: 2
 max_dense_static_points: 400000
+static_render: 0
+rgbd_voxel_size: 0.15
+rgbd_render_scale: 2
+max_rgbd_points: 400000
+render_structure_bands: 2
+static_render_min_coverage: 0.02
 min_effective_visits: 1.0
 appearance_weighting: 1
 appearance_floor: 0.05

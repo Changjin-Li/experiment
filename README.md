@@ -185,7 +185,14 @@ High-repeat construction improvements on top of the first prototype:
   consensus-supported visit points, renders it into the prototype's 9-frame
   camera trajectory on a finer grid (`alignment_scale=2`, e.g. `48x84` for a
   `24x42` latent grid), and reprojects each visit with bilinear latent sampling
-  per target cell (`view_alignment: 1`; experimental and disabled by default).
+  per target cell (`view_alignment: 1`; experimental and disabled by default);
+- `dcrm.memory3d.rgbd` samples RGB colors for consensus-supported static points
+  from source visit frames, aggregates them into a weighted colored voxel
+  surface (`rgbd_voxel_size`), z-buffer renders the surface into the prototype's
+  9-frame trajectory at configurable resolution (`rgbd_render_scale`), fills
+  holes with a multi-resolution pyramid, encodes the rendered clip with the
+  frozen VAE, and fuses it with the prototype latent (`static_render: 1`;
+  experimental and disabled by default).
 
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index
@@ -230,6 +237,15 @@ coverage `0.760`, and PSNR `-0.0113` vs the previous 3D fusion
 `+0.00039`. Alignment therefore remains disabled by default; the limiting
 factor appears to be geometry/occlusion accuracy and latent feature
 correspondence rather than render resolution alone.
+
+The RGB-D voxel-surface render path was also evaluated on the same 273 scenes:
+mean colored static points `369,498`, surface voxels `124,801`, render coverage
+`0.45`, latent coverage `0.446` (`rgbd_render_scale=2`, `rgbd_voxel_size=0.15`).
+It scored PSNR `-0.0083` (SE `0.0096`) vs the previous 3D fusion, SSIM
+`-0.00019`, LPIPS `+0.00048`; relative to the rebuilt base memory it scored
+PSNR `-0.0119`, SSIM `-0.00037`, LPIPS `+0.00082`. This path also stays
+disabled by default (`static_render: 0`); its main remaining loss is the hole
+filling / synthetic appearance mismatch against the frozen adapter prior.
 
 The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
 and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and

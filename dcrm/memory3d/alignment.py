@@ -143,7 +143,7 @@ def render_static_points_to_latent_view(
     return target_points.astype(np.float32), target_valid.astype(bool)
 
 
-def _bilinear_indices(
+def bilinear_indices(
     sample_y: np.ndarray, sample_x: np.ndarray, height: int, width: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     y0 = np.floor(sample_y).astype(np.int64)
@@ -162,7 +162,7 @@ def _bilinear_sample_single(
 ) -> np.ndarray:
     values = np.asarray(array, dtype=np.float64)
     height, width = values.shape
-    y0c, y1c, x0c, x1c, wy, wx = _bilinear_indices(sample_y, sample_x, height, width)
+    y0c, y1c, x0c, x1c, wy, wx = bilinear_indices(sample_y, sample_x, height, width)
     return (
         values[y0c, x0c] * (1.0 - wy) * (1.0 - wx)
         + values[y0c, x1c] * (1.0 - wy) * wx
@@ -176,7 +176,7 @@ def _bilinear_sample_features(
 ) -> np.ndarray:
     values = np.asarray(features, dtype=np.float64)
     channels, height, width = values.shape
-    y0c, y1c, x0c, x1c, wy, wx = _bilinear_indices(sample_y, sample_x, height, width)
+    y0c, y1c, x0c, x1c, wy, wx = bilinear_indices(sample_y, sample_x, height, width)
     w00 = (1.0 - wy) * (1.0 - wx)
     w01 = (1.0 - wy) * wx
     w10 = wy * (1.0 - wx)

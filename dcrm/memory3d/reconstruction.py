@@ -31,6 +31,7 @@ class VisitReconstruction:
     pixel_y: np.ndarray  # [N] sampled VGGT image row
     pixel_x: np.ndarray  # [N] sampled VGGT image column
     sampled_positions: list[int]  # progress-grid positions of sampled slots
+    frame_window_indices: list[int]  # sampled slot -> clip-index window position
     image_shape: tuple[int, int]  # VGGT depth map (height, width)
     total_frames: int  # full clip length, e.g. 9
     depth_scale: float
@@ -354,6 +355,7 @@ def reconstruct_visit(
         pixel_y=pixel_y,
         pixel_x=pixel_x,
         sampled_positions=sampled_positions,
+        frame_window_indices=window_indices,
         image_shape=(int(height), int(width)),
         total_frames=int(total_frames),
         depth_scale=float(depth_scale),

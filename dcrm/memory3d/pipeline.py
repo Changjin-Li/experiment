@@ -31,6 +31,7 @@ from dcrm.experiments.provenance import save_json
 from dcrm.memory import MemoryConfig, load_memory
 from dcrm.memory.encoding import encode_clips_batch, fusion_cache_name
 from dcrm.memory.segments import extract_visit
+from dcrm.memory.structure import fuse_prototype_with_structure
 from dcrm.paths import (
     OUTPUTS_ROOT,
     VGGT_CHECKPOINT,
@@ -53,6 +54,16 @@ from dcrm.memory3d.fusion import (
 )
 from dcrm.memory3d.geometry import camera_intrinsics, local_to_map, map_to_canonical
 from dcrm.memory3d.reconstruction import load_vggt_model, reconstruct_visit
+from dcrm.memory3d.rgbd import (
+    all_frame_cameras,
+    build_colored_voxel_surface,
+    encode_rgb_frames,
+    fill_render_holes,
+    pool_frame_masks_to_latent,
+    render_colored_surface,
+    resize_frames_bilinear,
+    sample_static_point_colors,
+)
 
 
 def log(message: str) -> None:
@@ -422,11 +433,11 @@ def _process_segment(
     intrinsics = camera_intrinsics(int(args.encode_width), int(args.encode_height))
     static_points_map = local_to_map(consensus["static_points"], canonical_frame)
     dense_static_points_map = static_points_map
+    static_threshold = int(
+        consensus.get("min_required_visits", int(args.min_static_visits))
+    )
     if bool(args.view_alignment):
         dense_parts = []
-        static_threshold = int(
-            consensus.get("min_required_visits", int(args.min_static_visits))
-        )
         for item in visit_recons:
             mask = np.asarray(item["support"]) >= static_threshold
             if np.any(mask):
@@ -442,6 +453,31 @@ def _process_segment(
                 chosen.sort()
                 dense_points = dense_points[chosen]
             dense_static_points_map = dense_points
+    colored_visit_static = [None for _ in visit_recons]
+    if bool(args.static_render):
+        for index, item in enumerate(visit_recons):
+            mask = np.asarray(item["support"]) >= static_threshold
+            if not np.any(mask):
+                continue
+            try:
+                colors, weights = sample_static_point_colors(
+                    item["visit"]["window_entries"],
+                    item["reconstruction"],
+                    mask,
+                )
+            except Exception as error:
+                log(
+                    f"segment={segment_key} color sampling failed for visit "
+                    f"{item['visit']['token']}: {error}"
+                )
+                continue
+            colored_visit_static[index] = {
+                "points": local_to_map(
+                    item["canonical_points"][mask], canonical_frame
+                ),
+                "colors": colors,
+                "weights": weights,
+            }
 
     for prototype in segment.get("prototypes", []):
         clip_path = str(prototype.get("clip_path", ""))
@@ -493,7 +529,9 @@ def _process_segment(
         selected_observed = [observed_maps[i] for i in selected_indices]
         selected_appearance = appearance[selected_indices]
         view_alignment_stats = {"applied": False}
-        if bool(args.view_alignment):
+        static_render_stats = {"applied": False}
+        prototype_camera = None
+        if bool(args.view_alignment) or bool(args.static_render):
             prototype_camera = resolve_prototype_camera(
                 prototype,
                 raw_index,
@@ -503,7 +541,109 @@ def _process_segment(
                 segment_length_m=float(memory_config.segment_length_m),
                 min_progress_coverage=float(memory_config.min_progress_coverage),
             )
-            if prototype_camera is not None:
+        static_render_applied = False
+        if bool(args.static_render) and prototype_camera is not None:
+            collected = [
+                colored_visit_static[index]
+                for index in selected_indices
+                if colored_visit_static[index] is not None
+            ]
+            if collected:
+                render_points = np.concatenate(
+                    [part["points"] for part in collected], axis=0
+                )
+                render_colors = np.concatenate(
+                    [part["colors"] for part in collected], axis=0
+                )
+                render_weights = np.concatenate(
+                    [part["weights"] for part in collected], axis=0
+                )
+                limit = int(args.max_rgbd_points)
+                if limit > 0 and len(render_points) > limit:
+                    rng = np.random.default_rng(int(args.seed))
+                    chosen = rng.choice(len(render_points), size=limit, replace=False)
+                    chosen.sort()
+                    render_points = render_points[chosen]
+                    render_colors = render_colors[chosen]
+                    render_weights = render_weights[chosen]
+                surface_points, surface_colors = build_colored_voxel_surface(
+                    render_points,
+                    render_colors,
+                    render_weights,
+                    voxel_size=float(args.rgbd_voxel_size),
+                )
+                prototype_window, prototype_indices = prototype_camera
+                frame_cameras = all_frame_cameras(
+                    prototype_window, prototype_indices
+                )
+                render_scale = max(int(args.rgbd_render_scale), 1)
+                render_h = max(int(args.encode_height) // render_scale, 16)
+                render_w = max(int(args.encode_width) // render_scale, 16)
+                render_image_size = (render_h, render_w)
+                render_intrinsics = camera_intrinsics(render_w, render_h)
+                rendered_frames, rendered_masks = render_colored_surface(
+                    surface_points,
+                    surface_colors,
+                    frame_cameras,
+                    render_image_size,
+                    render_intrinsics,
+                )
+                render_coverage = float(np.mean(rendered_masks))
+                if render_coverage > float(args.static_render_min_coverage):
+                    filled_frames = fill_render_holes(
+                        rendered_frames, rendered_masks
+                    )
+                    filled_frames = resize_frames_bilinear(filled_frames, image_size)
+                    rendered_latent = encode_rgb_frames(
+                        vae, filled_frames, device=device
+                    )
+                    if rendered_latent.shape == prototype_latent.shape:
+                        render_confidence = pool_frame_masks_to_latent(
+                            rendered_masks,
+                            (latent_frames, latent_h, latent_w),
+                        )
+                        fused = fuse_prototype_with_structure(
+                            prototype_latent,
+                            rendered_latent,
+                            bands=4,
+                            structure_bands=int(args.render_structure_bands),
+                            structure_weight=float(memory_config.structure_weight),
+                            confidence_map=render_confidence,
+                            band_decay=float(memory_config.structure_band_decay),
+                        )
+                        diagnostics = {
+                            "visits": int(len(collected)),
+                            "mean_confidence": round(
+                                float(render_confidence.mean()), 6
+                            ),
+                            "mean_static_mass": round(
+                                float(render_confidence.mean()), 6
+                            ),
+                            "static_fraction": round(
+                                float((render_confidence > 0.05).mean()), 6
+                            ),
+                            "signal_scale": round(
+                                float(np.mean(fused.astype(np.float64) ** 2)), 6
+                            ),
+                        }
+                        diagnostics["cluster_members_available"] = bool(members)
+                        diagnostics["cluster_members_matched"] = len(selected_indices)
+                        diagnostics["view_alignment"] = view_alignment_stats
+                        static_render_applied = True
+                        static_render_stats = {
+                            "applied": True,
+                            "mode": "rgbd_voxel_surface",
+                            "colored_points": int(len(render_points)),
+                            "surface_voxels": int(len(surface_points)),
+                            "render_coverage": round(render_coverage, 4),
+                            "latent_coverage": round(
+                                float(render_confidence.mean()), 4
+                            ),
+                            "voxel_size": float(args.rgbd_voxel_size),
+                            "render_scale": render_scale,
+                        }
+        if not static_render_applied:
+            if bool(args.view_alignment) and prototype_camera is not None:
                 prototype_window, prototype_indices = prototype_camera
                 prototype_frames = visit_camera_frames(
                     prototype_window,
@@ -573,26 +713,27 @@ def _process_segment(
                             float(np.mean(shifts)) if shifts else 0.0, 4
                         ),
                     }
-        fused, diagnostics = fuse_prototype_with_3d_consensus(
-            prototype_latent,
-            selected_latents,
-            selected_qualities,
-            selected_static,
-            selected_appearance,
-            selected_observed,
-            bands=4,
-            structure_bands=int(args.fusion_structure_bands),
-            structure_weight=float(memory_config.structure_weight),
-            band_decay=float(memory_config.structure_band_decay),
-            robust_tau=float(args.robust_tau),
-            variance_tau=float(args.fusion_variance_tau),
-            min_effective_visits=float(args.min_effective_visits),
-            support_floor=float(args.support_floor),
-            unobserved_weight=float(args.unobserved_weight),
-        )
-        diagnostics["cluster_members_available"] = bool(members)
-        diagnostics["cluster_members_matched"] = len(selected_indices)
-        diagnostics["view_alignment"] = view_alignment_stats
+            fused, diagnostics = fuse_prototype_with_3d_consensus(
+                prototype_latent,
+                selected_latents,
+                selected_qualities,
+                selected_static,
+                selected_appearance,
+                selected_observed,
+                bands=4,
+                structure_bands=int(args.fusion_structure_bands),
+                structure_weight=float(memory_config.structure_weight),
+                band_decay=float(memory_config.structure_band_decay),
+                robust_tau=float(args.robust_tau),
+                variance_tau=float(args.fusion_variance_tau),
+                min_effective_visits=float(args.min_effective_visits),
+                support_floor=float(args.support_floor),
+                unobserved_weight=float(args.unobserved_weight),
+            )
+            diagnostics["cluster_members_available"] = bool(members)
+            diagnostics["cluster_members_matched"] = len(selected_indices)
+            diagnostics["view_alignment"] = view_alignment_stats
+        diagnostics["static_render"] = static_render_stats
         fused_name = fusion_cache_name(clip_path, memory_config)
         fused_path = os.path.join(out_root, "fused_clips", fused_name)
         os.makedirs(os.path.dirname(fused_path), exist_ok=True)
@@ -656,6 +797,12 @@ def main() -> None:
     parser.add_argument("--view-alignment", type=int, default=0)
     parser.add_argument("--alignment-scale", type=int, default=2)
     parser.add_argument("--max-dense-static-points", type=int, default=400000)
+    parser.add_argument("--static-render", type=int, default=0)
+    parser.add_argument("--rgbd-voxel-size", type=float, default=0.15)
+    parser.add_argument("--rgbd-render-scale", type=int, default=2)
+    parser.add_argument("--max-rgbd-points", type=int, default=400000)
+    parser.add_argument("--render-structure-bands", type=int, default=2)
+    parser.add_argument("--static-render-min-coverage", type=float, default=0.02)
     parser.add_argument("--min-effective-visits", type=float, default=1.0)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)
