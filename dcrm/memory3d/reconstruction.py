@@ -26,6 +26,7 @@ class VisitReconstruction:
     """Reconstructed multi-frame point samples of one memory visit."""
 
     points: np.ndarray  # [N, 3] map coordinates (X, Y, y_down)
+    point_conf: np.ndarray  # [N] normalized VGGT depth confidence
     frame_slots: np.ndarray  # [N] sampled-slot index
     pixel_y: np.ndarray  # [N] sampled VGGT image row
     pixel_x: np.ndarray  # [N] sampled VGGT image column
@@ -156,7 +157,7 @@ def _sample_pixels(
     conf_quantile: float,
     max_depth: float,
     point_stride: int,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     height, width = depth_frame.shape
     depth_values = depth_frame.astype(np.float64)
     confidence_values = conf_frame.astype(np.float64)
@@ -175,7 +176,16 @@ def _sample_pixels(
     sample_x = np.arange(0, width, stride)
     grid = valid[np.ix_(sample_y, sample_x)]
     yy, xx = np.meshgrid(sample_y, sample_x, indexing="ij")
-    return yy[grid], xx[grid]
+    py = yy[grid]
+    px = xx[grid]
+    if len(py) == 0:
+        return py, px, np.zeros((0,), dtype=np.float32)
+    selected_conf = confidence_values[py, px]
+    scale = float(np.quantile(confidence_values[valid], 0.9))
+    if not np.isfinite(scale) or scale <= 1e-6:
+        scale = float(selected_conf.max()) if selected_conf.size else 1.0
+    normalized = np.clip(selected_conf / max(scale, 1e-6), 0.0, 1.0)
+    return py, px, normalized.astype(np.float32)
 
 
 def reconstruct_visit(
@@ -243,7 +253,7 @@ def reconstruct_visit(
             for slot in range(len(window_indices))
         ]
         similarity = None
-    elif unprojection == "vggt":
+    elif unprojection in ("vggt", "hybrid"):
         vggt_centers, vggt_rotations = camera_poses_from_extrinsic(extrinsic)
         known_rotations = np.stack(
             [
@@ -266,25 +276,38 @@ def reconstruct_visit(
         depth_scale, rotation, translation = align_similarity(
             vggt_rotations, vggt_centers, known_rotations, known_centers
         )
-        similarity = (depth_scale, rotation, translation)
-        cam_to_world = [
-            (
-                vggt_rotations[slot],
-                vggt_centers[slot],
-                intrinsic_vggt[slot].astype(np.float64),
-                1.0,
-            )
-            for slot in range(len(window_indices))
-        ]
+        if unprojection == "hybrid":
+            similarity = None
+            cam_to_world = [
+                (
+                    known_rotations[slot],
+                    known_centers[slot],
+                    intrinsic_vggt[slot].astype(np.float64),
+                    float(depth_scale),
+                )
+                for slot in range(len(window_indices))
+            ]
+        else:
+            similarity = (depth_scale, rotation, translation)
+            cam_to_world = [
+                (
+                    vggt_rotations[slot],
+                    vggt_centers[slot],
+                    intrinsic_vggt[slot].astype(np.float64),
+                    1.0,
+                )
+                for slot in range(len(window_indices))
+            ]
     else:
         raise ValueError(f"unsupported unprojection: {unprojection}")
 
     points_list = []
+    conf_list = []
     slot_list = []
     pixel_y_list = []
     pixel_x_list = []
     for slot in range(frames):
-        py, px = _sample_pixels(
+        py, px, pixel_conf = _sample_pixels(
             depth[slot],
             confidence[slot],
             conf_quantile=conf_quantile,
@@ -307,22 +330,26 @@ def reconstruct_visit(
             local_points = scale * (local_points @ similarity_rotation.T) + translation
         map_points = local_to_map(local_points, visit_pose)
         points_list.append(map_points.astype(np.float32))
+        conf_list.append(pixel_conf.astype(np.float32))
         slot_list.append(np.full(len(map_points), slot, dtype=np.int16))
         pixel_y_list.append(py.astype(np.int16))
         pixel_x_list.append(px.astype(np.int16))
 
     if points_list:
         points = np.concatenate(points_list, axis=0)
+        point_conf = np.concatenate(conf_list, axis=0)
         frame_slots = np.concatenate(slot_list, axis=0)
         pixel_y = np.concatenate(pixel_y_list, axis=0)
         pixel_x = np.concatenate(pixel_x_list, axis=0)
     else:
         points = np.zeros((0, 3), dtype=np.float32)
+        point_conf = np.zeros((0,), dtype=np.float32)
         frame_slots = np.zeros((0,), dtype=np.int16)
         pixel_y = np.zeros((0,), dtype=np.int16)
         pixel_x = np.zeros((0,), dtype=np.int16)
     return VisitReconstruction(
         points=points,
+        point_conf=point_conf,
         frame_slots=frame_slots,
         pixel_y=pixel_y,
         pixel_x=pixel_x,

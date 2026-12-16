@@ -98,6 +98,35 @@ def test_voxel_consensus_keeps_cross_visit_static_points():
     assert np.all(static_points[:, 2] > 5.0)
 
 
+def test_voxel_consensus_adaptive_fraction_and_confidence():
+    visit_one = np.asarray([[1.0, 2.0, 10.0], [2.0, 2.0, 12.0]], dtype=np.float32)
+    visit_two = np.asarray([[1.4, 2.0, 10.0], [2.0, 2.0, 12.0]], dtype=np.float32)
+    visit_three = np.asarray([[2.0, 2.0, 12.0]], dtype=np.float32)
+    visit_four = np.asarray([[2.0, 2.0, 12.0]], dtype=np.float32)
+    points = [visit_one, visit_two, visit_three, visit_four]
+    confs = [
+        np.asarray([0.1, 0.9], dtype=np.float32),
+        np.asarray([0.9, 0.9], dtype=np.float32),
+        np.asarray([0.9], dtype=np.float32),
+        np.asarray([0.9], dtype=np.float32),
+    ]
+    loose = build_voxel_consensus(points, voxel_size=1.0, min_visits=2)
+    strict = build_voxel_consensus(
+        points,
+        voxel_size=1.0,
+        min_visits=2,
+        min_visit_fraction=0.75,
+        point_conf_per_visit=confs,
+    )
+    assert loose["stats"]["min_required_visits"] == 2
+    assert strict["stats"]["min_required_visits"] == 3
+    assert len(strict["static_points"]) >= 1
+    strict_static = strict["static_points"]
+    # The 4-visit voxel is kept; the 2-visit voxel is rejected at threshold 3.
+    assert np.all(strict_static[:, 2] > 11.0)
+    assert strict["point_support"][0][0] == 2
+
+
 def test_static_maps_follow_consensus_support():
     slots = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int64)
     pixel_y = np.asarray([0, 0, 4, 4], dtype=np.int64).repeat(2)
@@ -128,11 +157,37 @@ def test_appearance_weights_prefer_similar_visit():
         np.asarray([0.0, 1.0, 0.0], dtype=np.float32),
     ]
     weights = appearance_weights_from_descriptors(
-        descriptors, prototype, floor=0.05
+        descriptors, prototype, floor=0.05, power=4.0
     )
     assert weights[0] > weights[1]
     assert abs(float(weights[0]) - 1.0) < 1e-5
-    assert abs(float(weights[1]) - 0.25) < 1e-5
+    assert abs(float(weights[1]) - 0.0625) < 1e-5
+
+
+def test_unobserved_pixels_are_not_penalized():
+    rng = np.random.default_rng(2)
+    signal = rng.normal(size=(3, 2, 6, 6)).astype(np.float32)
+    prototype = signal.copy()
+    visit_latents = [
+        signal + 0.05 * rng.normal(size=signal.shape).astype(np.float32)
+        for _ in range(3)
+    ]
+    static_maps = [np.ones((2, 6, 6), dtype=np.float32) for _ in range(3)]
+    observed_maps = [np.zeros((2, 6, 6), dtype=np.float32) for _ in range(3)]
+    observed_maps[0][:, :, :3] = 1.0
+    static_maps[0][:, :, :3] = 0.0
+    fused, diagnostics = fuse_prototype_with_3d_consensus(
+        prototype,
+        visit_latents,
+        [1.0, 1.0, 1.0],
+        static_maps,
+        observed_maps=observed_maps,
+        unobserved_weight=0.5,
+        support_floor=0.05,
+    )
+    assert fused.shape == prototype.shape
+    assert diagnostics["visits"] == 3
+    assert diagnostics["mean_static_mass"] > 0.0
 
 
 def test_3d_consensus_fusion_suppresses_dynamic_outlier():
@@ -158,8 +213,6 @@ def test_3d_consensus_fusion_suppresses_dynamic_outlier():
         static_maps,
         support_floor=0.0,
         structure_weight=1.0,
-        static_conf_floor=0.25,
-        static_conf_target=0.5,
     )
     assert fused.shape == prototype.shape
     assert diagnostics["visits"] == len(visit_latents)

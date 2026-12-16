@@ -159,6 +159,7 @@ def test_path_storage_prototypes_cluster_and_rank_appearance(tmp_path):
     for prototype in prototypes:
         assert prototype["frame_paths"]
         assert len(prototype["appearance"]) == 3 * config.appearance_pool**2
+        assert len(prototype["members"]) == prototype["cluster_size"]
         assert (tmp_path / prototype["clip_path"]).parent.name == "clips"
 
     entry = raw["log_a"][3]

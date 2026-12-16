@@ -264,18 +264,24 @@ def _medoid(members: list[dict]) -> tuple[dict, float]:
     return members[int(np.argmin(distances))], intra
 
 
-def _select_visual_candidates(visits: list[dict], config: MemoryConfig) -> list[dict]:
-    limit = max(int(config.max_visual_candidates), int(config.max_prototypes), 1)
+def _select_visits_diverse(visits: list[dict], limit: int) -> list[dict]:
+    """Select up to ``limit`` visits spread across traversal timestamps."""
     if len(visits) <= limit:
         return list(visits)
     order = sorted(visits, key=lambda item: (item["entry"]["ts"], item["entry"]["token"]))
-    indices = np.linspace(0, len(order) - 1, limit).round().astype(int)
+    indices = np.linspace(0, len(order) - 1, int(limit)).round().astype(int)
     selected = []
-    for index in indices:
-        visit = order[int(index)]
-        if visit not in selected:
-            selected.append(visit)
+    used = set()
+    for index in indices.tolist():
+        if index not in used:
+            used.add(index)
+            selected.append(order[index])
     return selected
+
+
+def _select_visual_candidates(visits: list[dict], config: MemoryConfig) -> list[dict]:
+    limit = max(int(config.max_visual_candidates), int(config.max_prototypes), 1)
+    return _select_visits_diverse(visits, limit)
 
 
 def build_prototypes_paths(
@@ -379,6 +385,15 @@ def build_prototypes_paths(
                     "token": visit["entry"]["token"],
                     "ts": visit["entry"]["ts"],
                 },
+                "members": [
+                    {
+                        "log": member["visit"]["log"],
+                        "token": member["visit"]["entry"]["token"],
+                        "ts": member["visit"]["entry"]["ts"],
+                        "quality": round(float(member["quality"]), 4),
+                    }
+                    for member in members
+                ],
             }
         )
     return prototypes
@@ -451,6 +466,15 @@ def build_prototypes(
                 "intra_similarity": round(float(intra), 6),
                 "reliability": round(float(reliability), 6),
                 "valid_mask": medoid["valid"],
+                "members": [
+                    {
+                        "log": member["log"],
+                        "token": member["entry"]["token"],
+                        "ts": member["entry"]["ts"],
+                        "quality": round(float(member["quality"]), 4),
+                    }
+                    for member in members
+                ],
                 "source": {
                     "log": medoid["log"],
                     "token": medoid["entry"]["token"],
@@ -589,9 +613,9 @@ def build_memory(
             aligned, config, encode_fn, clips_dir, key, descriptor_cache=descriptor_cache
         )
         total_prototypes += len(prototypes)
-        structure_order = sorted(
-            aligned, key=lambda item: (-item["quality"], item["entry"]["ts"])
-        )[: max(int(config.max_structure_visits), 1)]
+        structure_order = _select_visits_diverse(
+            aligned, max(int(config.max_structure_visits), 1)
+        )
         structure_visits = [
             {
                 "frame_paths": list(visit["frame_paths"]),

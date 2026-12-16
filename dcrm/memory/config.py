@@ -18,10 +18,10 @@ class MemoryConfig:
     min_entry_speed: float = 1.0
     min_progress_coverage: float = 0.8
     min_visits_per_segment: int = 1
-    max_visits_per_segment: int = 12
-    max_prototypes: int = 4
-    max_visual_candidates: int = 6
-    max_structure_visits: int = 3
+    max_visits_per_segment: int = 24
+    max_prototypes: int = 3
+    max_visual_candidates: int = 12
+    max_structure_visits: int = 8
     structure_bands: int = 4
     structure_weight: float = 0.9
     structure_band_decay: float = 1.0

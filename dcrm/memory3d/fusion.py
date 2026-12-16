@@ -24,6 +24,7 @@ def appearance_weights_from_descriptors(
     descriptors: Sequence[Optional[np.ndarray]],
     prototype_appearance: Optional[Sequence[float]],
     floor: float = 0.05,
+    power: float = 4.0,
 ) -> np.ndarray:
     """Down-weight visits whose appearance disagrees with the prototype mode."""
     if prototype_appearance is None:
@@ -35,7 +36,7 @@ def appearance_weights_from_descriptors(
             continue
         similarity = cosine_similarity(descriptor, prototype_appearance)
         appearance_score = 0.5 * (similarity + 1.0)
-        weights.append(max(float(floor), appearance_score**2))
+        weights.append(max(float(floor), appearance_score ** float(power)))
     return np.asarray(weights, dtype=np.float32)
 
 
@@ -45,6 +46,7 @@ def fuse_prototype_with_3d_consensus(
     visit_qualities: Sequence[float],
     static_maps: Optional[Sequence[Optional[np.ndarray]]] = None,
     appearance_weights: Optional[Sequence[float]] = None,
+    observed_maps: Optional[Sequence[Optional[np.ndarray]]] = None,
     *,
     bands: int = 4,
     structure_bands: int = 4,
@@ -54,17 +56,13 @@ def fuse_prototype_with_3d_consensus(
     variance_tau: float = 4.0,
     min_effective_visits: float = 1.0,
     support_floor: float = 0.05,
-    static_conf_floor: float = 0.25,
-    static_conf_target: float = 0.5,
+    unobserved_weight: float = 0.5,
 ) -> tuple[np.ndarray, dict]:
     """Fuse all visits with per-element 3D static consistency weights.
 
-    ``static_maps[k]`` has shape ``[T, h, w]`` with values in ``[0, 1]`` from
-    multi-visit voxel consensus.  Elements with static support across many
-    visits receive high weight and high effective-sample-size confidence, while
-    dynamic elements observed by only one visit are suppressed.  When static
-    maps are omitted the operator reduces to a variance-aware weighted consensus
-    over all supplied visits.
+    Static pixels are down-weighted when observed by only one visit but
+    unobserved pixels keep a neutral weight instead of being globally
+    suppressed, so coverage gaps do not reduce the fusion strength everywhere.
     """
     if not visit_latents:
         raise ValueError("at least one visit latent is required")
@@ -101,9 +99,11 @@ def fuse_prototype_with_3d_consensus(
         if len(static_maps) != count:
             raise ValueError("static_maps length must match visit_latents")
         static_arrays = []
-        for maps in static_maps:
+        observed_arrays = []
+        for index, maps in enumerate(static_maps):
             if maps is None:
                 static_arrays.append(np.ones(element_shape, dtype=np.float32))
+                observed_arrays.append(np.ones(element_shape, dtype=np.float32))
             else:
                 array = np.asarray(maps, dtype=np.float32)
                 if array.shape != element_shape:
@@ -111,9 +111,29 @@ def fuse_prototype_with_3d_consensus(
                         f"static map shape {array.shape} != expected {element_shape}"
                     )
                 static_arrays.append(np.clip(array, 0.0, 1.0))
+                if observed_maps is not None and observed_maps[index] is not None:
+                    observed = np.asarray(observed_maps[index], dtype=np.float32)
+                    if observed.shape != element_shape:
+                        raise ValueError(
+                            f"observed map shape {observed.shape} != expected {element_shape}"
+                        )
+                    observed_arrays.append(np.clip(observed, 0.0, 1.0))
+                else:
+                    observed_arrays.append((array > 0.05).astype(np.float32))
         static_stack = np.stack(static_arrays, axis=0).astype(np.float32)
-        support = float(support_floor) + (1.0 - float(support_floor)) * static_stack
-        weights = base_weights[:, None, None, None] * support
+        observed_stack = np.stack(observed_arrays, axis=0).astype(np.float32)
+        static_weight = float(support_floor) + (1.0 - float(support_floor)) * static_stack
+        conflict = (observed_stack > 0.05) & (static_stack <= 0.05)
+        element_weights = np.where(
+            conflict,
+            float(support_floor),
+            np.where(
+                observed_stack > 0.05,
+                static_weight,
+                float(unobserved_weight),
+            ),
+        ).astype(np.float32)
+        weights = base_weights[:, None, None, None] * element_weights
     else:
         static_stack = None
         weights = np.broadcast_to(
@@ -150,14 +170,12 @@ def fuse_prototype_with_3d_consensus(
 
     static_mass = None
     if static_stack is not None:
-        weighted_static = (
-            base_weights[:, None, None, None] * static_stack
-        ).sum(axis=0) / max(float(base_weights.sum()), 1e-8)
-        static_mass = np.clip(weighted_static / max(float(static_conf_target), 1e-6), 0.0, 1.0)
-        static_confidence = float(static_conf_floor) + (
-            1.0 - float(static_conf_floor)
-        ) * static_mass
-        confidence = confidence * static_confidence
+        static_mass = np.clip(
+            (base_weights[:, None, None, None] * static_stack).sum(axis=0)
+            / max(float(base_weights.sum()), 1e-8),
+            0.0,
+            1.0,
+        )
 
     fused_prototype = fuse_prototype_with_structure(
         prototype_array,

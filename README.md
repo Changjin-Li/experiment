@@ -167,6 +167,21 @@ adds a 3D-reconstruction consensus stage:
   robust per-element reweighting, effective-visit confidence, and prototype
   appearance weighting before the spectral prototype blend.
 
+High-repeat construction improvements on top of the first prototype:
+
+- the memory builder keeps up to 24 visits per segment, clusters prototypes from
+  up to 12 visual candidates, stores prototype cluster members, and samples
+  structure visits across traversal time;
+- VGGT depth/intrinsics are combined with the known ego trajectory in a hybrid
+  unprojection mode, per-point depth confidence weights voxel consensus, and the
+  number of required supporting visits scales with the number of visits;
+- per-visit static maps are separated from observed-coverage maps so dynamic
+  conflicts are suppressed without suppressing unobserved regions, and only the
+  low radial bands are updated by 3D structure while high-frequency appearance
+  stays anchored to the prototype;
+- prototype member lists and a sharper appearance weighting reduce mixing
+  between appearance modes.
+
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index
 python -m dcrm.memory3d.pipeline --config configs/memory/build_3d.yaml

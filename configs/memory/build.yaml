@@ -4,8 +4,8 @@ out: outputs/memory/trainval
 max_logs: 0
 visual_enabled: 1
 visual_storage: paths
-max_visual_candidates: 3
-max_structure_visits: 3
+max_visual_candidates: 12
+max_structure_visits: 8
 structure_bands: 4
 structure_weight: 0.9
 structure_band_decay: 1.0
@@ -20,8 +20,8 @@ heading_bins: 16
 min_entry_speed: 1.0
 min_progress_coverage: 0.8
 min_visits_per_segment: 2
-max_visits_per_segment: 12
-max_prototypes: 2
+max_visits_per_segment: 24
+max_prototypes: 3
 appearance_threshold: 0.85
 huber_scale: 1.0
 consistency_sigma_x: 1.0

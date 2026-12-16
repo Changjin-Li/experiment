@@ -37,7 +37,10 @@ from dcrm.paths import (
     VGGT_ROOT,
     clip_index_path,
 )
-from dcrm.memory3d.consensus import build_visit_static_maps, build_voxel_consensus
+from dcrm.memory3d.consensus import (
+    build_visit_static_and_observed_maps,
+    build_voxel_consensus,
+)
 from dcrm.memory3d.fusion import (
     appearance_weights_from_descriptors,
     fuse_prototype_with_3d_consensus,
@@ -308,6 +311,10 @@ def _process_segment(
         [item["canonical_points"] for item in visit_recons],
         voxel_size=float(args.voxel_size),
         min_visits=int(args.min_static_visits),
+        point_conf_per_visit=[
+            item["reconstruction"].point_conf for item in visit_recons
+        ],
+        min_visit_fraction=float(args.min_static_visit_fraction),
     )
     record["voxel_consensus"] = consensus["stats"]
     if consensus["stats"].get("static_voxels", 0) == 0:
@@ -367,9 +374,13 @@ def _process_segment(
     latent_h = int(latent_shape[2])
     latent_w = int(latent_shape[3])
     static_maps = []
+    observed_maps = []
+    support_target = float(
+        consensus.get("min_required_visits", int(args.min_static_visits))
+    )
     for item, support in zip(visit_recons, point_supports):
         reconstruction = item["reconstruction"]
-        maps = build_visit_static_maps(
+        static_map, observed_map = build_visit_static_and_observed_maps(
             reconstruction.frame_slots,
             reconstruction.pixel_y,
             reconstruction.pixel_x,
@@ -378,9 +389,11 @@ def _process_segment(
             reconstruction.sampled_positions,
             reconstruction.total_frames,
             (latent_frames, latent_h, latent_w),
-            support_tau=float(args.support_tau),
+            point_conf=reconstruction.point_conf,
+            support_target=support_target,
         )
-        static_maps.append(maps)
+        static_maps.append(static_map)
+        observed_maps.append(observed_map)
     qualities = [float(item["visit"]["quality"]) for item in visit_recons]
     first_frame_paths = [item["visit"]["frame_paths"] for item in visit_recons]
     if bool(args.appearance_weighting):
@@ -420,26 +433,52 @@ def _process_segment(
                 descriptors,
                 prototype.get("appearance"),
                 floor=float(args.appearance_floor),
+                power=float(args.appearance_power),
             )
         else:
             appearance = np.ones(len(visit_latents), dtype=np.float32)
+        selected_indices = list(range(len(visit_latents)))
+        members = prototype.get("members") or []
+        if members:
+            member_keys = {
+                (str(member.get("log", "")), str(member.get("token", "")))
+                for member in members
+            }
+            matched = [
+                index
+                for index, item in enumerate(visit_recons)
+                if (
+                    str(item["visit"]["log"]),
+                    str(item["visit"]["token"]),
+                )
+                in member_keys
+            ]
+            if len(matched) >= 2:
+                selected_indices = matched
+        selected_latents = [visit_latents[i] for i in selected_indices]
+        selected_qualities = [qualities[i] for i in selected_indices]
+        selected_static = [static_maps[i] for i in selected_indices]
+        selected_observed = [observed_maps[i] for i in selected_indices]
+        selected_appearance = appearance[selected_indices]
         fused, diagnostics = fuse_prototype_with_3d_consensus(
             prototype_latent,
-            visit_latents,
-            qualities,
-            static_maps,
-            appearance,
+            selected_latents,
+            selected_qualities,
+            selected_static,
+            selected_appearance,
+            selected_observed,
             bands=4,
-            structure_bands=int(memory_config.structure_bands),
+            structure_bands=int(args.fusion_structure_bands),
             structure_weight=float(memory_config.structure_weight),
             band_decay=float(memory_config.structure_band_decay),
             robust_tau=float(args.robust_tau),
             variance_tau=float(args.fusion_variance_tau),
             min_effective_visits=float(args.min_effective_visits),
             support_floor=float(args.support_floor),
-            static_conf_floor=float(args.static_conf_floor),
-            static_conf_target=float(args.static_conf_target),
+            unobserved_weight=float(args.unobserved_weight),
         )
+        diagnostics["cluster_members_available"] = bool(members)
+        diagnostics["cluster_members_matched"] = len(selected_indices)
         fused_name = fusion_cache_name(clip_path, memory_config)
         fused_path = os.path.join(out_root, "fused_clips", fused_name)
         os.makedirs(os.path.dirname(fused_path), exist_ok=True)
@@ -447,7 +486,9 @@ def _process_segment(
         diagnostics_out = {
             "clip_path": clip_path,
             "fused_path": fused_path,
-            "appearance_weights": [round(float(value), 4) for value in appearance],
+            "appearance_weights": [
+                round(float(appearance[i]), 4) for i in selected_indices
+            ],
             **diagnostics,
         }
         record["prototypes"].append(diagnostics_out)
@@ -477,27 +518,31 @@ def main() -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--segment-file", default="")
     parser.add_argument("--max-segments", type=int, default=0)
+    parser.add_argument(
+        "--segment-sampling", choices=("ordered", "random"), default="ordered"
+    )
     parser.add_argument("--min-valid-visits", type=int, default=2)
     parser.add_argument("--max-valid-visits", type=int, default=0)
-    parser.add_argument("--max-3d-visits", type=int, default=12)
+    parser.add_argument("--max-3d-visits", type=int, default=24)
     parser.add_argument("--vggt-frames", type=int, default=5)
     parser.add_argument("--point-stride", type=int, default=2)
     parser.add_argument("--conf-quantile", type=float, default=0.5)
     parser.add_argument("--ground-height", type=float, default=1.7)
     parser.add_argument(
-        "--unprojection", choices=("vggt", "known"), default="vggt"
+        "--unprojection", choices=("vggt", "hybrid", "known"), default="hybrid"
     )
     parser.add_argument("--voxel-size", type=float, default=0.35)
     parser.add_argument("--min-static-visits", type=int, default=2)
-    parser.add_argument("--support-tau", type=float, default=1.0)
+    parser.add_argument("--min-static-visit-fraction", type=float, default=0.25)
     parser.add_argument("--support-floor", type=float, default=0.05)
+    parser.add_argument("--unobserved-weight", type=float, default=0.5)
     parser.add_argument("--robust-tau", type=float, default=4.0)
     parser.add_argument("--fusion-variance-tau", type=float, default=4.0)
+    parser.add_argument("--fusion-structure-bands", type=int, default=2)
     parser.add_argument("--min-effective-visits", type=float, default=1.0)
-    parser.add_argument("--static-conf-floor", type=float, default=0.25)
-    parser.add_argument("--static-conf-target", type=float, default=0.5)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)
+    parser.add_argument("--appearance-power", type=float, default=4.0)
     parser.add_argument("--encode-height", type=int, default=384)
     parser.add_argument("--encode-width", type=int, default=672)
     parser.add_argument("--encode-workers", type=int, default=32)
@@ -548,6 +593,9 @@ def main() -> None:
         if int(args.max_valid_visits) > 0 and valid_visits > int(args.max_valid_visits):
             continue
         filtered_keys.append(key)
+    if args.segment_sampling == "random":
+        rng = np.random.default_rng(int(args.seed))
+        rng.shuffle(filtered_keys)
     if int(args.max_segments) > 0:
         filtered_keys = filtered_keys[: int(args.max_segments)]
     log(
