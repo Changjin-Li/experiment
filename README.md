@@ -202,10 +202,18 @@ so retrieval works unchanged. The pipeline caches VGGT
 depth/confidence/cameras per visit and writes a per-segment sidecar JSONL with
 visibility and static-memory diagnostics.
 
+On the 30-segment high-repeat SSM pilot (83 static-memory prototypes, mean
+reliability coverage `0.793`, mean reliability `0.558`) evaluated on all 817
+memory-active navtest scenes matching those segments, the SSM memory with the
+reliability-gated injection adapter reached PSNR `19.5680`, SSIM `0.55333` and
+LPIPS `0.27243`. Paired against the current rebuilt base memory on the same
+817 scenes it improved PSNR by `+0.0392` (SE `0.0070`, 524/212/81
+wins/losses/ties), SSIM by `+0.00095` (SE `0.00020`, 504/232/81) and LPIPS by
+`-0.00059` (SE `0.00034`, 482/254/81).
+
 The full memory-active navtest subset (5,691 scenes, 1,280 segments, 9,874
-visits) is processed in parallel chunks for SSM validation; the earlier
-30-segment high-repeat pilot and its lower/full-band ablations remain under
-`outputs/evaluation/navtest_video_3d_visibility_pilot/` for reference.
+visits) is processed in ordered chunks for full SSM validation; results are
+written under `outputs/evaluation/navtest_video_3d_ssm_active/`.
 
 ## Official SimWAM evaluation
 
