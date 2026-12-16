@@ -1,14 +1,11 @@
-"""Tests for the 3D-consensus multi-visit memory fusion modules."""
+"""Tests for the SSM static-scene 3D memory modules."""
 
 from __future__ import annotations
 
 import numpy as np
 
-from dcrm.memory3d.consensus import build_visit_static_maps, build_voxel_consensus
-from dcrm.memory3d.fusion import (
-    appearance_weights_from_descriptors,
-    fuse_prototype_with_3d_consensus,
-)
+from dcrm.memory3d.alignment import latent_progress_positions
+from dcrm.memory3d.fusion import appearance_weights_from_descriptors
 from dcrm.memory3d.geometry import (
     align_similarity,
     camera_intrinsics,
@@ -18,11 +15,6 @@ from dcrm.memory3d.geometry import (
     map_to_local,
     posterior_latent_bins,
 )
-from dcrm.memory3d.alignment import (
-    latent_progress_positions,
-    render_static_points_to_latent_view,
-    warp_visit_to_prototype_view,
-)
 from dcrm.memory3d.reconstruction import VisitReconstruction, choose_sampled_slots
 from dcrm.memory3d.static_memory import compose_static_memory
 from dcrm.memory3d.surfel import (
@@ -31,12 +23,6 @@ from dcrm.memory3d.surfel import (
     fuse_surfels_for_prototype,
 )
 from dcrm.memory3d.visibility import build_visibility_consensus
-from dcrm.memory3d.rgbd import (
-    build_colored_voxel_surface,
-    fill_render_holes,
-    pool_frame_masks_to_latent,
-    render_colored_surface,
-)
 
 
 def test_local_map_conversion_round_trip():
@@ -59,7 +45,9 @@ def test_road_depth_scale_recovers_synthetic_scale():
     road_depth = 1.7 * fy / np.maximum(grid_y - cy, 1.0)
     depth = np.broadcast_to(road_depth, (2, height, width)).astype(np.float32) / 10.0
     confidence = np.ones_like(depth)
-    scale = estimate_road_depth_scale(depth, confidence, intrinsic, ground_height=1.7)
+    scale = estimate_road_depth_scale(
+        depth, confidence, intrinsic, ground_height=1.7
+    )
     assert abs(scale - 10.0) < 0.5
 
 
@@ -96,164 +84,9 @@ def test_latent_temporal_bins():
     assert bins == {0: [0], 1: [1, 2], 2: [3, 4]}
 
 
-def test_voxel_consensus_keeps_cross_visit_static_points():
-    static = np.asarray(
-        [[1.0, 2.0, 10.0], [1.05, 2.02, 10.05], [2.0, 3.0, 15.0]], dtype=np.float32
-    )
-    dynamic = np.asarray([[5.0, 1.0, 8.0], [5.02, 1.01, 8.01]], dtype=np.float32)
-    visit_one = np.concatenate([static, dynamic], axis=0)
-    visit_two = static + np.asarray([0.01, 0.0, 0.0], dtype=np.float32)
-    visit_three = static + np.asarray([0.0, 0.02, 0.0], dtype=np.float32)
-    consensus = build_voxel_consensus(
-        [visit_one, visit_two, visit_three], voxel_size=0.3, min_visits=2
-    )
-    assert consensus["stats"]["static_voxels"] > 0
-    support_one = consensus["point_support"][0]
-    assert support_one[:3].min() >= 2
-    assert support_one[3:].max() == 1
-    static_points = consensus["static_points"]
-    assert len(static_points) > 0
-    assert np.all(static_points[:, 2] > 5.0)
-
-
 def test_latent_progress_positions():
     assert latent_progress_positions(9, 3) == [0, 3, 7]
     assert latent_progress_positions(9, 1) == [0]
-
-
-def test_render_and_warp_identity_in_prototype_view():
-    image_h, image_w = 64, 96
-    latent_shape = (3, 4, 6)
-    intrinsics = camera_intrinsics(image_w, image_h)
-    fx, fy = intrinsics[0, 0], intrinsics[1, 1]
-    cx, cy = intrinsics[0, 2], intrinsics[1, 2]
-    first_pose = np.asarray([0.0, 0.0, 0.0])
-    frames = [
-        (first_pose, np.zeros(3), camera_rotation(0.0))
-        for _ in range(latent_shape[0])
-    ]
-    points = []
-    for row in range(latent_shape[1]):
-        for column in range(latent_shape[2]):
-            u = (column + 0.5) * image_w / latent_shape[2]
-            v = (row + 0.5) * image_h / latent_shape[1]
-            z = 10.0
-            cam = np.asarray(
-                [(u - cx) * z / fx, (v - cy) * z / fy, z], dtype=np.float32
-            )
-            points.append(local_to_map(cam[None, :], first_pose)[0])
-    static_points_map = np.stack(points, axis=0)
-    target_points, target_valid = render_static_points_to_latent_view(
-        static_points_map, frames, (image_h, image_w), latent_shape, intrinsics
-    )
-    assert target_valid.mean() > 0.9
-    rng = np.random.default_rng(3)
-    latent = rng.normal(
-        size=(2, latent_shape[0], latent_shape[1], latent_shape[2])
-    ).astype(np.float32)
-    static_map = np.ones((latent_shape[0], latent_shape[1], latent_shape[2]), dtype=np.float32)
-    observed_map = static_map.copy()
-    warped, warped_static, warped_observed, stats = warp_visit_to_prototype_view(
-        latent,
-        static_map,
-        observed_map,
-        frames,
-        target_points,
-        target_valid,
-        (image_h, image_w),
-        intrinsics,
-    )
-    assert stats["warp_coverage"] > 0.9
-    assert np.allclose(warped[:, target_valid], latent[:, target_valid], atol=1e-5)
-    assert warped_static is not None and warped_observed is not None
-
-
-def test_colored_surface_voxelization_and_rendering():
-    local_points = np.asarray(
-        [
-            [0.0, 0.0, 10.0],
-            [0.0, 0.01, 10.01],
-            [5.0, 0.0, 10.0],
-        ],
-        dtype=np.float32,
-    )
-    points = local_to_map(local_points, np.zeros(3))
-    colors = np.asarray([[200, 50, 10], [100, 50, 10], [20, 30, 240]], dtype=np.uint8)
-    weights = np.asarray([1.0, 3.0, 1.0], dtype=np.float32)
-    centers, voxel_colors = build_colored_voxel_surface(
-        points, colors, weights, voxel_size=1.0
-    )
-    assert len(centers) == 2
-    assert voxel_colors.shape == (2, 3)
-    frames, masks = render_colored_surface(
-        centers,
-        voxel_colors,
-        [([0.0, 0.0, 0.0], np.zeros(3), camera_rotation(0.0))],
-        (64, 96),
-        camera_intrinsics(96, 64),
-    )
-    assert frames.shape == (1, 64, 96, 3)
-    assert masks.any()
-    filled = fill_render_holes(frames, masks)
-    assert filled.shape == frames.shape
-    assert np.any(filled > 0)
-    coverage = pool_frame_masks_to_latent(
-        np.repeat(masks, 9, axis=0), (3, 4, 6)
-    )
-    assert coverage.shape == (3, 4, 6)
-    assert np.all((coverage >= 0.0) & (coverage <= 1.0))
-
-
-def test_voxel_consensus_adaptive_fraction_and_confidence():
-    visit_one = np.asarray([[1.0, 2.0, 10.0], [2.0, 2.0, 12.0]], dtype=np.float32)
-    visit_two = np.asarray([[1.4, 2.0, 10.0], [2.0, 2.0, 12.0]], dtype=np.float32)
-    visit_three = np.asarray([[2.0, 2.0, 12.0]], dtype=np.float32)
-    visit_four = np.asarray([[2.0, 2.0, 12.0]], dtype=np.float32)
-    points = [visit_one, visit_two, visit_three, visit_four]
-    confs = [
-        np.asarray([0.1, 0.9], dtype=np.float32),
-        np.asarray([0.9, 0.9], dtype=np.float32),
-        np.asarray([0.9], dtype=np.float32),
-        np.asarray([0.9], dtype=np.float32),
-    ]
-    loose = build_voxel_consensus(points, voxel_size=1.0, min_visits=2)
-    strict = build_voxel_consensus(
-        points,
-        voxel_size=1.0,
-        min_visits=2,
-        min_visit_fraction=0.75,
-        point_conf_per_visit=confs,
-    )
-    assert loose["stats"]["min_required_visits"] == 2
-    assert strict["stats"]["min_required_visits"] == 3
-    assert len(strict["static_points"]) >= 1
-    strict_static = strict["static_points"]
-    # The 4-visit voxel is kept; the 2-visit voxel is rejected at threshold 3.
-    assert np.all(strict_static[:, 2] > 11.0)
-    assert strict["point_support"][0][0] == 2
-
-
-def test_static_maps_follow_consensus_support():
-    slots = np.asarray([0, 0, 0, 0, 1, 1, 1, 1], dtype=np.int64)
-    pixel_y = np.asarray([0, 0, 4, 4], dtype=np.int64).repeat(2)
-    pixel_x = np.asarray([0, 4, 0, 4], dtype=np.int64).repeat(2)
-    support = np.asarray([3, 1, 3, 1], dtype=np.int32).repeat(2)
-    maps = build_visit_static_maps(
-        slots,
-        pixel_y,
-        pixel_x,
-        support,
-        image_shape=(16, 16),
-        sampled_positions=[0, 4],
-        total_frames=9,
-        latent_shape=(3, 4, 4),
-        support_tau=1.0,
-    )
-    assert maps.shape == (3, 4, 4)
-    assert maps[0, 0, 0] > 0.5
-    assert maps[1, 1, 0] > 0.5
-    assert maps[1, 1, 1] < 0.1
-    assert maps[2, 1, 0] > 0.5
 
 
 def test_appearance_weights_prefer_similar_visit():
@@ -268,68 +101,6 @@ def test_appearance_weights_prefer_similar_visit():
     assert weights[0] > weights[1]
     assert abs(float(weights[0]) - 1.0) < 1e-5
     assert abs(float(weights[1]) - 0.0625) < 1e-5
-
-
-def test_unobserved_pixels_are_not_penalized():
-    rng = np.random.default_rng(2)
-    signal = rng.normal(size=(3, 2, 6, 6)).astype(np.float32)
-    prototype = signal.copy()
-    visit_latents = [
-        signal + 0.05 * rng.normal(size=signal.shape).astype(np.float32)
-        for _ in range(3)
-    ]
-    static_maps = [np.ones((2, 6, 6), dtype=np.float32) for _ in range(3)]
-    observed_maps = [np.zeros((2, 6, 6), dtype=np.float32) for _ in range(3)]
-    observed_maps[0][:, :, :3] = 1.0
-    static_maps[0][:, :, :3] = 0.0
-    fused, diagnostics = fuse_prototype_with_3d_consensus(
-        prototype,
-        visit_latents,
-        [1.0, 1.0, 1.0],
-        static_maps,
-        observed_maps=observed_maps,
-        unobserved_weight=0.5,
-        support_floor=0.05,
-    )
-    assert fused.shape == prototype.shape
-    assert diagnostics["visits"] == 3
-    assert diagnostics["mean_static_mass"] > 0.0
-
-
-def test_3d_consensus_fusion_suppresses_dynamic_outlier():
-    rng = np.random.default_rng(0)
-    shape = (4, 2, 8, 8)
-    signal = rng.normal(size=shape).astype(np.float32)
-    clean_visits = [
-        signal + 0.05 * rng.normal(size=shape).astype(np.float32)
-        for _ in range(5)
-    ]
-    outlier = signal.copy()
-    outlier[:, :, :, :4] += 4.0
-    visit_latents = [outlier] + clean_visits
-    prototype = signal + 0.3 * rng.normal(size=shape).astype(np.float32)
-    static_maps = [np.zeros((2, 8, 8), dtype=np.float32)] + [
-        np.ones((2, 8, 8), dtype=np.float32) for _ in clean_visits
-    ]
-    qualities = [1.0] * len(visit_latents)
-    fused, diagnostics = fuse_prototype_with_3d_consensus(
-        prototype,
-        visit_latents,
-        qualities,
-        static_maps,
-        support_floor=0.0,
-        structure_weight=1.0,
-    )
-    assert fused.shape == prototype.shape
-    assert diagnostics["visits"] == len(visit_latents)
-    assert diagnostics["mean_static_mass"] > 0.0
-    region = slice(0, 4)
-    clean_mean = np.mean([latent[:, :, :, region] for latent in clean_visits], axis=0)
-    error_fused = float(np.mean((fused[None, :, :, :, region] - clean_mean) ** 2))
-    error_proto = float(
-        np.mean((prototype[None, :, :, :, region] - clean_mean) ** 2)
-    )
-    assert error_fused < error_proto
 
 
 def test_resolve_segment_visits_expands_source_visits():
@@ -411,6 +182,42 @@ def test_build_visit_surfels_aggregates_latent_cells():
     assert surfels["quality"][0] > 0.0
     assert np.allclose(surfels["features"][0], np.asarray([5.0, -2.0]))
     assert surfels["visit_index"][0] == 1
+
+
+def test_build_visit_surfels_filters_dynamic_points_with_static_weight():
+    latent = np.zeros((2, 3, 4, 6), dtype=np.float32)
+    latent[0, 2, 1, 3] = 7.0
+    latent[1, 2, 1, 3] = -3.0
+    points = np.asarray(
+        [
+            [1.0, 0.0, 10.0],
+            [1.2, 0.0, 10.2],
+            [50.0, 0.0, 5.0],
+        ],
+        dtype=np.float32,
+    )
+    reconstruction = VisitReconstruction(
+        points=points,
+        point_conf=np.asarray([0.9, 0.8, 0.9], dtype=np.float32),
+        frame_slots=np.asarray([2, 2, 2], dtype=np.int64),
+        pixel_y=np.asarray([4, 4, 4], dtype=np.int64),
+        pixel_x=np.asarray([8, 8, 8], dtype=np.int64),
+        sampled_positions=[0, 4, 8],
+        frame_window_indices=[0, 4, 8],
+        image_shape=(16, 16),
+        total_frames=9,
+        depth_scale=1.0,
+    )
+    surfels = build_visit_surfels(
+        reconstruction,
+        points,
+        latent,
+        visit_index=0,
+        point_weight=np.asarray([1.0, 1.0, 0.0], dtype=np.float32),
+    )
+    assert len(surfels["positions"]) == 1
+    assert surfels["positions"][0][0] < 2.0
+    assert surfels["quality"][0] > 0.0
 
 
 def test_build_segment_surfels_clusters_shared_voxel():
@@ -521,9 +328,7 @@ def _plane_points(
 
 def test_visibility_consensus_rejects_free_space_conflicts():
     image_size = (32, 48)
-    frames = [
-        (np.zeros(3), np.zeros(3), camera_rotation(0.0))
-    ]
+    frames = [(np.zeros(3), np.zeros(3), camera_rotation(0.0))]
     plane = _plane_points(image_size, 4, 10.0)
     dynamic = _plane_points(
         image_size,
@@ -554,9 +359,7 @@ def test_visibility_consensus_rejects_free_space_conflicts():
 
 def test_visibility_consensus_does_not_penalize_occlusion():
     image_size = (32, 48)
-    frames = [
-        (np.zeros(3), np.zeros(3), camera_rotation(0.0))
-    ]
+    frames = [(np.zeros(3), np.zeros(3), camera_rotation(0.0))]
     plane = _plane_points(image_size, 4, 10.0)
     occluder = _plane_points(image_size, 4, 3.0)
     consensus = build_visibility_consensus(
@@ -577,48 +380,10 @@ def test_visibility_consensus_does_not_penalize_occlusion():
     assert np.all(consensus["point_static_weight"][2] == 0.0)
 
 
-def test_build_visit_surfels_filters_dynamic_points_with_static_weight():
-    latent = np.zeros((2, 3, 4, 6), dtype=np.float32)
-    latent[0, 2, 1, 3] = 7.0
-    latent[1, 2, 1, 3] = -3.0
-    points = np.asarray(
-        [
-            [1.0, 0.0, 10.0],
-            [1.2, 0.0, 10.2],
-            [50.0, 0.0, 5.0],
-        ],
-        dtype=np.float32,
-    )
-    reconstruction = VisitReconstruction(
-        points=points,
-        point_conf=np.asarray([0.9, 0.8, 0.9], dtype=np.float32),
-        frame_slots=np.asarray([2, 2, 2], dtype=np.int64),
-        pixel_y=np.asarray([4, 4, 4], dtype=np.int64),
-        pixel_x=np.asarray([8, 8, 8], dtype=np.int64),
-        sampled_positions=[0, 4, 8],
-        frame_window_indices=[0, 4, 8],
-        image_shape=(16, 16),
-        total_frames=9,
-        depth_scale=1.0,
-    )
-    surfels = build_visit_surfels(
-        reconstruction,
-        points,
-        latent,
-        visit_index=0,
-        point_weight=np.asarray([1.0, 1.0, 0.0], dtype=np.float32),
-    )
-    assert len(surfels["positions"]) == 1
-    assert surfels["positions"][0][0] < 2.0
-    assert surfels["quality"][0] > 0.0
-
-
 def test_static_memory_replaces_only_reliable_cells():
     prototype = np.zeros((2, 1, 2, 2), dtype=np.float32)
     rendered = np.ones((2, 1, 2, 2), dtype=np.float32)
-    confidence = np.asarray(
-        [[[0.5, 0.0], [0.25, 1.0]]], dtype=np.float32
-    )
+    confidence = np.asarray([[[0.5, 0.0], [0.25, 1.0]]], dtype=np.float32)
     composed = compose_static_memory(
         prototype,
         rendered,
@@ -627,89 +392,7 @@ def test_static_memory_replaces_only_reliable_cells():
         replacement_weight=1.0,
     )
     reliability = composed["reliability"]
-    assert np.allclose(
-        reliability, [[[1.0, 0.0], [0.5, 1.0]]], atol=1e-6
-    )
+    assert np.allclose(reliability, [[[1.0, 0.0], [0.5, 1.0]]], atol=1e-6)
     assert np.allclose(
         composed["latent"][0, 0], [[1.0, 0.0], [0.5, 1.0]], atol=1e-6
     )
-
-
-def test_attention_low_frequency_matches_numpy_structure():
-    pytest = __import__("pytest")
-    torch = pytest.importorskip("torch")
-    from dcrm.memory.structure import low_frequency_part
-    from dcrm.memory3d.attention import low_frequency_structure
-
-    rng = np.random.default_rng(5)
-    latent = rng.normal(size=(2, 2, 8, 12)).astype(np.float32)
-    expected = low_frequency_part(latent, bands=4, structure_bands=2)
-    result = low_frequency_structure(
-        torch.from_numpy(latent), bands=4, structure_bands=2
-    ).numpy()
-    assert np.allclose(result, expected, atol=1e-4)
-
-
-def test_geometry_attention_fusion_shapes_and_attention():
-    pytest = __import__("pytest")
-    torch = pytest.importorskip("torch")
-    from dcrm.memory3d.attention import GeometryConditionedFusion
-
-    torch.manual_seed(0)
-    channels, frames, height, width, visits = 4, 2, 8, 12, 3
-    module = GeometryConditionedFusion(
-        channels=channels,
-        geometry_channels=3,
-        scalar_dim=2,
-        hidden=8,
-        bands=4,
-        structure_bands=2,
-        confidence_tau=4.0,
-    )
-    latents = torch.randn(visits, channels, frames, height, width)
-    static = torch.rand(visits, frames, height, width)
-    observed = torch.rand(visits, frames, height, width)
-    geometry = torch.stack([static, observed, static * observed], dim=1)
-    scalars = torch.tensor(
-        [[1.0, 1.0], [0.5, 0.8], [0.2, 0.9]], dtype=torch.float32
-    )
-    output = module(
-        latents,
-        geometry,
-        scalars,
-        return_attention=True,
-        return_stats=True,
-    )
-    assert output["structure"].shape == (channels, frames, height, width)
-    assert output["confidence"].shape == (frames, height, width)
-    assert torch.all(output["confidence"] >= 0.0)
-    assert torch.all(output["confidence"] <= 1.0)
-    attention = output["attention"]
-    assert attention.shape == (visits, frames, height, width)
-    assert torch.allclose(
-        attention.sum(dim=0), torch.ones(frames, height, width), atol=1e-5
-    )
-    assert "mean_max_attention" in output["attention_stats"]
-
-
-def test_fusion_confidence_grows_with_consistent_visits():
-    rng = np.random.default_rng(1)
-    signal = rng.normal(size=(3, 2, 6, 6)).astype(np.float32)
-    prototype = signal + 0.2 * rng.normal(size=signal.shape).astype(np.float32)
-    few = [
-        signal + 0.05 * rng.normal(size=signal.shape).astype(np.float32)
-        for _ in range(2)
-    ]
-    many = [
-        signal + 0.05 * rng.normal(size=signal.shape).astype(np.float32)
-        for _ in range(8)
-    ]
-    maps = [np.ones((2, 6, 6), dtype=np.float32)]
-    _, diag_few = fuse_prototype_with_3d_consensus(
-        prototype, few, [1.0, 1.0], maps * 2
-    )
-    _, diag_many = fuse_prototype_with_3d_consensus(
-        prototype, many, [1.0] * 8, maps * 8
-    )
-    assert diag_many["mean_effective_visits"] > diag_few["mean_effective_visits"]
-    assert diag_many["mean_confidence"] > diag_few["mean_confidence"]

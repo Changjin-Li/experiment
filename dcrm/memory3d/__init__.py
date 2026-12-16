@@ -1,13 +1,6 @@
-"""3D reconstruction guided multi-visit memory consensus."""
+"""Static-scene SSM memory extraction, surfel fusion and reliable injection."""
 
-from dcrm.memory3d.consensus import (
-    build_visit_static_maps,
-    build_voxel_consensus,
-)
-from dcrm.memory3d.fusion import (
-    appearance_weights_from_descriptors,
-    fuse_prototype_with_3d_consensus,
-)
+from dcrm.memory3d.fusion import appearance_weights_from_descriptors
 from dcrm.memory3d.geometry import (
     camera_intrinsics,
     camera_rotation,
@@ -15,14 +8,23 @@ from dcrm.memory3d.geometry import (
     map_to_canonical,
     map_to_local,
 )
+from dcrm.memory3d.static_memory import compose_static_memory
+from dcrm.memory3d.surfel import (
+    build_segment_surfels,
+    build_visit_surfels,
+    fuse_surfels_for_prototype,
+)
+from dcrm.memory3d.visibility import build_visibility_consensus
 
 __all__ = [
     "appearance_weights_from_descriptors",
-    "build_visit_static_maps",
-    "build_voxel_consensus",
+    "build_segment_surfels",
+    "build_visit_surfels",
+    "build_visibility_consensus",
     "camera_intrinsics",
     "camera_rotation",
-    "fuse_prototype_with_3d_consensus",
+    "compose_static_memory",
+    "fuse_surfels_for_prototype",
     "local_to_map",
     "map_to_canonical",
     "map_to_local",

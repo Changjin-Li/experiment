@@ -150,184 +150,55 @@ python scripts/score_official_pdm.py \
   --eval-dir outputs/evaluation/navtest_action --workers 8
 ```
 
-## 3D-consensus multi-visit memory fusion
+## Static-scene SSM memory extraction and reliable injection
 
-High-repeat route segments store many visits, but the base structure fusion uses
-at most three visits and weights them only by latent residuals. `dcrm/memory3d`
-adds a 3D-reconstruction consensus stage:
+The SSM framework extracts static-scene memory from repeated trainval route
+segments and removes dynamic-scene distractors before injection:
 
-- `dcrm.memory3d.reconstruction` runs frozen VGGT on sampled frames of every
-  visit, aligns the predicted cameras/depth to the known ego trajectory with a
-  similarity transform, and builds metric point clouds in the canonical segment
-  frame;
-- `dcrm.memory3d.consensus` voxelizes all visits together, keeps voxels observed
-  by multiple distinct visits, and projects per-point 3D static support into
-  per-visit `[T, h, w]` latent support maps;
-- `dcrm.memory3d.fusion` combines all selected visits with 3D-support weights,
-  robust per-element reweighting, effective-visit confidence, and prototype
-  appearance weighting before the spectral prototype blend.
-
-High-repeat construction improvements on top of the first prototype:
-
-- the memory builder keeps up to 24 visits per segment, clusters prototypes from
-  up to 12 visual candidates, stores prototype cluster members, and samples
-  structure visits across traversal time;
-- VGGT depth/intrinsics are combined with the known ego trajectory in a hybrid
-  unprojection mode, per-point depth confidence weights voxel consensus, and the
-  number of required supporting visits scales with the number of visits;
-- per-visit static maps are separated from observed-coverage maps so dynamic
-  conflicts are suppressed without suppressing unobserved regions, and only the
-  low radial bands are updated by 3D structure while high-frequency appearance
-  stays anchored to the prototype;
-- prototype member lists and a sharper appearance weighting reduce mixing
-  between appearance modes;
-- `dcrm.memory3d.alignment` builds a dense static geometry source from all
-  consensus-supported visit points, renders it into the prototype's 9-frame
-  camera trajectory on a finer grid (`alignment_scale=2`, e.g. `48x84` for a
-  `24x42` latent grid), and reprojects each visit with bilinear latent sampling
-  per target cell (`view_alignment: 1`; experimental and disabled by default);
-- `dcrm.memory3d.rgbd` samples RGB colors for consensus-supported static points
-  from source visit frames, aggregates them into a weighted colored voxel
-  surface (`rgbd_voxel_size`), z-buffer renders the surface into the prototype's
-  9-frame trajectory at configurable resolution (`rgbd_render_scale`), fills
-  holes with a multi-resolution pyramid, encodes the rendered clip with the
-  frozen VAE, and fuses it with the prototype latent (`static_render: 1`;
-  experimental and disabled by default);
-- `dcrm.memory3d.surfel` implements uncertainty-aware surfel feature fusion
-  (`surfel_fusion: 1`, experimental and disabled by default): each visit's
-  VGGT points are aggregated into latent-cell surfels with confidence-weighted
-  positions, spatial plus measurement variance, quality and latent features;
-  surfels of prototype-member visits are clustered on a canonical voxel grid
-  and fused with inverse-variance appearance weights and robust Mahalanobis
-  reweighting; the fused surfels are projected into the prototype's latent
-  camera trajectory with z-buffer depth gating and Gaussian depth weighting,
-  then blended into the prototype low-frequency bands;
-- `dcrm.memory3d.visibility` implements visibility/free-space constrained
-  multi-visit consistency (`visibility_consensus: 1`, experimental and disabled
-  by default): every visit z-buffers its point cloud into per-camera depth maps,
-  every occupied voxel is projected into those maps to separate surface
-  support, free-space conflict, occlusion and unknown observations, voxels need
-  enough supported visits and few free-space conflicts to stay static, and
-  cross-visit centroid dispersion plus per-point distance to the robust voxel
-  centroid down-weight depth-error outliers in the static maps;
-- `dcrm.memory3d.attention` implements geometry-conditioned cross-visit latent
-  attention fusion (`attention_fusion: 1`, experimental and disabled by
-  default): a small per-cell attention module combines low-frequency latent
-  features with static/observed geometry channels and visit appearance/quality
-  scalars to mix visit structures and estimate confidence, and is trained
-  self-supervised with leave-one-visit-out reconstruction by
-  `scripts/train_attention_fusion.py` using samples exported from the 3D
-  pipeline (`export_attention_dir`);
-- `dcrm.memory3d.static_memory` implements static-scene memory extraction
-  (`static_memory: 1`, experimental and disabled by default): visibility
-  consensus zeroes dynamic/conflicting VGGT points before surfel aggregation,
-  static surfels are fused in the shared canonical 3D frame (aligning residual
-  lateral/yaw offsets between visits) and rendered into the prototype camera
-  view, and the rendered latent replaces only geometrically supported cells of
-  the prototype while producing a per-cell static reliability map. The fused
-  clip stores this reliability map, and `eval_memory_injection.py` passes it
-  into the adapter so both the initialization weight `beta * reliability` and
-  the spectral guidance are suppressed where no static memory exists.
+- `dcrm.memory3d.reconstruction` runs frozen VGGT on sampled frames of each
+  visit, aligns predicted cameras/depth to the known ego trajectory with a
+  similarity transform, and builds metric point clouds in the canonical
+  segment frame;
+- `dcrm.memory3d.visibility` z-buffers each visit's point cloud into per-camera
+  depth maps, projects occupied voxels into all visits' depth maps to separate
+  surface support, free-space conflict, occlusion and unknown observations, and
+  outputs per-point static weights plus visibility-consensus diagnostics;
+- `dcrm.memory3d.surfel` aggregates only static-weighted points into
+  latent-cell surfels with confidence-weighted positions, spatial plus
+  measurement variance, quality and latent features, clusters surfels on the
+  canonical voxel grid, fuses them across visits with inverse-variance
+  appearance weights and robust Mahalanobis reweighting, and renders the fused
+  static surface into the prototype camera view, aligning residual lateral/yaw
+  offsets between visits;
+- `dcrm.memory3d.static_memory` composes the SSM clip: geometrically supported
+  cells take the full-spectrum static rendered latent, unsupported cells fall
+  back to the prototype latent, and a per-cell static reliability map is stored
+  with the fused clip;
+- `scripts/eval_memory_injection.py` reads the reliability map and passes it to
+  `dcrm.injection.adapter.SpectralMemoryAdapter`, which gates both the memory
+  initialization weight `beta * reliability` and the spectral guidance so
+  remembered dynamic regions fall back to the current observation / base model.
 
 ```bash
-# high-repeat segments -> fused clips mirroring the original memory index
+# build SSM static memories for selected trainval route segments
 python -m dcrm.memory3d.pipeline --config configs/memory/build_3d.yaml
-# evaluate video metrics with the 3D memory root
+# evaluate video metrics with the SSM memory root
 python scripts/eval_memory_injection.py \
   --config configs/evaluation/eval_video.yaml \
-  --memory outputs/memory/trainval_3d/memory_index.json \
-  --out outputs/evaluation/navtest_video_3d
-# optional: export attention samples, train the geometry attention fusion module
-python -m dcrm.memory3d.pipeline --config configs/memory/build_3d.yaml \
-  --visibility-consensus 1 \
-  --export-attention-dir outputs/memory/trainval_3d_attention_samples
-python scripts/train_attention_fusion.py \
-  --config configs/memory/train_attention.yaml
+  --memory outputs/memory/trainval_3d_ssm/memory_index.json \
+  --out outputs/evaluation/navtest_video_3d_ssm
 ```
 
-The 3D memory root reuses the base `memory_index.json` (hardlinked or copied)
-and writes only 3D-fused clips under `fused_clips/`, so retrieval, adapter
-training and evaluation code works unchanged. The pipeline caches VGGT
-depth/confidence/cameras per visit and saves static clouds plus a per-segment
-sidecar JSONL for inspection.
+The SSM memory root reuses the base `memory_index.json` (hardlinked or copied)
+and writes fused clips with `latents` and `reliability` under `fused_clips/`,
+so retrieval works unchanged. The pipeline caches VGGT
+depth/confidence/cameras per visit and writes a per-segment sidecar JSONL with
+visibility and static-memory diagnostics.
 
-The full trainval memory bank was rebuilt with the updated configuration:
-49,396 visits and 14,600 prototypes (previously 40,210 visits and 11,942
-prototypes). Pilot validation processed 30 high-repeat segments from this bank:
-mean 20.97 visits reconstructed per segment (range 13-24), 83 prototypes with
-prototype-member filtering (mean 9.72 matched members), mean voxel threshold
-5.5 supporting visits, and mean fusion confidence 0.7635.
-
-On a 273-scene subset of the same pilot scenes (269 with an active memory
-match), the rebuilt base memory already improved over the video baseline
-(PSNR `19.1828 → 19.4910`, SSIM `0.54569 → 0.55188`, LPIPS
-`0.28958 → 0.27382`). The 3D-consensus memory remained slightly below the
-rebuilt base fused memory on this subset:
-
-- PSNR: `-0.003634` (SE `0.004301`, 128/113/32 wins/losses/ties)
-- SSIM: `-0.000176` (SE `0.000108`, 123/118/32)
-- LPIPS: `+0.000341` (SE `0.000168`, 112/129/32)
-
-The prototype-view alignment prototype was evaluated on the same 273 scenes in
-two variants. The latent-grid variant (target coverage `0.99`, warp coverage
-`0.89`) scored PSNR `-0.0088` (SE `0.0082`) vs the previous 3D fusion. Switching
-to dense consensus-supported geometry (capped at 400k points), a `48x84` render
-grid and bilinear per-cell sampling gave target coverage `0.802` and warp
-coverage `0.760`, and PSNR `-0.0113` vs the previous 3D fusion
-(`-0.0025` vs the latent-grid variant, SE `0.0030`), SSIM `-0.00026` and LPIPS
-`+0.00039`. Alignment therefore remains disabled by default; the limiting
-factor appears to be geometry/occlusion accuracy and latent feature
-correspondence rather than render resolution alone.
-
-The RGB-D voxel-surface render path was also evaluated on the same 273 scenes:
-mean colored static points `369,498`, surface voxels `124,801`, render coverage
-`0.45`, latent coverage `0.446` (`rgbd_render_scale=2`, `rgbd_voxel_size=0.15`).
-It scored PSNR `-0.0083` (SE `0.0096`) vs the previous 3D fusion, SSIM
-`-0.00019`, LPIPS `+0.00048`; relative to the rebuilt base memory it scored
-PSNR `-0.0119`, SSIM `-0.00037`, LPIPS `+0.00082`. This path also stays
-disabled by default (`static_render: 0`); its main remaining loss is the hole
-filling / synthetic appearance mismatch against the frozen adapter prior.
-
-The uncertainty-aware surfel fusion path was evaluated on the same 30-segment
-pilot and 273 scenes (83 prototypes, mean selected visits `9.72`, latent
-coverage `0.910`, mean confidence `0.460`, mean visit support `1.269`, average
-fused surfels `17,699` per prototype). It scored PSNR `19.4804`, SSIM `0.55144`
-and LPIPS `0.27453`; paired against the rebuilt base memory it scored PSNR
-`-0.0106` (SE `0.0096`, 116/125/32 wins/losses/ties), SSIM `-0.00044` and
-LPIPS `+0.00070`. It remains disabled by default (`surfel_fusion: 0`) and its
-results and sidecars are under
-`outputs/evaluation/navtest_video_3d_surfel_pilot/` and
-`outputs/memory/trainval_3d_surfel_pilot/`.
-
-The visibility/free-space consensus path was evaluated on the same 30-segment
-pilot and 273 scenes (83 prototypes, mean selected visits `9.72`, `42.4%` static
-voxel fraction, mean visibility confidence `0.824`, mean free-space conflicts
-`3.10` per voxel, mean occluded visits `9.45`, `37,257` voxels rejected by
-visibility constraints, mean static map mass `0.414`, fusion confidence
-`0.760`). It scored PSNR `19.4889`, SSIM `0.55175` and LPIPS `0.27419`; paired
-against the rebuilt base memory it scored PSNR `-0.0022` (SE `0.0041`,
-129/112/32 wins/losses/ties), SSIM `-0.00014` and LPIPS `+0.00036`. This is the
-closest 3D variant to the rebuilt base memory so far, but it still trails it
-slightly and stays disabled by default (`visibility_consensus: 0`). Results and
-sidecars are under `outputs/evaluation/navtest_video_3d_visibility_pilot/` and
-`outputs/memory/trainval_3d_visibility_pilot/`.
-
-The geometry-conditioned attention fusion path was trained on the 30-segment
-pilot samples (83 prototypes, `9,697` parameters, 80 epochs) and evaluated on
-the same 273 scenes together with the visibility consensus geometry. The
-learned attention stayed close to uniform (mean normalized entropy `0.990`,
-mean max attention `0.230`, fusion confidence `0.774`) and it scored PSNR
-`19.4808`, SSIM `0.55155`, LPIPS `0.27443`; paired against the rebuilt base
-memory it scored PSNR `-0.0102` (SE `0.0066`, 116/125/32 wins/losses/ties),
-SSIM `-0.00034`, LPIPS `+0.00061`. It therefore also stays disabled by default
-(`attention_fusion: 0`); artifacts are under
-`outputs/evaluation/navtest_video_3d_attention_pilot/`,
-`outputs/memory/trainval_3d_attention_pilot/` and
-`outputs/injection/train_3d_attention/`.
-
-The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
-and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and
-`outputs/memory/trainval_3d_pilot/`.
+The full memory-active navtest subset (5,691 scenes, 1,280 segments, 9,874
+visits) is processed in parallel chunks for SSM validation; the earlier
+30-segment high-repeat pilot and its lower/full-band ablations remain under
+`outputs/evaluation/navtest_video_3d_visibility_pilot/` for reference.
 
 ## Official SimWAM evaluation
 

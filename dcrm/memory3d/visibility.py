@@ -24,11 +24,16 @@ import math
 
 import numpy as np
 
-from dcrm.memory3d.consensus import DEFAULT_REGION_BOUNDS
 from dcrm.memory3d.geometry import (
     camera_intrinsics,
     local_to_map,
     map_to_local,
+)
+
+DEFAULT_REGION_BOUNDS = (
+    (-30.0, 30.0),  # x_right in metres
+    (-30.0, 60.0),  # y_down relative to the camera plane
+    (-10.0, 90.0),  # z_forward in metres
 )
 
 
