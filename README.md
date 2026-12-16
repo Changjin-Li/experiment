@@ -256,6 +256,17 @@ PSNR `-0.0119`, SSIM `-0.00037`, LPIPS `+0.00082`. This path also stays
 disabled by default (`static_render: 0`); its main remaining loss is the hole
 filling / synthetic appearance mismatch against the frozen adapter prior.
 
+The uncertainty-aware surfel fusion path was evaluated on the same 30-segment
+pilot and 273 scenes (83 prototypes, mean selected visits `9.72`, latent
+coverage `0.910`, mean confidence `0.460`, mean visit support `1.269`, average
+fused surfels `17,699` per prototype). It scored PSNR `19.4804`, SSIM `0.55144`
+and LPIPS `0.27453`; paired against the rebuilt base memory it scored PSNR
+`-0.0106` (SE `0.0096`, 116/125/32 wins/losses/ties), SSIM `-0.00044` and
+LPIPS `+0.00070`. It remains disabled by default (`surfel_fusion: 0`) and its
+results and sidecars are under
+`outputs/evaluation/navtest_video_3d_surfel_pilot/` and
+`outputs/memory/trainval_3d_surfel_pilot/`.
+
 The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
 and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and
 `outputs/memory/trainval_3d_pilot/`.
