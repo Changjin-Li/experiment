@@ -275,6 +275,19 @@ results and sidecars are under
 `outputs/evaluation/navtest_video_3d_surfel_pilot/` and
 `outputs/memory/trainval_3d_surfel_pilot/`.
 
+The visibility/free-space consensus path was evaluated on the same 30-segment
+pilot and 273 scenes (83 prototypes, mean selected visits `9.72`, `42.4%` static
+voxel fraction, mean visibility confidence `0.824`, mean free-space conflicts
+`3.10` per voxel, mean occluded visits `9.45`, `37,257` voxels rejected by
+visibility constraints, mean static map mass `0.414`, fusion confidence
+`0.760`). It scored PSNR `19.4889`, SSIM `0.55175` and LPIPS `0.27419`; paired
+against the rebuilt base memory it scored PSNR `-0.0022` (SE `0.0041`,
+129/112/32 wins/losses/ties), SSIM `-0.00014` and LPIPS `+0.00036`. This is the
+closest 3D variant to the rebuilt base memory so far, but it still trails it
+slightly and stays disabled by default (`visibility_consensus: 0`). Results and
+sidecars are under `outputs/evaluation/navtest_video_3d_visibility_pilot/` and
+`outputs/memory/trainval_3d_visibility_pilot/`.
+
 The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
 and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and
 `outputs/memory/trainval_3d_pilot/`.
