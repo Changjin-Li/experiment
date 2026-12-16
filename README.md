@@ -120,6 +120,22 @@ python scripts/eval_memory_injection.py --config configs/evaluation/eval_navtest
 Smaller smoke presets are `configs/memory/build.yaml`, `configs/injection/build_pairs.yaml`
 and `configs/injection/train_adapter.yaml`.
 
+## Action-side memory prior and PDMS evaluation
+
+`dcrm/injection/action_memory.py` converts retrieved canonical route geometry
+into an eight-step ego-frame trajectory prior normalized with SimWAM's official
+`norm_odo` bounds, and initializes the action flow latent as
+`x_sigma0 = beta * prior + (1 - beta) * eps` with `sigma0 = 1 - beta`.
+SimWAM's action-only inference is otherwise unchanged (isolated attention and
+prefill from the condition frame).
+
+```bash
+# memory-conditioned action predictions for the full navtest split
+python scripts/eval_memory_action.py --config configs/evaluation/eval_memory_action.yaml
+# official NAVSIM PDMS scorer over all 12,146 predictions
+python scripts/score_official_pdm.py --eval-dir outputs/evaluation/navtest_action_memory --workers 8
+```
+
 ## Server environment
 
 ```bash
