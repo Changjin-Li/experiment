@@ -37,6 +37,12 @@ from dcrm.paths import (
     VGGT_ROOT,
     clip_index_path,
 )
+from dcrm.memory3d.alignment import (
+    render_static_points_to_latent_view,
+    resolve_prototype_camera,
+    visit_camera_frames,
+    warp_visit_to_prototype_view,
+)
 from dcrm.memory3d.consensus import (
     build_visit_static_and_observed_maps,
     build_voxel_consensus,
@@ -45,7 +51,7 @@ from dcrm.memory3d.fusion import (
     appearance_weights_from_descriptors,
     fuse_prototype_with_3d_consensus,
 )
-from dcrm.memory3d.geometry import map_to_canonical
+from dcrm.memory3d.geometry import camera_intrinsics, local_to_map, map_to_canonical
 from dcrm.memory3d.reconstruction import load_vggt_model, reconstruct_visit
 
 
@@ -320,6 +326,8 @@ def _process_segment(
     if consensus["stats"].get("static_voxels", 0) == 0:
         record["skipped"] = "no static voxels"
         return record
+    for item, support in zip(visit_recons, consensus["point_support"]):
+        item["support"] = support
 
     if bool(args.save_static_cloud):
         os.makedirs(canonical_cloud_dir, exist_ok=True)
@@ -368,7 +376,7 @@ def _process_segment(
                 f"inconsistent visit latent shapes: {latent.shape} vs {latent_shape}"
             )
     visit_recons = valid_visit_recons
-    point_supports = consensus["point_support"]
+    point_supports = [item["support"] for item in visit_recons]
 
     latent_frames = int(latent_shape[1])
     latent_h = int(latent_shape[2])
@@ -410,6 +418,9 @@ def _process_segment(
         ]
     else:
         descriptors = [None for _ in visit_recons]
+    image_size = (int(args.encode_height), int(args.encode_width))
+    intrinsics = camera_intrinsics(int(args.encode_width), int(args.encode_height))
+    static_points_map = local_to_map(consensus["static_points"], canonical_frame)
 
     for prototype in segment.get("prototypes", []):
         clip_path = str(prototype.get("clip_path", ""))
@@ -460,6 +471,76 @@ def _process_segment(
         selected_static = [static_maps[i] for i in selected_indices]
         selected_observed = [observed_maps[i] for i in selected_indices]
         selected_appearance = appearance[selected_indices]
+        view_alignment_stats = {"applied": False}
+        if bool(args.view_alignment):
+            prototype_camera = resolve_prototype_camera(
+                prototype,
+                raw_index,
+                positions,
+                frames=int(memory_config.frames),
+                frame_dt=float(memory_config.frame_dt),
+                segment_length_m=float(memory_config.segment_length_m),
+                min_progress_coverage=float(memory_config.min_progress_coverage),
+            )
+            if prototype_camera is not None:
+                prototype_window, prototype_indices = prototype_camera
+                prototype_frames = visit_camera_frames(
+                    prototype_window,
+                    prototype_indices,
+                    int(memory_config.frames),
+                    latent_frames,
+                )
+                target_points, target_valid = render_static_points_to_latent_view(
+                    static_points_map,
+                    prototype_frames,
+                    image_size,
+                    (latent_frames, latent_h, latent_w),
+                    intrinsics,
+                )
+                if float(target_valid.mean()) > 0.02:
+                    warped_latents = []
+                    warped_static = []
+                    warped_observed = []
+                    coverages = []
+                    shifts = []
+                    for index in selected_indices:
+                        item = visit_recons[index]
+                        visit_frames = visit_camera_frames(
+                            item["visit"]["window_entries"],
+                            item["visit"]["frame_indices"],
+                            int(memory_config.frames),
+                            latent_frames,
+                        )
+                        warped, warped_s, warped_o, stats = warp_visit_to_prototype_view(
+                            visit_latents[index],
+                            static_maps[index],
+                            observed_maps[index],
+                            visit_frames,
+                            target_points,
+                            target_valid,
+                            image_size,
+                            intrinsics,
+                        )
+                        warped_latents.append(warped)
+                        warped_static.append(warped_s)
+                        warped_observed.append(warped_o)
+                        coverages.append(float(stats["warp_coverage"]))
+                        shifts.append(float(stats["mean_latent_cell_shift"]))
+                    selected_latents = warped_latents
+                    selected_static = warped_static
+                    selected_observed = warped_observed
+                    view_alignment_stats = {
+                        "applied": True,
+                        "target_valid_fraction": round(
+                            float(np.mean(target_valid)), 4
+                        ),
+                        "mean_warp_coverage": round(
+                            float(np.mean(coverages)) if coverages else 0.0, 4
+                        ),
+                        "mean_latent_cell_shift": round(
+                            float(np.mean(shifts)) if shifts else 0.0, 4
+                        ),
+                    }
         fused, diagnostics = fuse_prototype_with_3d_consensus(
             prototype_latent,
             selected_latents,
@@ -479,6 +560,7 @@ def _process_segment(
         )
         diagnostics["cluster_members_available"] = bool(members)
         diagnostics["cluster_members_matched"] = len(selected_indices)
+        diagnostics["view_alignment"] = view_alignment_stats
         fused_name = fusion_cache_name(clip_path, memory_config)
         fused_path = os.path.join(out_root, "fused_clips", fused_name)
         os.makedirs(os.path.dirname(fused_path), exist_ok=True)
@@ -539,6 +621,7 @@ def main() -> None:
     parser.add_argument("--robust-tau", type=float, default=4.0)
     parser.add_argument("--fusion-variance-tau", type=float, default=4.0)
     parser.add_argument("--fusion-structure-bands", type=int, default=2)
+    parser.add_argument("--view-alignment", type=int, default=0)
     parser.add_argument("--min-effective-visits", type=float, default=1.0)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)

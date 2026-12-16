@@ -21,6 +21,7 @@ unobserved_weight: 0.5
 robust_tau: 4.0
 fusion_variance_tau: 4.0
 fusion_structure_bands: 2
+view_alignment: 0
 min_effective_visits: 1.0
 appearance_weighting: 1
 appearance_floor: 0.05

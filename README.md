@@ -180,7 +180,13 @@ High-repeat construction improvements on top of the first prototype:
   low radial bands are updated by 3D structure while high-frequency appearance
   stays anchored to the prototype;
 - prototype member lists and a sharper appearance weighting reduce mixing
-  between appearance modes.
+  between appearance modes;
+- `dcrm.memory3d.alignment` renders the segment static 3D cloud into the
+  prototype's 9-frame camera trajectory at latent resolution and reprojects the
+  static points into each visit camera, warping every selected visit latent,
+  static map and observed map into the prototype view before fusion
+  (`view_alignment: 1`; experimental and disabled by default pending finer
+  geometry/feature alignment).
 
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index
@@ -214,6 +220,12 @@ rebuilt base fused memory on this subset:
 - PSNR: `-0.003634` (SE `0.004301`, 128/113/32 wins/losses/ties)
 - SSIM: `-0.000176` (SE `0.000108`, 123/118/32)
 - LPIPS: `+0.000341` (SE `0.000168`, 112/129/32)
+
+The prototype-view alignment prototype was also evaluated on the same 273
+scenes (applied to all 83 prototypes, target static coverage `0.84-0.99`,
+warp coverage `0.89-0.94`); it scored PSNR `-0.0088` (SE `0.0082`) and SSIM
+`-0.00024` vs the previous 3D fusion, so it stays disabled by default until the
+static geometry resolution and warping accuracy are improved.
 
 The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
 and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and

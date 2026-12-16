@@ -18,6 +18,11 @@ from dcrm.memory3d.geometry import (
     map_to_local,
     posterior_latent_bins,
 )
+from dcrm.memory3d.alignment import (
+    latent_progress_positions,
+    render_static_points_to_latent_view,
+    warp_visit_to_prototype_view,
+)
 from dcrm.memory3d.reconstruction import choose_sampled_slots
 
 
@@ -96,6 +101,58 @@ def test_voxel_consensus_keeps_cross_visit_static_points():
     static_points = consensus["static_points"]
     assert len(static_points) > 0
     assert np.all(static_points[:, 2] > 5.0)
+
+
+def test_latent_progress_positions():
+    assert latent_progress_positions(9, 3) == [0, 3, 7]
+    assert latent_progress_positions(9, 1) == [0]
+
+
+def test_render_and_warp_identity_in_prototype_view():
+    image_h, image_w = 64, 96
+    latent_shape = (3, 4, 6)
+    intrinsics = camera_intrinsics(image_w, image_h)
+    fx, fy = intrinsics[0, 0], intrinsics[1, 1]
+    cx, cy = intrinsics[0, 2], intrinsics[1, 2]
+    first_pose = np.asarray([0.0, 0.0, 0.0])
+    frames = [
+        (first_pose, np.zeros(3), camera_rotation(0.0))
+        for _ in range(latent_shape[0])
+    ]
+    points = []
+    for row in range(latent_shape[1]):
+        for column in range(latent_shape[2]):
+            u = (column + 0.5) * image_w / latent_shape[2]
+            v = (row + 0.5) * image_h / latent_shape[1]
+            z = 10.0
+            cam = np.asarray(
+                [(u - cx) * z / fx, (v - cy) * z / fy, z], dtype=np.float32
+            )
+            points.append(local_to_map(cam[None, :], first_pose)[0])
+    static_points_map = np.stack(points, axis=0)
+    target_points, target_valid = render_static_points_to_latent_view(
+        static_points_map, frames, (image_h, image_w), latent_shape, intrinsics
+    )
+    assert target_valid.mean() > 0.9
+    rng = np.random.default_rng(3)
+    latent = rng.normal(
+        size=(2, latent_shape[0], latent_shape[1], latent_shape[2])
+    ).astype(np.float32)
+    static_map = np.ones((latent_shape[0], latent_shape[1], latent_shape[2]), dtype=np.float32)
+    observed_map = static_map.copy()
+    warped, warped_static, warped_observed, stats = warp_visit_to_prototype_view(
+        latent,
+        static_map,
+        observed_map,
+        frames,
+        target_points,
+        target_valid,
+        (image_h, image_w),
+        intrinsics,
+    )
+    assert stats["warp_coverage"] > 0.9
+    assert np.allclose(warped[:, target_valid], latent[:, target_valid], atol=1e-5)
+    assert warped_static is not None and warped_observed is not None
 
 
 def test_voxel_consensus_adaptive_fraction_and_confidence():
