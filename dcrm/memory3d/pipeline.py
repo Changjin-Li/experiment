@@ -64,6 +64,10 @@ from dcrm.memory3d.rgbd import (
     resize_frames_bilinear,
     sample_static_point_colors,
 )
+from dcrm.memory3d.surfel import (
+    build_segment_surfels,
+    fuse_surfels_for_prototype,
+)
 
 
 def log(message: str) -> None:
@@ -388,6 +392,25 @@ def _process_segment(
             )
     visit_recons = valid_visit_recons
     point_supports = [item["support"] for item in visit_recons]
+    surfels = None
+    if bool(args.surfel_fusion):
+        surfels = build_segment_surfels(
+            visit_recons,
+            visit_latents,
+            voxel_size=float(args.surfel_voxel_size),
+            sigma_min=float(args.surfel_sigma_min),
+            sigma_span=float(args.surfel_sigma_span),
+            min_points_per_surfel=float(args.surfel_min_points),
+        )
+        if surfels is not None:
+            record["surfels"] = {
+                "count": int(len(surfels["positions"])),
+                "voxels": int(len(np.unique(surfels["voxel_ids"]))),
+                "mean_variance": round(float(surfels["variance"].mean()), 4),
+                "mean_quality": round(float(surfels["quality"].mean()), 4),
+            }
+        else:
+            record["surfels"] = {"count": 0}
 
     latent_frames = int(latent_shape[1])
     latent_h = int(latent_shape[2])
@@ -530,8 +553,13 @@ def _process_segment(
         selected_appearance = appearance[selected_indices]
         view_alignment_stats = {"applied": False}
         static_render_stats = {"applied": False}
+        surfel_stats = {"applied": False}
         prototype_camera = None
-        if bool(args.view_alignment) or bool(args.static_render):
+        if (
+            bool(args.view_alignment)
+            or bool(args.static_render)
+            or bool(args.surfel_fusion)
+        ):
             prototype_camera = resolve_prototype_camera(
                 prototype,
                 raw_index,
@@ -541,8 +569,76 @@ def _process_segment(
                 segment_length_m=float(memory_config.segment_length_m),
                 min_progress_coverage=float(memory_config.min_progress_coverage),
             )
+        surfel_applied = False
+        if (
+            bool(args.surfel_fusion)
+            and surfels is not None
+            and prototype_camera is not None
+        ):
+            prototype_window, prototype_indices = prototype_camera
+            prototype_frames = visit_camera_frames(
+                prototype_window,
+                prototype_indices,
+                int(memory_config.frames),
+                latent_frames,
+            )
+            surfel_render = fuse_surfels_for_prototype(
+                surfels,
+                selected_indices,
+                appearance,
+                prototype_frames,
+                canonical_frame,
+                image_size,
+                (latent_frames, latent_h, latent_w),
+                intrinsics=intrinsics,
+                robust_sigma=float(args.surfel_robust_sigma),
+                depth_tolerance=float(args.surfel_depth_tolerance),
+                depth_sigma=float(args.surfel_depth_sigma),
+                n_visits=len(visit_latents),
+            )
+            if surfel_render is not None:
+                surfel_confidence = surfel_render["confidence"]
+                surfel_coverage = float((surfel_confidence > 0.05).mean())
+                if surfel_coverage > float(args.surfel_min_coverage):
+                    fused = fuse_prototype_with_structure(
+                        prototype_latent,
+                        surfel_render["latent"],
+                        bands=4,
+                        structure_bands=int(args.surfel_structure_bands),
+                        structure_weight=float(memory_config.structure_weight),
+                        confidence_map=surfel_confidence,
+                        band_decay=float(memory_config.structure_band_decay),
+                    )
+                    diagnostics = {
+                        "visits": int(len(selected_indices)),
+                        "mean_confidence": round(
+                            float(surfel_confidence.mean()), 6
+                        ),
+                        "mean_static_mass": round(
+                            float(surfel_render["stats"]["mean_support"]), 6
+                        ),
+                        "static_fraction": round(surfel_coverage, 6),
+                        "signal_scale": round(
+                            float(np.mean(fused.astype(np.float64) ** 2)), 6
+                        ),
+                    }
+                    diagnostics["cluster_members_available"] = bool(members)
+                    diagnostics["cluster_members_matched"] = len(
+                        selected_indices
+                    )
+                    diagnostics["view_alignment"] = view_alignment_stats
+                    surfel_applied = True
+                    surfel_stats = {
+                        "applied": True,
+                        **surfel_render["stats"],
+                        "voxel_size": float(args.surfel_voxel_size),
+                    }
         static_render_applied = False
-        if bool(args.static_render) and prototype_camera is not None:
+        if (
+            not surfel_applied
+            and bool(args.static_render)
+            and prototype_camera is not None
+        ):
             collected = [
                 colored_visit_static[index]
                 for index in selected_indices
@@ -642,7 +738,7 @@ def _process_segment(
                             "voxel_size": float(args.rgbd_voxel_size),
                             "render_scale": render_scale,
                         }
-        if not static_render_applied:
+        if not surfel_applied and not static_render_applied:
             if bool(args.view_alignment) and prototype_camera is not None:
                 prototype_window, prototype_indices = prototype_camera
                 prototype_frames = visit_camera_frames(
@@ -734,6 +830,7 @@ def _process_segment(
             diagnostics["cluster_members_matched"] = len(selected_indices)
             diagnostics["view_alignment"] = view_alignment_stats
         diagnostics["static_render"] = static_render_stats
+        diagnostics["surfel_fusion"] = surfel_stats
         fused_name = fusion_cache_name(clip_path, memory_config)
         fused_path = os.path.join(out_root, "fused_clips", fused_name)
         os.makedirs(os.path.dirname(fused_path), exist_ok=True)
@@ -803,6 +900,16 @@ def main() -> None:
     parser.add_argument("--max-rgbd-points", type=int, default=400000)
     parser.add_argument("--render-structure-bands", type=int, default=2)
     parser.add_argument("--static-render-min-coverage", type=float, default=0.02)
+    parser.add_argument("--surfel-fusion", type=int, default=0)
+    parser.add_argument("--surfel-voxel-size", type=float, default=0.5)
+    parser.add_argument("--surfel-sigma-min", type=float, default=0.05)
+    parser.add_argument("--surfel-sigma-span", type=float, default=0.5)
+    parser.add_argument("--surfel-min-points", type=float, default=4.0)
+    parser.add_argument("--surfel-robust-sigma", type=float, default=0.5)
+    parser.add_argument("--surfel-depth-tolerance", type=float, default=0.75)
+    parser.add_argument("--surfel-depth-sigma", type=float, default=0.5)
+    parser.add_argument("--surfel-structure-bands", type=int, default=2)
+    parser.add_argument("--surfel-min-coverage", type=float, default=0.02)
     parser.add_argument("--min-effective-visits", type=float, default=1.0)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)

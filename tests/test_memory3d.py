@@ -23,7 +23,12 @@ from dcrm.memory3d.alignment import (
     render_static_points_to_latent_view,
     warp_visit_to_prototype_view,
 )
-from dcrm.memory3d.reconstruction import choose_sampled_slots
+from dcrm.memory3d.reconstruction import VisitReconstruction, choose_sampled_slots
+from dcrm.memory3d.surfel import (
+    build_segment_surfels,
+    build_visit_surfels,
+    fuse_surfels_for_prototype,
+)
 from dcrm.memory3d.rgbd import (
     build_colored_voxel_surface,
     fill_render_holes,
@@ -372,6 +377,112 @@ def test_resolve_segment_visits_expands_source_visits():
     assert len(visits[0]["frame_indices"]) == 5
     limited = _resolve_segment_visits(segment, raw, positions, config, max_visits=1)
     assert len(limited) == 1
+
+
+def test_build_visit_surfels_aggregates_latent_cells():
+    latent = np.zeros((2, 3, 4, 6), dtype=np.float32)
+    latent[0, 2, 1, 3] = 5.0
+    latent[1, 2, 1, 3] = -2.0
+    points = np.asarray(
+        [[1.0, 0.0, 10.0], [1.2, 0.0, 10.2], [0.8, 0.0, 9.8]], dtype=np.float32
+    )
+    reconstruction = VisitReconstruction(
+        points=points,
+        point_conf=np.asarray([0.9, 0.8, 0.7], dtype=np.float32),
+        frame_slots=np.asarray([2, 2, 2], dtype=np.int64),
+        pixel_y=np.asarray([4, 4, 4], dtype=np.int64),
+        pixel_x=np.asarray([8, 8, 8], dtype=np.int64),
+        sampled_positions=[0, 4, 8],
+        frame_window_indices=[0, 4, 8],
+        image_shape=(16, 16),
+        total_frames=9,
+        depth_scale=1.0,
+    )
+    surfels = build_visit_surfels(
+        reconstruction, points, latent, visit_index=1, sigma_min=0.1, sigma_span=0.5
+    )
+    assert len(surfels["positions"]) == 1
+    weights = np.asarray([0.9, 0.8, 0.7], dtype=np.float64)
+    expected = (points * weights[:, None]).sum(axis=0) / weights.sum()
+    assert np.allclose(surfels["positions"][0], expected, atol=1e-5)
+    assert surfels["variance"][0] >= 0.01
+    assert surfels["quality"][0] > 0.0
+    assert np.allclose(surfels["features"][0], np.asarray([5.0, -2.0]))
+    assert surfels["visit_index"][0] == 1
+
+
+def test_build_segment_surfels_clusters_shared_voxel():
+    latent = np.ones((2, 3, 4, 6), dtype=np.float32)
+    reconstruction = VisitReconstruction(
+        points=np.zeros((1, 3), dtype=np.float32),
+        point_conf=np.asarray([0.8], dtype=np.float32),
+        frame_slots=np.asarray([2], dtype=np.int64),
+        pixel_y=np.asarray([4], dtype=np.int64),
+        pixel_x=np.asarray([8], dtype=np.int64),
+        sampled_positions=[0, 4, 8],
+        frame_window_indices=[0, 4, 8],
+        image_shape=(16, 16),
+        total_frames=9,
+        depth_scale=1.0,
+    )
+    first = np.asarray([[1.0, 0.0, 10.0]], dtype=np.float32)
+    second = np.asarray([[1.1, 0.0, 10.1]], dtype=np.float32)
+    surfels = build_segment_surfels(
+        [
+            {"reconstruction": reconstruction, "canonical_points": first},
+            {"reconstruction": reconstruction, "canonical_points": second},
+        ],
+        [latent, latent],
+        voxel_size=0.5,
+    )
+    assert surfels is not None
+    assert len(surfels["positions"]) == 2
+    assert len(np.unique(surfels["voxel_ids"])) == 1
+    assert set(surfels["visit_index"].tolist()) == {0, 1}
+
+
+def test_fuse_surfels_renders_to_prototype_view():
+    image_h, image_w = 64, 96
+    latent_shape = (1, 4, 6)
+    intrinsics = camera_intrinsics(image_w, image_h)
+    fx, fy = intrinsics[0, 0], intrinsics[1, 1]
+    cx, cy = intrinsics[0, 2], intrinsics[1, 2]
+    cell_y, cell_x = 1, 2
+    u = (cell_x + 0.5) * image_w / latent_shape[2]
+    v = (cell_y + 0.5) * image_h / latent_shape[1]
+    z = 10.0
+    local_point = np.asarray(
+        [[(u - cx) * z / fx, (v - cy) * z / fy, z]], dtype=np.float32
+    )
+    surfels = {
+        "positions": local_point,
+        "variance": np.asarray([0.05], dtype=np.float32),
+        "quality": np.asarray([0.9], dtype=np.float32),
+        "features": np.asarray([[1.0, 2.0]], dtype=np.float32),
+        "visit_index": np.asarray([0], dtype=np.int64),
+        "voxel_ids": np.asarray([0], dtype=np.int64),
+    }
+    frames = [
+        (np.zeros(3), np.zeros(3), camera_rotation(0.0))
+        for _ in range(latent_shape[0])
+    ]
+    rendered = fuse_surfels_for_prototype(
+        surfels,
+        [0],
+        [1.0],
+        frames,
+        np.zeros(3),
+        (image_h, image_w),
+        latent_shape,
+        intrinsics=intrinsics,
+        n_visits=1,
+    )
+    assert rendered is not None
+    latent = rendered["latent"]
+    assert latent.shape == (2, *latent_shape)
+    assert rendered["confidence"][0, cell_y, cell_x] > 0.3
+    assert np.allclose(latent[:, 0, cell_y, cell_x], [1.0, 2.0], atol=1e-4)
+    assert rendered["stats"]["fused_surfels"] == 1
 
 
 def test_fusion_confidence_grows_with_consistent_visits():

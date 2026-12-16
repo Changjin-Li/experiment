@@ -192,7 +192,16 @@ High-repeat construction improvements on top of the first prototype:
   9-frame trajectory at configurable resolution (`rgbd_render_scale`), fills
   holes with a multi-resolution pyramid, encodes the rendered clip with the
   frozen VAE, and fuses it with the prototype latent (`static_render: 1`;
-  experimental and disabled by default).
+  experimental and disabled by default);
+- `dcrm.memory3d.surfel` implements uncertainty-aware surfel feature fusion
+  (`surfel_fusion: 1`, experimental and disabled by default): each visit's
+  VGGT points are aggregated into latent-cell surfels with confidence-weighted
+  positions, spatial plus measurement variance, quality and latent features;
+  surfels of prototype-member visits are clustered on a canonical voxel grid
+  and fused with inverse-variance appearance weights and robust Mahalanobis
+  reweighting; the fused surfels are projected into the prototype's latent
+  camera trajectory with z-buffer depth gating and Gaussian depth weighting,
+  then blended into the prototype low-frequency bands.
 
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index

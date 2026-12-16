@@ -30,6 +30,16 @@ rgbd_render_scale: 2
 max_rgbd_points: 400000
 render_structure_bands: 2
 static_render_min_coverage: 0.02
+surfel_fusion: 0
+surfel_voxel_size: 0.5
+surfel_sigma_min: 0.05
+surfel_sigma_span: 0.5
+surfel_min_points: 4.0
+surfel_robust_sigma: 0.5
+surfel_depth_tolerance: 0.75
+surfel_depth_sigma: 0.5
+surfel_structure_bands: 2
+surfel_min_coverage: 0.02
 min_effective_visits: 1.0
 appearance_weighting: 1
 appearance_floor: 0.05
