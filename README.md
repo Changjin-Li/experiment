@@ -198,17 +198,25 @@ training and evaluation code works unchanged. The pipeline caches VGGT
 depth/confidence/cameras per visit and saves static clouds plus a per-segment
 sidecar JSONL for inspection.
 
-Pilot validation on the 30 highest-frequency high-repeat segments (12 valid
-visits, 54 prototypes, 817 navtest memory scenes) used all 12 visits per segment
-instead of the base cap of 3; mean effective visit count was 9.04 with mean 3D
-static mass 0.689. On the same 817 scenes the 3D-consensus memory improved over
-the base fused memory on all three video metrics:
+The full trainval memory bank was rebuilt with the updated configuration:
+49,396 visits and 14,600 prototypes (previously 40,210 visits and 11,942
+prototypes). Pilot validation processed 30 high-repeat segments from this bank:
+mean 20.97 visits reconstructed per segment (range 13-24), 83 prototypes with
+prototype-member filtering (mean 9.72 matched members), mean voxel threshold
+5.5 supporting visits, and mean fusion confidence 0.7635.
 
-- PSNR `+0.013705` (SE `0.008508`, 431/372/14 wins/losses/ties)
-- SSIM `+0.000247` (SE `0.000190`, 408/395/14)
-- LPIPS `-0.000362` (SE `0.000315`, 428/375/14)
+On a 273-scene subset of the same pilot scenes (269 with an active memory
+match), the rebuilt base memory already improved over the video baseline
+(PSNR `19.1828 → 19.4910`, SSIM `0.54569 → 0.55188`, LPIPS
+`0.28958 → 0.27382`). The 3D-consensus memory remained slightly below the
+rebuilt base fused memory on this subset:
 
-Results and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and
+- PSNR: `-0.003634` (SE `0.004301`, 128/113/32 wins/losses/ties)
+- SSIM: `-0.000176` (SE `0.000108`, 123/118/32)
+- LPIPS: `+0.000341` (SE `0.000168`, 112/129/32)
+
+The rebuilt memory bank is at `outputs/memory/trainval/`; validation results
+and sidecars are under `outputs/evaluation/navtest_video_3d_pilot/` and
 `outputs/memory/trainval_3d_pilot/`.
 
 ## Official SimWAM evaluation
