@@ -180,6 +180,7 @@ class SpectralMemoryAdapter(nn.Module):
         retime: Optional[torch.Tensor] = None,
         retime_frames: int = 9,
         frame_confidence: Optional[torch.Tensor] = None,
+        memory_reliability: Optional[torch.Tensor] = None,
     ) -> dict[str, torch.Tensor]:
         """Return memory prior, band gains, initialization weight and correction."""
         if memory.ndim != 5:
@@ -200,6 +201,23 @@ class SpectralMemoryAdapter(nn.Module):
                 f"context shape {tuple(context.shape)} incompatible with "
                 f"batch={batch} dim={self.context_dim}"
             )
+        reliability = None
+        if memory_reliability is not None:
+            reliability = memory_reliability.float()
+            if reliability.ndim == 3:
+                reliability = reliability.unsqueeze(0)
+            if reliability.shape[0] == 1 and batch > 1:
+                reliability = reliability.expand(batch, -1, -1, -1)
+            if reliability.shape[1:] != (frames, height, width):
+                raise ValueError(
+                    f"memory reliability shape {tuple(reliability.shape)} "
+                    f"incompatible with latent ({frames}, {height}, {width})"
+                )
+            if retime is not None:
+                reliability = retime_latent(
+                    reliability.unsqueeze(1), retime, retime_frames
+                ).squeeze(1)
+            reliability = reliability.clamp(0.0, 1.0)
         if retime is not None:
             memory = retime_latent(memory, retime, retime_frames)
         anchored = memory + (current - memory[:, :, 0:1])
@@ -244,6 +262,7 @@ class SpectralMemoryAdapter(nn.Module):
             "band_gains": gains,
             "beta": beta,
             "sigma0": 1.0 - beta,
+            "memory_reliability": reliability,
         }
 
     def make_initial_state(
@@ -252,8 +271,20 @@ class SpectralMemoryAdapter(nn.Module):
         noise: torch.Tensor,
         beta: torch.Tensor,
         current: torch.Tensor,
+        reliability: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Return ``x_{sigma_0} = beta * prior + (1 - beta) * noise``."""
         weight = beta.view(-1, 1, 1, 1, 1)
+        if reliability is not None:
+            rel = reliability.to(
+                device=memory_prior.device, dtype=torch.float32
+            )
+            if rel.ndim == 3:
+                rel = rel.unsqueeze(0)
+            if rel.shape[0] == 1 and weight.shape[0] > 1:
+                rel = rel.expand(weight.shape[0], -1, -1, -1)
+            weight = weight * rel.view(
+                rel.shape[0], 1, rel.shape[1], rel.shape[2], rel.shape[3]
+            )
         state = weight * memory_prior.float() + (1.0 - weight) * noise.float()
         return torch.cat([current.float(), state[:, :, 1:]], dim=2)

@@ -64,6 +64,7 @@ from dcrm.memory3d.rgbd import (
     resize_frames_bilinear,
     sample_static_point_colors,
 )
+from dcrm.memory3d.static_memory import compose_static_memory
 from dcrm.memory3d.surfel import (
     build_segment_surfels,
     fuse_surfels_for_prototype,
@@ -355,7 +356,7 @@ def _process_segment(
     latent_frames = int(latent_shape[1])
     latent_h = int(latent_shape[2])
     latent_w = int(latent_shape[3])
-    if bool(args.visibility_consensus):
+    if bool(args.visibility_consensus) or bool(args.static_memory):
         visit_frames = [
             visit_camera_frames(
                 item["visit"]["window_entries"],
@@ -385,6 +386,8 @@ def _process_segment(
             grid_scale=int(args.visibility_grid_scale),
         )
         record["visibility_consensus"] = {"applied": True}
+        if bool(args.static_memory):
+            record["visibility_consensus"]["required_by"] = "static_memory"
     else:
         consensus = build_voxel_consensus(
             [item["canonical_points"] for item in visit_recons],
@@ -428,10 +431,16 @@ def _process_segment(
     point_supports = [item["support"] for item in visit_recons]
     point_weights = consensus.get("point_static_weight")
     surfels = None
-    if bool(args.surfel_fusion):
+    if bool(args.surfel_fusion) or bool(args.static_memory):
+        surfel_weights = (
+            consensus.get("point_static_weight")
+            if bool(args.static_memory)
+            else None
+        )
         surfels = build_segment_surfels(
             visit_recons,
             visit_latents,
+            point_weights=surfel_weights,
             voxel_size=float(args.surfel_voxel_size),
             sigma_min=float(args.surfel_sigma_min),
             sigma_span=float(args.surfel_sigma_span),
@@ -566,7 +575,7 @@ def _process_segment(
             appearance = np.ones(len(visit_latents), dtype=np.float32)
         selected_indices = list(range(len(visit_latents)))
         members = prototype.get("members") or []
-        if members:
+        if members and bool(args.fusion_member_filter):
             member_keys = {
                 (str(member.get("log", "")), str(member.get("token", "")))
                 for member in members
@@ -605,12 +614,15 @@ def _process_segment(
         view_alignment_stats = {"applied": False}
         static_render_stats = {"applied": False}
         surfel_stats = {"applied": False}
+        static_memory_stats = {"applied": False}
         attention_stats = {"applied": False}
+        fused_reliability = None
         prototype_camera = None
         if (
             bool(args.view_alignment)
             or bool(args.static_render)
             or bool(args.surfel_fusion)
+            or bool(args.static_memory)
         ):
             prototype_camera = resolve_prototype_camera(
                 prototype,
@@ -623,7 +635,7 @@ def _process_segment(
             )
         surfel_applied = False
         if (
-            bool(args.surfel_fusion)
+            (bool(args.surfel_fusion) or bool(args.static_memory))
             and surfels is not None
             and prototype_camera is not None
         ):
@@ -652,39 +664,95 @@ def _process_segment(
                 surfel_confidence = surfel_render["confidence"]
                 surfel_coverage = float((surfel_confidence > 0.05).mean())
                 if surfel_coverage > float(args.surfel_min_coverage):
-                    fused = fuse_prototype_with_structure(
-                        prototype_latent,
-                        surfel_render["latent"],
-                        bands=4,
-                        structure_bands=int(args.surfel_structure_bands),
-                        structure_weight=float(memory_config.structure_weight),
-                        confidence_map=surfel_confidence,
-                        band_decay=float(memory_config.structure_band_decay),
-                    )
-                    diagnostics = {
-                        "visits": int(len(selected_indices)),
-                        "mean_confidence": round(
-                            float(surfel_confidence.mean()), 6
-                        ),
-                        "mean_static_mass": round(
-                            float(surfel_render["stats"]["mean_support"]), 6
-                        ),
-                        "static_fraction": round(surfel_coverage, 6),
-                        "signal_scale": round(
-                            float(np.mean(fused.astype(np.float64) ** 2)), 6
-                        ),
-                    }
-                    diagnostics["cluster_members_available"] = bool(members)
-                    diagnostics["cluster_members_matched"] = len(
-                        selected_indices
-                    )
-                    diagnostics["view_alignment"] = view_alignment_stats
-                    surfel_applied = True
-                    surfel_stats = {
-                        "applied": True,
-                        **surfel_render["stats"],
-                        "voxel_size": float(args.surfel_voxel_size),
-                    }
+                    if bool(args.static_memory):
+                        composed = compose_static_memory(
+                            prototype_latent,
+                            surfel_render["latent"],
+                            surfel_confidence,
+                            reliability_target=float(
+                                args.static_memory_reliability_target
+                            ),
+                            replacement_weight=float(
+                                args.static_memory_replacement_weight
+                            ),
+                        )
+                        fused = composed["latent"]
+                        fused_reliability = composed["reliability"]
+                        diagnostics = {
+                            "visits": int(len(selected_indices)),
+                            "mean_confidence": round(
+                                composed["mean_reliability"], 6
+                            ),
+                            "mean_static_mass": round(
+                                float(surfel_render["stats"]["mean_support"]), 6
+                            ),
+                            "static_fraction": round(
+                                composed["coverage"], 6
+                            ),
+                            "signal_scale": round(
+                                float(np.mean(fused.astype(np.float64) ** 2)), 6
+                            ),
+                        }
+                        diagnostics["cluster_members_available"] = bool(
+                            members
+                        )
+                        diagnostics["cluster_members_matched"] = len(
+                            selected_indices
+                        )
+                        diagnostics["view_alignment"] = view_alignment_stats
+                        surfel_applied = True
+                        static_memory_stats = {
+                            "applied": True,
+                            "mode": "visibility_surfel_static_memory",
+                            "reliability_target": float(
+                                args.static_memory_reliability_target
+                            ),
+                            "replacement_weight": float(
+                                args.static_memory_replacement_weight
+                            ),
+                            "latent_coverage": round(
+                                composed["coverage"], 4
+                            ),
+                            "mean_reliability": round(
+                                composed["mean_reliability"], 4
+                            ),
+                            **surfel_render["stats"],
+                            "voxel_size": float(args.surfel_voxel_size),
+                        }
+                    elif bool(args.surfel_fusion):
+                        fused = fuse_prototype_with_structure(
+                            prototype_latent,
+                            surfel_render["latent"],
+                            bands=4,
+                            structure_bands=int(args.surfel_structure_bands),
+                            structure_weight=float(memory_config.structure_weight),
+                            confidence_map=surfel_confidence,
+                            band_decay=float(memory_config.structure_band_decay),
+                        )
+                        diagnostics = {
+                            "visits": int(len(selected_indices)),
+                            "mean_confidence": round(
+                                float(surfel_confidence.mean()), 6
+                            ),
+                            "mean_static_mass": round(
+                                float(surfel_render["stats"]["mean_support"]), 6
+                            ),
+                            "static_fraction": round(surfel_coverage, 6),
+                            "signal_scale": round(
+                                float(np.mean(fused.astype(np.float64) ** 2)), 6
+                            ),
+                        }
+                        diagnostics["cluster_members_available"] = bool(members)
+                        diagnostics["cluster_members_matched"] = len(
+                            selected_indices
+                        )
+                        diagnostics["view_alignment"] = view_alignment_stats
+                        surfel_applied = True
+                        surfel_stats = {
+                            "applied": True,
+                            **surfel_render["stats"],
+                            "voxel_size": float(args.surfel_voxel_size),
+                        }
         static_render_applied = False
         if (
             not surfel_applied
@@ -946,11 +1014,15 @@ def _process_segment(
                 diagnostics["view_alignment"] = view_alignment_stats
         diagnostics["static_render"] = static_render_stats
         diagnostics["surfel_fusion"] = surfel_stats
+        diagnostics["static_memory"] = static_memory_stats
         diagnostics["attention_fusion"] = attention_stats
         fused_name = fusion_cache_name(clip_path, memory_config)
         fused_path = os.path.join(out_root, "fused_clips", fused_name)
         os.makedirs(os.path.dirname(fused_path), exist_ok=True)
-        np.savez(fused_path, latents=fused.astype(np.float16))
+        fused_payload = {"latents": fused.astype(np.float16)}
+        if fused_reliability is not None:
+            fused_payload["reliability"] = fused_reliability.astype(np.float16)
+        np.savez(fused_path, **fused_payload)
         diagnostics_out = {
             "clip_path": clip_path,
             "fused_path": fused_path,
@@ -1007,6 +1079,7 @@ def main() -> None:
     parser.add_argument("--robust-tau", type=float, default=4.0)
     parser.add_argument("--fusion-variance-tau", type=float, default=4.0)
     parser.add_argument("--fusion-structure-bands", type=int, default=2)
+    parser.add_argument("--fusion-member-filter", type=int, default=1)
     parser.add_argument("--view-alignment", type=int, default=0)
     parser.add_argument("--alignment-scale", type=int, default=2)
     parser.add_argument("--max-dense-static-points", type=int, default=400000)
@@ -1034,6 +1107,13 @@ def main() -> None:
     parser.add_argument("--visibility-consistency-sigma", type=float, default=0.75)
     parser.add_argument("--visibility-observation-sigma", type=float, default=0.75)
     parser.add_argument("--visibility-grid-scale", type=int, default=4)
+    parser.add_argument("--static-memory", type=int, default=0)
+    parser.add_argument(
+        "--static-memory-reliability-target", type=float, default=0.5
+    )
+    parser.add_argument(
+        "--static-memory-replacement-weight", type=float, default=1.0
+    )
     parser.add_argument("--attention-fusion", type=int, default=0)
     parser.add_argument(
         "--attention-checkpoint",

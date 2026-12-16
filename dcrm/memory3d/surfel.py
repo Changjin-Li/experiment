@@ -41,6 +41,7 @@ def build_visit_surfels(
     visit_latent: np.ndarray,
     visit_index: int,
     *,
+    point_weight: np.ndarray | None = None,
     sigma_min: float = 0.05,
     sigma_span: float = 0.5,
     min_points_per_surfel: float = 4.0,
@@ -84,11 +85,31 @@ def build_visit_surfels(
     confidences = np.clip(
         np.asarray(reconstruction.point_conf, dtype=np.float64), 0.05, 1.0
     )
+    static_weights = (
+        np.ones(len(points), dtype=np.float64)
+        if point_weight is None
+        else np.clip(np.asarray(point_weight, dtype=np.float64), 0.0, 1.0)
+    )
+    active = static_weights > 1e-6
+    if not np.any(active):
+        return {
+            "positions": np.zeros((0, 3), dtype=np.float32),
+            "variance": np.zeros((0,), dtype=np.float32),
+            "quality": np.zeros((0,), dtype=np.float32),
+            "features": np.zeros((0, channels), dtype=np.float32),
+            "visit_index": np.zeros((0,), dtype=np.int64),
+            "voxel_ids": np.zeros((0,), dtype=np.int64),
+        }
+    points = points[active]
+    cell_ids = cell_ids[active]
+    confidences = confidences[active]
+    static_weights = static_weights[active]
+    combined = np.maximum(confidences * static_weights, 1e-8)
     unique_cells, inverse = np.unique(cell_ids, return_inverse=True)
     inverse = inverse.reshape(-1)
     count = np.bincount(inverse, minlength=len(unique_cells)).astype(np.float64)
     weight_sum = np.bincount(
-        inverse, weights=confidences, minlength=len(unique_cells)
+        inverse, weights=combined, minlength=len(unique_cells)
     )
     weight_sum = np.maximum(weight_sum, 1e-8)
     means = np.zeros((len(unique_cells), 3), dtype=np.float64)
@@ -97,12 +118,12 @@ def build_visit_surfels(
         values = points[:, axis]
         means[:, axis] = np.bincount(
             inverse,
-            weights=values * confidences,
+            weights=values * combined,
             minlength=len(unique_cells),
         ) / weight_sum
         second[:, axis] = np.bincount(
             inverse,
-            weights=(values**2) * confidences,
+            weights=(values**2) * combined,
             minlength=len(unique_cells),
         ) / weight_sum
     spatial_var = np.mean(
@@ -111,10 +132,23 @@ def build_visit_surfels(
     mean_conf = np.clip(
         np.bincount(
             inverse,
-            weights=confidences * confidences,
+            weights=combined * confidences,
             minlength=len(unique_cells),
         )
         / weight_sum,
+        0.0,
+        1.0,
+    )
+    mean_static = np.clip(
+        np.bincount(
+            inverse,
+            weights=confidences * static_weights,
+            minlength=len(unique_cells),
+        )
+        / np.maximum(
+            np.bincount(inverse, weights=confidences, minlength=len(unique_cells)),
+            1e-8,
+        ),
         0.0,
         1.0,
     )
@@ -124,6 +158,7 @@ def build_visit_surfels(
     ).astype(np.float32)
     quality = (
         mean_conf
+        * mean_static
         * np.clip(count / max(float(min_points_per_surfel), 1.0), 0.25, 1.0)
     ).astype(np.float32)
     features = latent.reshape(channels, -1)[:, unique_cells].T.astype(np.float32)
@@ -143,6 +178,7 @@ def build_segment_surfels(
     visit_recons: list[dict],
     visit_latents: list[np.ndarray],
     *,
+    point_weights: Sequence[np.ndarray] | None = None,
     voxel_size: float = 0.5,
     sigma_min: float = 0.05,
     sigma_span: float = 0.5,
@@ -151,11 +187,15 @@ def build_segment_surfels(
     """Build and voxel-index surfels for all reconstructed visits of a segment."""
     parts = []
     for visit_index, (item, latent) in enumerate(zip(visit_recons, visit_latents)):
+        weight = (
+            None if point_weights is None else point_weights[visit_index]
+        )
         part = build_visit_surfels(
             item["reconstruction"],
             item["canonical_points"],
             latent,
             visit_index,
+            point_weight=weight,
             sigma_min=sigma_min,
             sigma_span=sigma_span,
             min_points_per_surfel=min_points_per_surfel,

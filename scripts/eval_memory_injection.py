@@ -240,6 +240,7 @@ def main() -> None:
     parser.add_argument("--structure-consistency-tau", type=float, default=4.0)
     parser.add_argument("--paired-base", type=int, default=1)
     parser.add_argument("--adapter-beta-max", type=float, default=-1.0)
+    parser.add_argument("--use-memory-reliability", type=int, default=1)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -434,6 +435,7 @@ def main() -> None:
         prototype_segment_keys[clip_path] = plan["result"].get("segment_key")
     fused_cache_paths = {}
     prototype_latents = {}
+    prototype_reliabilities = {}
     for clip_path in unique_prototypes:
         fused_path = os.path.normpath(
             os.path.join(
@@ -446,6 +448,10 @@ def main() -> None:
                 prototype_latents[clip_path] = np.asarray(
                     data["latents"], dtype=np.float32
                 )
+                if "reliability" in data.files:
+                    prototype_reliabilities[clip_path] = np.asarray(
+                        data["reliability"], dtype=np.float32
+                    )
     cache_hits = len(prototype_latents)
     task_paths: dict[tuple[str, ...], list[str]] = {}
     for clip_path, prototype in unique_prototypes.items():
@@ -562,6 +568,7 @@ def main() -> None:
         latent_width = int(first_batch.shape[4])
         latent_shape = (1, latent_channels, 3, latent_height, latent_width)
         memory_tensors = []
+        memory_reliabilities = []
         noise_tensors = []
         contexts = []
         retimes = []
@@ -595,6 +602,38 @@ def main() -> None:
                     f"prototype latent shape {tuple(memory_tensor.shape)} != {expected_shape}"
                 )
             memory_tensors.append(memory_tensor)
+            reliability_np = prototype_reliabilities.get(
+                plan["prototype"]["clip_path"]
+            )
+            if bool(args.use_memory_reliability) and reliability_np is not None:
+                expected_reliability = (
+                    adapter_config.latent_frames,
+                    latent_height,
+                    latent_width,
+                )
+                if tuple(reliability_np.shape) != expected_reliability:
+                    raise ValueError(
+                        f"prototype reliability shape {tuple(reliability_np.shape)} "
+                        f"!= {expected_reliability}"
+                    )
+                memory_reliabilities.append(
+                    torch.from_numpy(reliability_np)
+                    .unsqueeze(0)
+                    .to(device=device, dtype=torch.float32)
+                )
+            else:
+                memory_reliabilities.append(
+                    torch.ones(
+                        (
+                            1,
+                            adapter_config.latent_frames,
+                            latent_height,
+                            latent_width,
+                        ),
+                        device=device,
+                        dtype=torch.float32,
+                    )
+                )
             noise_tensors.append(noise)
             contexts.append(
                 torch.tensor(
@@ -637,6 +676,7 @@ def main() -> None:
         if all(item is not None for item in retimes):
             batch_retime = torch.stack(retimes, dim=0)
         batch_proprio = torch.tensor(proprio_rows, dtype=torch.float32, device=device)
+        batch_reliability = torch.cat(memory_reliabilities, dim=0)
         context_b, mask_b = model._append_proprio_to_context(
             text_context.expand(len(memory_tensors), -1, -1),
             text_mask.expand(len(memory_tensors), -1),
@@ -656,6 +696,11 @@ def main() -> None:
                 retime=batch_retime,
                 retime_frames=memory_config.frames,
                 frame_confidence=batch_conf,
+                memory_reliability=(
+                    batch_reliability
+                    if bool(args.use_memory_reliability)
+                    else None
+                ),
                 use_guidance=bool(args.guidance_enabled),
                 sigma_stop=float(args.sigma_stop),
             )

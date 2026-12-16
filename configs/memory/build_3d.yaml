@@ -21,6 +21,7 @@ unobserved_weight: 0.5
 robust_tau: 4.0
 fusion_variance_tau: 4.0
 fusion_structure_bands: 2
+fusion_member_filter: 1
 view_alignment: 0
 alignment_scale: 2
 max_dense_static_points: 400000
@@ -48,6 +49,9 @@ visibility_max_conflict_fraction: 0.5
 visibility_consistency_sigma: 0.75
 visibility_observation_sigma: 0.75
 visibility_grid_scale: 4
+static_memory: 0
+static_memory_reliability_target: 0.5
+static_memory_replacement_weight: 1.0
 attention_fusion: 0
 attention_checkpoint: outputs/injection/train_3d_attention/attention.pt
 export_attention_dir: ""

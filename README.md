@@ -217,7 +217,17 @@ High-repeat construction improvements on top of the first prototype:
   scalars to mix visit structures and estimate confidence, and is trained
   self-supervised with leave-one-visit-out reconstruction by
   `scripts/train_attention_fusion.py` using samples exported from the 3D
-  pipeline (`export_attention_dir`).
+  pipeline (`export_attention_dir`);
+- `dcrm.memory3d.static_memory` implements static-scene memory extraction
+  (`static_memory: 1`, experimental and disabled by default): visibility
+  consensus zeroes dynamic/conflicting VGGT points before surfel aggregation,
+  static surfels are fused in the shared canonical 3D frame (aligning residual
+  lateral/yaw offsets between visits) and rendered into the prototype camera
+  view, and the rendered latent replaces only geometrically supported cells of
+  the prototype while producing a per-cell static reliability map. The fused
+  clip stores this reliability map, and `eval_memory_injection.py` passes it
+  into the adapter so both the initialization weight `beta * reliability` and
+  the spectral guidance are suppressed where no static memory exists.
 
 ```bash
 # high-repeat segments -> fused clips mirroring the original memory index

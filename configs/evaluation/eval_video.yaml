@@ -25,3 +25,4 @@ structure_variance_tau: 4.0
 structure_consistency_tau: 4.0
 paired_base: 0
 adapter_beta_max: 0.2
+use_memory_reliability: 1

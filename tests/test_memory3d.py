@@ -24,6 +24,7 @@ from dcrm.memory3d.alignment import (
     warp_visit_to_prototype_view,
 )
 from dcrm.memory3d.reconstruction import VisitReconstruction, choose_sampled_slots
+from dcrm.memory3d.static_memory import compose_static_memory
 from dcrm.memory3d.surfel import (
     build_segment_surfels,
     build_visit_surfels,
@@ -574,6 +575,64 @@ def test_visibility_consensus_does_not_penalize_occlusion():
     plane_count = len(plane)
     assert np.all(consensus["point_static_weight"][0][:plane_count] > 0.0)
     assert np.all(consensus["point_static_weight"][2] == 0.0)
+
+
+def test_build_visit_surfels_filters_dynamic_points_with_static_weight():
+    latent = np.zeros((2, 3, 4, 6), dtype=np.float32)
+    latent[0, 2, 1, 3] = 7.0
+    latent[1, 2, 1, 3] = -3.0
+    points = np.asarray(
+        [
+            [1.0, 0.0, 10.0],
+            [1.2, 0.0, 10.2],
+            [50.0, 0.0, 5.0],
+        ],
+        dtype=np.float32,
+    )
+    reconstruction = VisitReconstruction(
+        points=points,
+        point_conf=np.asarray([0.9, 0.8, 0.9], dtype=np.float32),
+        frame_slots=np.asarray([2, 2, 2], dtype=np.int64),
+        pixel_y=np.asarray([4, 4, 4], dtype=np.int64),
+        pixel_x=np.asarray([8, 8, 8], dtype=np.int64),
+        sampled_positions=[0, 4, 8],
+        frame_window_indices=[0, 4, 8],
+        image_shape=(16, 16),
+        total_frames=9,
+        depth_scale=1.0,
+    )
+    surfels = build_visit_surfels(
+        reconstruction,
+        points,
+        latent,
+        visit_index=0,
+        point_weight=np.asarray([1.0, 1.0, 0.0], dtype=np.float32),
+    )
+    assert len(surfels["positions"]) == 1
+    assert surfels["positions"][0][0] < 2.0
+    assert surfels["quality"][0] > 0.0
+
+
+def test_static_memory_replaces_only_reliable_cells():
+    prototype = np.zeros((2, 1, 2, 2), dtype=np.float32)
+    rendered = np.ones((2, 1, 2, 2), dtype=np.float32)
+    confidence = np.asarray(
+        [[[0.5, 0.0], [0.25, 1.0]]], dtype=np.float32
+    )
+    composed = compose_static_memory(
+        prototype,
+        rendered,
+        confidence,
+        reliability_target=0.5,
+        replacement_weight=1.0,
+    )
+    reliability = composed["reliability"]
+    assert np.allclose(
+        reliability, [[[1.0, 0.0], [0.5, 1.0]]], atol=1e-6
+    )
+    assert np.allclose(
+        composed["latent"][0, 0], [[1.0, 0.0], [0.5, 1.0]], atol=1e-6
+    )
 
 
 def test_attention_low_frequency_matches_numpy_structure():

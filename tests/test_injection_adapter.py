@@ -117,6 +117,37 @@ def test_adapter_shapes_gating_and_initial_state():
     assert all(torch.isfinite(gradient).all() for gradient in gradients)
 
 
+def test_memory_reliability_gates_initial_state_and_prior():
+    torch.manual_seed(0)
+    adapter = _adapter()
+    memory = torch.randn(1, 4, 3, 8, 12)
+    current = torch.randn(1, 4, 1, 8, 12)
+    context = torch.randn(1, 9)
+    noise = torch.randn_like(memory)
+    reliability = torch.zeros(1, 3, 8, 12)
+    reliability[:, 1:] = 0.5
+    out = adapter(
+        memory,
+        current,
+        context,
+        memory_reliability=reliability,
+    )
+    assert out["memory_reliability"] is not None
+    state = adapter.make_initial_state(
+        out["memory_prior"],
+        noise,
+        out["beta"],
+        current,
+        reliability=out["memory_reliability"],
+    )
+    assert torch.allclose(state[:, :, 0:1], current)
+    expected_weight = out["beta"].view(1, 1, 1, 1, 1) * reliability[:, None]
+    expected = expected_weight * out["memory_prior"] + (
+        1.0 - expected_weight
+    ) * noise
+    assert torch.allclose(state[:, :, 1:], expected[:, :, 1:])
+
+
 def test_guidance_is_gated_by_beta():
     torch.manual_seed(0)
     adapter = SpectralMemoryAdapter(

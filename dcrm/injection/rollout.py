@@ -148,6 +148,7 @@ def memory_conditioned_rollout(
     retime: Optional[torch.Tensor] = None,
     retime_frames: int = 9,
     frame_confidence: Optional[torch.Tensor] = None,
+    memory_reliability: Optional[torch.Tensor] = None,
     use_guidance: bool = True,
     sigma_stop: float = 0.0,
     velocity_fn: Optional[Callable[[torch.Tensor, torch.Tensor], torch.Tensor]] = None,
@@ -161,12 +162,19 @@ def memory_conditioned_rollout(
         retime=retime,
         retime_frames=retime_frames,
         frame_confidence=frame_confidence,
+        memory_reliability=memory_reliability,
     )
     memory_prior = encoded["memory_prior"]
     band_gains = encoded["band_gains"]
     beta = encoded["beta"]
+    reliability = encoded.get("memory_reliability")
+    reliability_map = None
+    if reliability is not None:
+        reliability_map = reliability.to(
+            device=noise.device, dtype=torch.float32
+        ).unsqueeze(1)
     initial_state = adapter.make_initial_state(
-        memory_prior, noise, beta, current
+        memory_prior, noise, beta, current, reliability=reliability
     ).to(dtype)
     start_sigma = encoded["sigma0"].to(device=noise.device, dtype=torch.float32)
     masks = radial_band_masks(
@@ -187,6 +195,8 @@ def memory_conditioned_rollout(
         sigma_view = sigma_after.to(latents.dtype).view(-1, 1, 1, 1, 1)
         target = (1.0 - sigma_view) * prior_cast + sigma_view * noise_cast
         difference = (target - latents).float()
+        if reliability_map is not None:
+            difference = difference * reliability_map.to(difference.dtype)
         filtered = apply_band_filter(difference, effective_gains, masks=masks)
         filtered = filtered.to(latents.dtype)
         active_view = active.view(-1, 1, 1, 1, 1)
