@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -333,3 +334,111 @@ def test_memory_conditioned_rollout_pins_frame_zero_and_trains_beta():
     loss.backward()
     assert adapter.beta_head.weight.grad is not None
     assert torch.isfinite(adapter.beta_head.weight.grad).all()
+
+
+def test_refiner_feature_construction_and_shapes():
+    from dcrm.injection.action_refiner import (
+        FEATURE_DIM,
+        METADATA_DIM,
+        build_metadata_features,
+        build_refiner_features,
+        memory_latent_features,
+    )
+
+    latents = np.random.default_rng(0).normal(size=(48, 3, 24, 42)).astype(np.float16)
+    reliability = np.clip(
+        np.random.default_rng(1).normal(0.5, 0.2, size=(3, 24, 42)), 0.0, 1.0
+    ).astype(np.float16)
+    retime = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    latent_features = memory_latent_features(
+        latents, reliability, retime=retime, retime_frames=9
+    )
+    assert latent_features.shape == (1, FEATURE_DIM - METADATA_DIM)
+    assert torch.isfinite(latent_features).all()
+    confidence = {
+        "retrieval_score": 0.6,
+        "geometry_score": 0.8,
+        "segment_reliability": 0.7,
+        "progress_confidence": 0.5,
+        "n_valid_visits": 4,
+        "appearance_score": 0.9,
+        "dpos": 0.2,
+        "dyaw": 0.01,
+        "speed_ratio": 1.1,
+    }
+    geometry = {
+        "progress": [0.0, 3.0],
+        "x_std": [0.2, 0.2],
+        "z_std": [0.4, 0.4],
+        "yaw_std": [0.02, 0.02],
+        "speed_median": [8.0, 8.0],
+        "speed_q10": [7.0, 7.0],
+        "speed_q90": [9.0, 9.0],
+        "curvature_mean": [0.01, 0.01],
+        "consistency": [0.8, 0.8],
+        "confidence": [0.7, 0.7],
+    }
+    entry = {"ego": [8.0, 0.1, 0.2, -0.1], "cmd": [0, 1, 0, 0]}
+    sidecar = {
+        "mean_reliability": 0.6,
+        "latent_coverage": 0.8,
+        "static_fraction": 0.5,
+        "signal_scale": 0.4,
+        "applied": True,
+    }
+    metadata = build_metadata_features(
+        confidence=confidence,
+        geometry=geometry,
+        entry=entry,
+        sidecar_stats=sidecar,
+    )
+    assert metadata.shape == (METADATA_DIM,)
+    features = build_refiner_features(
+        latents,
+        reliability,
+        retime=retime,
+        retime_frames=9,
+        confidence=confidence,
+        geometry=geometry,
+        entry=entry,
+        sidecar_stats=sidecar,
+    )
+    assert features.shape == (1, FEATURE_DIM)
+    assert torch.isfinite(features).all()
+
+
+def test_action_refiner_forward_loss_and_checkpoint(tmp_path):
+    from dcrm.injection.action_refiner import (
+        FEATURE_DIM,
+        CrossModalActionRefiner,
+        action_refiner_loss,
+        load_action_refiner,
+        save_action_refiner,
+    )
+
+    torch.manual_seed(0)
+    model = CrossModalActionRefiner(feature_dim=FEATURE_DIM, hidden=32, dropout=0.0)
+    features = torch.randn(2, FEATURE_DIM)
+    prior = torch.randn(2, 8, 3)
+    weights = torch.ones(2, 8)
+    out = model(features, prior, weights)
+    assert out["delta"].shape == (2, 8, 3)
+    assert out["log_var"].shape == (2, 8)
+    assert torch.allclose(out["delta"], torch.zeros_like(out["delta"]))
+    target = torch.randn(2, 8, 3)
+    scale = torch.ones(2)
+    loss, metrics = action_refiner_loss(out, prior, target, scale)
+    assert set(metrics) == {"loss", "nll", "ade", "fde", "heading"}
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)
+    model.set_feature_normalization(torch.zeros(FEATURE_DIM), torch.ones(FEATURE_DIM))
+    path = tmp_path / "adapter.pt"
+    config = {"feature_dim": FEATURE_DIM, "horizon": 8, "action_dim": 3, "hidden": 32, "dropout": 0.0}
+    save_action_refiner(str(path), model, config)
+    loaded, loaded_config = load_action_refiner(str(path), device="cpu")
+    assert loaded_config["feature_dim"] == FEATURE_DIM
+    with torch.no_grad():
+        out_model = model(features, prior, weights)["delta"]
+        out_loaded = loaded(features, prior, weights)["delta"]
+    assert torch.allclose(out_model, out_loaded, atol=1e-5)

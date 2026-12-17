@@ -294,6 +294,7 @@ def load_static_memory_quality(memory_root: str) -> dict[str, dict]:
                     "static_fraction": float(prototype.get("static_fraction", 0.0)),
                     "signal_scale": float(prototype.get("signal_scale", 0.0)),
                     "applied": bool(static.get("applied", False)),
+                    "fused_path": str(prototype.get("fused_path", "")),
                 }
     return quality
 

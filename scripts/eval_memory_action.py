@@ -34,6 +34,7 @@ from dcrm.injection.action_memory import (
     memory_action_prior_uncertainty,
     normalize_action_poses,
     scene_injection_gate,
+    static_memory_quality,
 )
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
 from dcrm.paths import (
@@ -158,6 +159,9 @@ def main() -> None:
     )
     parser.add_argument("--guidance-weight", type=float, default=0.0)
     parser.add_argument("--guidance-stop-sigma", type=float, default=0.0)
+    parser.add_argument("--action-refiner", default="")
+    parser.add_argument("--refiner-blend", type=float, default=1.0)
+    parser.add_argument("--refiner-uncertainty-gate", type=int, default=1)
     parser.add_argument("--horizon", type=int, default=8)
     parser.add_argument("--frame-dt", type=float, default=0.5)
     parser.add_argument("--active-stride", type=int, default=1)
@@ -187,6 +191,27 @@ def main() -> None:
     memory_root = os.path.dirname(os.path.abspath(memory_path))
     sidecar_quality = load_static_memory_quality(memory_root)
 
+    refiner = None
+    refiner_config = {}
+    if args.action_refiner:
+        import torch
+        from dcrm.injection.action_refiner import (
+            build_refiner_features,
+            load_action_refiner,
+            resolve_fused_clip_path,
+        )
+
+        refiner, refiner_config = load_action_refiner(args.action_refiner, device="cpu")
+        log(
+            f"action_refiner={args.action_refiner} "
+            f"params={sum(parameter.numel() for parameter in refiner.parameters())} "
+            f"feature_dim={refiner_config.get('feature_dim')}"
+        )
+    else:
+        torch = None
+        build_refiner_features = None
+        resolve_fused_clip_path = None
+
     log(
         f"memory={memory_path} index={index_path} base={base_actions} out={out_dir} "
         f"sidecar_prototypes={len(sidecar_quality)}"
@@ -205,6 +230,9 @@ def main() -> None:
 
     plans = {}
     counts = {"abstain": 0, "no_prior": 0, "missing_entry": 0}
+    refiner_counts = {"used": 0, "missing_fused": 0, "error": 0}
+    refiner_delta_means = []
+    refiner_weight_means = []
     for token in base_tokens:
         found = entries_by_token.get(token)
         if found is None:
@@ -273,8 +301,88 @@ def main() -> None:
                 np.clip(float(confidence.get("segment_reliability", 0.0)), 0.0, 1.0)
             )
         beta = max(beta, float(args.beta_min))
+        prior_norm = normalize_action_poses(prior)
+        refiner_stats = {}
+        if refiner is not None:
+            if "quality" in gate_stats:
+                refine_scale = float(gate_stats.get("quality", 1.0))
+            else:
+                _, quality_stats = scene_injection_gate(
+                    result,
+                    sidecar_quality,
+                    static_reference=args.static_reference,
+                    beta_floor=args.beta_floor,
+                )
+                refine_scale = float(quality_stats.get("quality", 1.0))
+            prototypes = result.get("prototypes", [])
+            clip_path = str(prototypes[0].get("clip_path", "")) if prototypes else ""
+            fused_path = resolve_fused_clip_path(
+                memory_root, clip_path, sidecar_quality.get(clip_path), memory_config
+            )
+            if fused_path is None:
+                refiner_counts["missing_fused"] += 1
+                refiner_stats = {"used": False, "reason": "missing_fused"}
+            else:
+                try:
+                    with np.load(fused_path) as data:
+                        latents = np.asarray(data["latents"], dtype=np.float32)
+                        reliability = (
+                            np.asarray(data["reliability"], dtype=np.float32)
+                            if "reliability" in data.files
+                            else None
+                        )
+                    _, effective_side = static_memory_quality(result, sidecar_quality)
+                    features = build_refiner_features(
+                        latents,
+                        reliability,
+                        retime=result.get("retime", []),
+                        retime_frames=memory_config.frames,
+                        confidence=confidence,
+                        geometry=result.get("geometry", {}),
+                        entry=entry,
+                        sidecar_stats=effective_side,
+                    )
+                    weight_array = np.asarray(
+                        prior_weights
+                        if prior_weights is not None
+                        else np.ones(int(args.horizon), dtype=np.float32),
+                        dtype=np.float32,
+                    )
+                    with torch.no_grad():
+                        refiner_out = refiner(
+                            features,
+                            torch.from_numpy(prior_norm).unsqueeze(0),
+                            torch.from_numpy(weight_array).unsqueeze(0),
+                        )
+                    delta = refiner_out["delta"][0].cpu().numpy()
+                    log_var = refiner_out["log_var"][0].cpu().numpy()
+                    prior_norm = (
+                        prior_norm
+                        + float(args.refiner_blend) * refine_scale * delta
+                    ).astype(np.float32)
+                    uncertainty_weight_mean = 1.0
+                    if bool(args.refiner_uncertainty_gate):
+                        precision = np.exp(-np.clip(log_var, -6.0, 4.0))
+                        max_precision = max(float(precision.max()), 1e-6)
+                        gate_weight = np.clip(precision / max_precision, 0.2, 1.0)
+                        prior_weights = np.clip(
+                            weight_array * (0.5 + 0.5 * gate_weight), 0.1, 1.0
+                        ).astype(np.float32)
+                        uncertainty_weight_mean = float(np.mean(gate_weight))
+                    refiner_counts["used"] += 1
+                    refiner_delta_means.append(float(np.mean(np.abs(delta))))
+                    refiner_weight_means.append(uncertainty_weight_mean)
+                    refiner_stats = {
+                        "used": True,
+                        "refine_scale": refine_scale,
+                        "delta_abs_mean": float(np.mean(np.abs(delta))),
+                        "uncertainty_weight_mean": uncertainty_weight_mean,
+                    }
+                except Exception as error:
+                    refiner_counts["error"] += 1
+                    refiner_stats = {"used": False, "reason": str(error)[:120]}
         plans[token] = {
-            "prior_norm": normalize_action_poses(prior),
+            "prior_norm": prior_norm,
             "beta": beta,
             "confidence": confidence,
             "prior_weights": (
@@ -282,6 +390,7 @@ def main() -> None:
             ),
             "gate_stats": gate_stats,
             "prior_diagnostics": prior_diagnostics,
+            "refiner_stats": refiner_stats,
         }
     if plans:
         betas = [float(plan["beta"]) for plan in plans.values()]
@@ -290,6 +399,12 @@ def main() -> None:
             f"beta_mean={float(np.mean(betas)):.4f} "
             f"beta_min={float(np.min(betas)):.4f} beta_max={float(np.max(betas)):.4f}"
         )
+        if refiner is not None:
+            log(
+                f"refiner counts={refiner_counts} "
+                f"delta_abs_mean={float(np.mean(refiner_delta_means)) if refiner_delta_means else 0.0:.5f} "
+                f"uncertainty_weight_mean={float(np.mean(refiner_weight_means)) if refiner_weight_means else 1.0:.4f}"
+            )
     else:
         log(f"memory plans={len(plans)} counts={counts}")
 
