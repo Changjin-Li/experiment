@@ -3,6 +3,7 @@ memory: outputs/memory/trainval_3d_ssm_active/memory_index.json
 index: outputs/clip_index_trainval.json
 out: outputs/injection/action_refiner
 cache: outputs/injection/action_refiner/trainval_features.npz
+baseline_actions: outputs/injection/action_trainval_baseline/pred_actions
 rebuild_cache: 0
 stride: 20
 min_retrieval_score: 0.2

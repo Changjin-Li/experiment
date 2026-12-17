@@ -35,7 +35,7 @@ from dcrm.injection.action_memory import (
 )
 from dcrm.injection.action_refiner import (
     FEATURE_DIM,
-    CrossModalActionRefiner,
+    BaseAnchoredActionRefiner,
     action_refiner_loss,
     build_metadata_features,
     denormalize_action_poses_torch,
@@ -333,14 +333,14 @@ def _extract_cache(args, memory_path: str, index_path: str, cache_path: str) -> 
     )
 
 
-def _trajectory_metrics(pred_norm: torch.Tensor, target_norm: torch.Tensor) -> dict[str, float]:
-    pred = denormalize_action_poses_torch(pred_norm.float())
-    target = denormalize_action_poses_torch(target_norm.float())
-    xy_diff = pred[..., :2] - target[..., :2]
+def _physical_metrics(
+    pred_phys: torch.Tensor, target_phys: torch.Tensor
+) -> dict[str, float]:
+    xy_diff = pred_phys[..., :2] - target_phys[..., :2]
     distance = torch.sqrt(xy_diff.pow(2).sum(dim=-1) + 1e-6)
     heading = torch.atan2(
-        torch.sin(pred[..., 2] - target[..., 2]),
-        torch.cos(pred[..., 2] - target[..., 2]),
+        torch.sin(pred_phys[..., 2] - target_phys[..., 2]),
+        torch.cos(pred_phys[..., 2] - target_phys[..., 2]),
     )
     return {
         "ade": float(distance.mean()),
@@ -349,9 +349,17 @@ def _trajectory_metrics(pred_norm: torch.Tensor, target_norm: torch.Tensor) -> d
     }
 
 
+def _trajectory_metrics(pred_norm: torch.Tensor, target_norm: torch.Tensor) -> dict[str, float]:
+    return _physical_metrics(
+        denormalize_action_poses_torch(pred_norm.float()),
+        denormalize_action_poses_torch(target_norm.float()),
+    )
+
+
 def _evaluate(
-    model: CrossModalActionRefiner,
+    model: BaseAnchoredActionRefiner,
     features: torch.Tensor,
+    base_norm: torch.Tensor,
     prior_norm: torch.Tensor,
     prior_weights: torch.Tensor,
     target_norm: torch.Tensor,
@@ -367,38 +375,72 @@ def _evaluate(
         for start in range(0, features.shape[0], batch_size):
             end = start + batch_size
             feat_b = features[start:end]
+            base_b = base_norm[start:end]
             prior_b = prior_norm[start:end]
             weights_b = prior_weights[start:end]
             target_b = target_norm[start:end]
             quality_b = quality[start:end]
-            out = model(feat_b, prior_b, weights_b)
-            _, metrics = action_refiner_loss(out, prior_b, target_b, quality_b)
+            out = model(feat_b, base_b, prior_b, weights_b)
+            _, metrics = action_refiner_loss(out, base_b, target_b, quality_b)
             nll_sum += metrics["nll"] * feat_b.shape[0]
             total += feat_b.shape[0]
-            pred_chunks.append(prior_b + quality_b.view(-1, 1, 1) * out["delta"])
-            target_chunks.append(target_b)
+            base_phys = denormalize_action_poses_torch(base_b.float())
+            pred_chunks.append(
+                base_phys + quality_b.view(-1, 1, 1) * out["delta_phys"].float()
+            )
+            target_chunks.append(denormalize_action_poses_torch(target_b.float()))
     pred = torch.cat(pred_chunks, dim=0)
     target = torch.cat(target_chunks, dim=0)
-    metrics = _trajectory_metrics(pred, target)
+    metrics = _physical_metrics(pred, target)
     metrics["nll"] = nll_sum / max(total, 1)
     return metrics
 
 
 def _train(args, cache_path: str, out_dir: str) -> None:
     data = np.load(cache_path, allow_pickle=True)
+    tokens = data["tokens"].astype(str)
     logs = data["logs"].astype(str)
-    features = torch.from_numpy(data["features"].astype(np.float32))
-    prior_norm = torch.from_numpy(data["prior_norm"].astype(np.float32))
-    prior_weights = torch.from_numpy(data["prior_weights"].astype(np.float32))
-    target_norm = torch.from_numpy(data["target_norm"].astype(np.float32))
-    quality = torch.from_numpy(data["quality"].astype(np.float32))
+    features = data["features"].astype(np.float32)
+    prior_norm = data["prior_norm"].astype(np.float32)
+    prior_weights = data["prior_weights"].astype(np.float32)
+    target_norm = data["target_norm"].astype(np.float32)
+    quality = data["quality"].astype(np.float32)
+    baseline_actions = args.baseline_actions
+    valid_indices = []
+    baseline_norm_list = []
+    missing_baseline = 0
+    for index, token in enumerate(tokens):
+        path = os.path.join(baseline_actions, f"{token}.npy")
+        if not os.path.isfile(path):
+            missing_baseline += 1
+            continue
+        pose = np.load(path).astype(np.float32)
+        if pose.shape != (int(args.horizon), 3):
+            missing_baseline += 1
+            continue
+        baseline_norm_list.append(normalize_action_poses(pose))
+        valid_indices.append(index)
+    if not valid_indices:
+        raise RuntimeError(
+            f"no baseline action predictions found under {baseline_actions}"
+        )
+    valid = np.asarray(valid_indices, dtype=np.int64)
+    tokens = tokens[valid]
+    logs = logs[valid]
+    features = torch.from_numpy(features[valid])
+    prior_norm = torch.from_numpy(prior_norm[valid])
+    prior_weights = torch.from_numpy(prior_weights[valid])
+    target_norm = torch.from_numpy(target_norm[valid])
+    quality = torch.from_numpy(quality[valid])
+    base_norm = torch.from_numpy(np.stack(baseline_norm_list, axis=0))
     n_samples, feature_dim = features.shape
     log(
         f"training samples={n_samples} feature_dim={feature_dim} "
-        f"unique_logs={len(set(logs.tolist()))}"
+        f"unique_logs={len(set(logs.tolist()))} missing_baseline={missing_baseline}"
     )
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
     features = features.to(device)
+    base_norm = base_norm.to(device)
     prior_norm = prior_norm.to(device)
     prior_weights = prior_weights.to(device)
     target_norm = target_norm.to(device)
@@ -428,7 +470,7 @@ def _train(args, cache_path: str, out_dir: str) -> None:
         f"train_samples={len(train_index)} val_samples={len(val_index)} "
         f"val_logs={len(val_logs)}"
     )
-    model = CrossModalActionRefiner(
+    model = BaseAnchoredActionRefiner(
         feature_dim=feature_dim,
         horizon=args.horizon,
         action_dim=3,
@@ -439,18 +481,26 @@ def _train(args, cache_path: str, out_dir: str) -> None:
     mean = train_features.mean(dim=0).cpu()
     std = train_features.std(dim=0, unbiased=False).cpu().clamp_min(1e-3)
     model.set_feature_normalization(mean, std)
+    initial_state = {
+        name: tensor.detach().cpu().clone()
+        for name, tensor in model.state_dict().items()
+    }
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=float(args.lr), weight_decay=float(args.weight_decay)
     )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=max(int(args.epochs), 1)
     )
-    raw_metrics = _trajectory_metrics(
+    baseline_metrics = _trajectory_metrics(
+        base_norm[val_tensor], target_norm[val_tensor]
+    )
+    prior_metrics = _trajectory_metrics(
         prior_norm[val_tensor], target_norm[val_tensor]
     )
-    log(f"val geometric prior metrics={raw_metrics}")
-    best_val = None
-    best_state = None
+    log(f"val baseline metrics={baseline_metrics}")
+    log(f"val geometric prior metrics={prior_metrics}")
+    best_val = baseline_metrics
+    best_state = initial_state
     best_epoch = 0
     history = []
     batch_size = max(int(args.batch_size), 1)
@@ -461,9 +511,11 @@ def _train(args, cache_path: str, out_dir: str) -> None:
         epoch_batches = 0
         for start in range(0, train_tensor.numel(), batch_size):
             index = train_tensor[permutation[start : start + batch_size]]
-            out = model(features[index], prior_norm[index], prior_weights[index])
+            out = model(
+                features[index], base_norm[index], prior_norm[index], prior_weights[index]
+            )
             loss, _ = action_refiner_loss(
-                out, prior_norm[index], target_norm[index], quality[index]
+                out, base_norm[index], target_norm[index], quality[index]
             )
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -475,6 +527,7 @@ def _train(args, cache_path: str, out_dir: str) -> None:
         val_metrics = _evaluate(
             model,
             features[val_tensor],
+            base_norm[val_tensor],
             prior_norm[val_tensor],
             prior_weights[val_tensor],
             target_norm[val_tensor],
@@ -486,7 +539,7 @@ def _train(args, cache_path: str, out_dir: str) -> None:
             **{name: round(value, 5) for name, value in val_metrics.items()},
         }
         history.append(row)
-        if best_val is None or val_metrics["ade"] < best_val["ade"]:
+        if val_metrics["ade"] < best_val["ade"] - 1e-6:
             best_val = val_metrics
             best_epoch = epoch
             best_state = {
@@ -499,8 +552,7 @@ def _train(args, cache_path: str, out_dir: str) -> None:
                 f"ade={val_metrics['ade']:.4f} fde={val_metrics['fde']:.4f} "
                 f"heading={val_metrics['heading']:.4f} nll={val_metrics['nll']:.4f}"
             )
-    if best_state is not None:
-        model.load_state_dict(best_state)
+    model.load_state_dict(best_state)
     model_config = {
         "feature_dim": feature_dim,
         "horizon": int(args.horizon),
@@ -513,9 +565,11 @@ def _train(args, cache_path: str, out_dir: str) -> None:
         "samples": int(n_samples),
         "train_samples": int(len(train_index)),
         "val_samples": int(len(val_index)),
+        "missing_baseline": int(missing_baseline),
         "feature_dim": int(feature_dim),
         "params": int(sum(parameter.numel() for parameter in model.parameters())),
-        "baseline_val": {k: round(float(v), 5) for k, v in raw_metrics.items()},
+        "baseline_val": {k: round(float(v), 5) for k, v in baseline_metrics.items()},
+        "geometric_prior_val": {k: round(float(v), 5) for k, v in prior_metrics.items()},
         "best_epoch": int(best_epoch),
         "best_val": {k: round(float(v), 5) for k, v in best_val.items()},
         "history": history,
@@ -532,6 +586,7 @@ def main() -> None:
     parser.add_argument("--index", default="")
     parser.add_argument("--out", default="")
     parser.add_argument("--cache", default="")
+    parser.add_argument("--baseline-actions", default="")
     parser.add_argument("--rebuild-cache", type=int, default=0)
     parser.add_argument("--stride", type=int, default=20)
     parser.add_argument("--min-retrieval-score", type=float, default=0.2)
@@ -571,6 +626,13 @@ def main() -> None:
     index_path = args.index or os.path.join(REPO_ROOT, "outputs", "clip_index_trainval.json")
     out_dir = args.out or os.path.join(REPO_ROOT, "outputs", "injection", "action_refiner")
     cache_path = args.cache or os.path.join(out_dir, "trainval_features.npz")
+    args.baseline_actions = args.baseline_actions or os.path.join(
+        REPO_ROOT,
+        "outputs",
+        "injection",
+        "action_trainval_baseline",
+        "pred_actions",
+    )
     os.makedirs(out_dir, exist_ok=True)
     log(f"memory={memory_path} index={index_path} out={out_dir} cache={cache_path}")
     if bool(args.rebuild_cache) or not os.path.isfile(cache_path):

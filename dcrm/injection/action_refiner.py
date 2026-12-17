@@ -317,8 +317,8 @@ def denormalize_action_poses_torch(poses: torch.Tensor) -> torch.Tensor:
     return torch.cat([x, y, heading], dim=-1)
 
 
-class CrossModalActionRefiner(nn.Module):
-    """Predict a reliability-routed residual action prior and step log-variance."""
+class BaseAnchoredActionRefiner(nn.Module):
+    """Refine a frozen model action proposal with reliability-gated memory residuals."""
 
     def __init__(
         self,
@@ -336,6 +336,11 @@ class CrossModalActionRefiner(nn.Module):
         self.dropout = float(dropout)
         self.register_buffer("feature_mean", torch.zeros(self.feature_dim))
         self.register_buffer("feature_std", torch.ones(self.feature_dim))
+        if self.action_dim != 3:
+            raise ValueError(f"action_dim must be 3, got {self.action_dim}")
+        self.register_buffer(
+            "residual_bound", torch.tensor([2.0, 2.0, 0.25], dtype=torch.float32)
+        )
         self.memory_encoder = nn.Sequential(
             nn.Linear(self.feature_dim, self.hidden),
             nn.GELU(),
@@ -343,7 +348,7 @@ class CrossModalActionRefiner(nn.Module):
             nn.Linear(self.hidden, self.hidden),
             nn.GELU(),
         )
-        prior_dim = self.horizon * self.action_dim + self.horizon
+        prior_dim = self.horizon * (2 * self.action_dim) + self.horizon
         self.prior_encoder = nn.Sequential(
             nn.Linear(prior_dim, self.hidden),
             nn.GELU(),
@@ -376,6 +381,7 @@ class CrossModalActionRefiner(nn.Module):
     def forward(
         self,
         features: torch.Tensor,
+        base_norm: torch.Tensor,
         prior_norm: torch.Tensor,
         prior_weights: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
@@ -383,14 +389,15 @@ class CrossModalActionRefiner(nn.Module):
             raise ValueError(
                 f"features must be [B,{self.feature_dim}], got {tuple(features.shape)}"
             )
-        if prior_norm.ndim != 3 or prior_norm.shape[1:] != (
-            self.horizon,
-            self.action_dim,
-        ):
-            raise ValueError(
-                f"prior_norm must be [B,{self.horizon},{self.action_dim}], "
-                f"got {tuple(prior_norm.shape)}"
-            )
+        for name, tensor in (("base_norm", base_norm), ("prior_norm", prior_norm)):
+            if tensor.ndim != 3 or tensor.shape[1:] != (
+                self.horizon,
+                self.action_dim,
+            ):
+                raise ValueError(
+                    f"{name} must be [B,{self.horizon},{self.action_dim}], "
+                    f"got {tuple(tensor.shape)}"
+                )
         if prior_weights.ndim != 2 or prior_weights.shape[1] != self.horizon:
             raise ValueError(
                 f"prior_weights must be [B,{self.horizon}], got {tuple(prior_weights.shape)}"
@@ -400,6 +407,7 @@ class CrossModalActionRefiner(nn.Module):
         memory_code = self.memory_encoder(normalized)
         prior_input = torch.cat(
             [
+                base_norm.float().reshape(batch, -1),
                 prior_norm.float().reshape(batch, -1),
                 prior_weights.float().reshape(batch, -1),
             ],
@@ -408,22 +416,23 @@ class CrossModalActionRefiner(nn.Module):
         fused = self.fusion(
             torch.cat([memory_code, self.prior_encoder(prior_input)], dim=-1)
         )
-        delta = self.residual_head(fused).reshape(
+        delta_raw = self.residual_head(fused).reshape(
             batch, self.horizon, self.action_dim
         )
+        delta_phys = torch.tanh(delta_raw) * self.residual_bound.view(1, 1, -1)
         log_var = self.logvar_head(fused).clamp(-6.0, 4.0)
-        return {"delta": delta, "log_var": log_var}
+        return {"delta_phys": delta_phys, "delta_raw": delta_raw, "log_var": log_var}
 
 
 def action_refiner_loss(
     out: dict[str, torch.Tensor],
-    prior_norm: torch.Tensor,
+    base_norm: torch.Tensor,
     target_norm: torch.Tensor,
     refine_scale: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Heteroscedastic trajectory loss in physical ego-frame coordinates."""
-    pred_norm = prior_norm.float() + refine_scale.view(-1, 1, 1) * out["delta"].float()
-    pred = denormalize_action_poses_torch(pred_norm)
+    """Heteroscedastic base-anchored trajectory loss in physical coordinates."""
+    base = denormalize_action_poses_torch(base_norm.float())
+    pred = base + refine_scale.view(-1, 1, 1) * out["delta_phys"].float()
     target = denormalize_action_poses_torch(target_norm.float())
     xy_diff = pred[..., :2] - target[..., :2]
     error_sq = xy_diff.pow(2).sum(dim=-1)
@@ -434,8 +443,9 @@ def action_refiner_loss(
     heading_diff = pred[..., 2] - target[..., 2]
     heading_diff = torch.atan2(torch.sin(heading_diff), torch.cos(heading_diff))
     heading = heading_diff.abs().mean()
-    delta_reg = out["delta"].pow(2).mean()
-    loss = nll + 0.5 * ade + 0.25 * fde + 0.5 * heading + 0.01 * delta_reg
+    scale = refine_scale.view(-1, 1, 1).clamp_min(1e-3)
+    delta_reg = ((out["delta_phys"].float() / scale).pow(2)).mean()
+    loss = 0.5 * nll + ade + 0.5 * fde + 0.5 * heading + 0.01 * delta_reg
     metrics = {
         "loss": float(loss.detach()),
         "nll": float(nll.detach()),
@@ -448,7 +458,7 @@ def action_refiner_loss(
 
 def save_action_refiner(
     path: str,
-    model: CrossModalActionRefiner,
+    model: BaseAnchoredActionRefiner,
     config: dict,
 ) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -464,10 +474,10 @@ def save_action_refiner(
 def load_action_refiner(
     path: str,
     device: str = "cpu",
-) -> tuple[CrossModalActionRefiner, dict]:
+) -> tuple[BaseAnchoredActionRefiner, dict]:
     checkpoint = torch.load(path, map_location=device)
     config = dict(checkpoint["config"])
-    model = CrossModalActionRefiner(
+    model = BaseAnchoredActionRefiner(
         feature_dim=int(config.get("feature_dim", FEATURE_DIM)),
         horizon=int(config.get("horizon", 8)),
         action_dim=int(config.get("action_dim", 3)),

@@ -410,35 +410,42 @@ def test_refiner_feature_construction_and_shapes():
 def test_action_refiner_forward_loss_and_checkpoint(tmp_path):
     from dcrm.injection.action_refiner import (
         FEATURE_DIM,
-        CrossModalActionRefiner,
+        BaseAnchoredActionRefiner,
         action_refiner_loss,
         load_action_refiner,
         save_action_refiner,
     )
 
     torch.manual_seed(0)
-    model = CrossModalActionRefiner(feature_dim=FEATURE_DIM, hidden=32, dropout=0.0)
+    model = BaseAnchoredActionRefiner(feature_dim=FEATURE_DIM, hidden=32, dropout=0.0)
     features = torch.randn(2, FEATURE_DIM)
+    base_norm = torch.randn(2, 8, 3)
     prior = torch.randn(2, 8, 3)
     weights = torch.ones(2, 8)
-    out = model(features, prior, weights)
-    assert out["delta"].shape == (2, 8, 3)
+    out = model(features, base_norm, prior, weights)
+    assert out["delta_phys"].shape == (2, 8, 3)
     assert out["log_var"].shape == (2, 8)
-    assert torch.allclose(out["delta"], torch.zeros_like(out["delta"]))
+    assert torch.allclose(out["delta_phys"], torch.zeros_like(out["delta_phys"]))
     target = torch.randn(2, 8, 3)
     scale = torch.ones(2)
-    loss, metrics = action_refiner_loss(out, prior, target, scale)
+    loss, metrics = action_refiner_loss(out, base_norm, target, scale)
     assert set(metrics) == {"loss", "nll", "ade", "fde", "heading"}
     loss.backward()
     grads = [p.grad for p in model.parameters() if p.grad is not None]
     assert grads and all(torch.isfinite(g).all() for g in grads)
     model.set_feature_normalization(torch.zeros(FEATURE_DIM), torch.ones(FEATURE_DIM))
     path = tmp_path / "adapter.pt"
-    config = {"feature_dim": FEATURE_DIM, "horizon": 8, "action_dim": 3, "hidden": 32, "dropout": 0.0}
+    config = {
+        "feature_dim": FEATURE_DIM,
+        "horizon": 8,
+        "action_dim": 3,
+        "hidden": 32,
+        "dropout": 0.0,
+    }
     save_action_refiner(str(path), model, config)
     loaded, loaded_config = load_action_refiner(str(path), device="cpu")
     assert loaded_config["feature_dim"] == FEATURE_DIM
     with torch.no_grad():
-        out_model = model(features, prior, weights)["delta"]
-        out_loaded = loaded(features, prior, weights)["delta"]
+        out_model = model(features, base_norm, prior, weights)["delta_phys"]
+        out_loaded = loaded(features, base_norm, prior, weights)["delta_phys"]
     assert torch.allclose(out_model, out_loaded, atol=1e-5)
