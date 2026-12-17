@@ -211,9 +211,15 @@ LPIPS `0.27243`. Paired against the current rebuilt base memory on the same
 wins/losses/ties), SSIM by `+0.00095` (SE `0.00020`, 504/232/81) and LPIPS by
 `-0.00059` (SE `0.00034`, 482/254/81).
 
-The full memory-active navtest subset (5,691 scenes, 1,280 segments, 9,874
-visits) is processed in ordered chunks for full SSM validation; results are
-written under `outputs/evaluation/navtest_video_3d_ssm_active/`.
+On the full memory-active navtest subset (5,691 scenes, 1,280 segments), the
+complete SSM memory (2,922 static-memory prototypes) with reliability-gated
+injection reached PSNR `19.44143`, SSIM `0.53937` and LPIPS `0.30159` versus
+current rebuilt base memory at PSNR `19.39373`, SSIM `0.53791` and LPIPS
+`0.30318`. Paired deltas were PSNR `+0.04771` (SE `0.00315`,
+  3877/1539/275 wins/losses/ties), SSIM `+0.00146` (SE `0.00008`,
+  3950/1466/275) and LPIPS `-0.00159` (SE `0.00015`, 3936/1480/275). Results
+are written under `outputs/evaluation/navtest_video_3d_ssm_active/` and
+`outputs/evaluation/navtest_video_3d_ssm_active_base/`.
 
 ## Official SimWAM evaluation
 
