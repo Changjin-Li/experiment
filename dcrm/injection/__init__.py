@@ -1,5 +1,11 @@
-"""Video-side memory injection: spectral adapter, rollout and pipeline."""
+"""Memory injection: video spectral adapter and action trajectory prior."""
 
+from dcrm.injection.action_memory import (
+    denormalize_action_poses,
+    infer_action_with_memory,
+    memory_action_prior,
+    normalize_action_poses,
+)
 from dcrm.injection.adapter import SpectralMemoryAdapter, retime_latent
 from dcrm.injection.config import CONTEXT_FEATURES, AdapterConfig, context_vector
 from dcrm.injection.rollout import (
@@ -21,8 +27,12 @@ __all__ = [
     "apply_band_filter",
     "band_relative_mse",
     "context_vector",
+    "denormalize_action_poses",
     "denoise_from_state",
+    "infer_action_with_memory",
+    "memory_action_prior",
     "memory_conditioned_rollout",
+    "normalize_action_poses",
     "predict_velocity",
     "radial_band_masks",
     "retime_latent",
