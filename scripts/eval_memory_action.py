@@ -142,6 +142,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--min-retrieval-score", type=float, default=0.2)
     parser.add_argument("--beta-max", type=float, default=0.6)
+    parser.add_argument("--beta-min", type=float, default=0.0)
     parser.add_argument(
         "--beta-gate",
         choices=("none", "score", "reliability", "scene"),
@@ -271,6 +272,7 @@ def main() -> None:
             beta *= float(
                 np.clip(float(confidence.get("segment_reliability", 0.0)), 0.0, 1.0)
             )
+        beta = max(beta, float(args.beta_min))
         plans[token] = {
             "prior_norm": normalize_action_poses(prior),
             "beta": beta,

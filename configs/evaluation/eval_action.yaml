@@ -2,13 +2,14 @@
 memory: outputs/memory/trainval_3d_ssm_active/memory_index.json
 index: outputs/clip_index_test.json
 base_actions: outputs/official_eval/navtest/pred_actions
-out: outputs/evaluation/navtest_action_coupled
+out: outputs/evaluation/navtest_action
 split: navtest
 device: cuda
 num_inference_steps: 20
 seed: 0
 min_retrieval_score: 0.2
 beta_max: 0.6
+beta_min: 0.25
 beta_gate: scene
 beta_floor: 0.6
 static_reference: 0.5

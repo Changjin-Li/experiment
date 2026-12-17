@@ -137,11 +137,29 @@ python scripts/eval_memory_injection.py --config configs/evaluation/eval_video.y
 ## Action-side memory prior and PDMS evaluation
 
 `dcrm/injection/action_memory.py` converts retrieved canonical route geometry
-into an eight-step ego-frame trajectory prior normalized with SimWAM's official
-`norm_odo` bounds, and initializes the action flow latent as
-`x_sigma0 = beta * prior + (1 - beta) * eps` with `sigma0 = 1 - beta`.
+into an eight-step ego-frame trajectory prior and injects it into SimWAM's
+action flow latent with a cross-modal reliability-aware scheme:
+
+- `memory_action_prior_uncertainty` fuses the current ego speed/acceleration
+  with the retrieved cross-visit speed distribution (`speed_q10`/`speed_q90`)
+  by inverse variance, integrates along the canonical geometry, and converts
+  the per-step lateral/heading/speed uncertainty (`x_std`, `z_std`, `yaw_std`,
+  speed variance and consistency) into a confidence weight in `(0, 1]`;
+- `load_static_memory_quality` and `scene_injection_gate` read the SSM sidecar
+  (`mean_reliability`, `latent_coverage`, `applied`) for the retrieved
+  prototype and combine it with geometry consistency and retrieval/progress
+  confidence into a scene injection gate with floor `beta_floor`;
+- the normalized prior is injected as
+  `x_sigma0 = beta * prior_norm + (1 - beta) * eps` with `sigma0 = 1 - beta` and
+  `beta = max(beta_min, beta_max * gate * mean(prior_weights))`, and during
+  denoising the prior is re-applied with per-horizon weight
+  (`guidance_weight`, `guidance_stop_sigma`) while `sigma_next` stays above the
+  stop threshold. `beta_min` prevents over-attenuation when both the SSM gate
+  and step weights are small.
+
 SimWAM's action-only inference is otherwise unchanged (isolated attention and
-prefill from the condition frame).
+prefill from the condition frame). Scenes without a retrieved memory prior use
+the official baseline action predictions.
 
 ```bash
 # memory-conditioned action predictions for the full navtest split
@@ -151,14 +169,15 @@ python scripts/score_official_pdm.py \
   --eval-dir outputs/evaluation/navtest_action --workers 8
 ```
 
-Full `navtest` action evaluation with the rebuilt trainval memory bank
-(12,146 predictions: 5,699 memory-active scenes and 6,447 baseline fallback
-scenes) scored by the official PDM scorer reaches PDMS `0.9006` versus
-`0.9005` for the no-memory baseline, with NC `0.9855` vs `0.9857`, DAC `0.9788`
-vs `0.9788`, EP `0.8397` vs `0.8392`, TTC `0.9559` vs `0.9559` and comfort
+Full `navtest` action evaluation with the SSM-active trainval memory bank
+(12,146 predictions: 5,699 memory-active scenes and 6,447 baseline-fallback
+scenes) scored by the official PDM scorer reaches PDMS `0.9010` versus `0.9005`
+for the no-memory baseline, with NC `0.9854` vs `0.9857`, DAC `0.9791` vs
+`0.9788`, EP `0.8400` vs `0.8392`, TTC `0.9561` vs `0.9559` and comfort
 `0.9998` vs `0.9998`. On the 5,699 memory-active scenes the paired PDMS delta
-is `+0.00019` (SE `0.00074`, 3372/765/1562 wins/losses/ties) and the EP delta
-is `+0.00119` (SE `0.00067`, 3371/759/1569).
+is `+0.00101` (SE `0.00076`, 3390/750/1559 wins/losses/ties) and the EP delta
+is `+0.00173` (SE `0.00069`, 3387/745/1567); NC/DAC/TTC deltas are `-0.00053`,
+`+0.00053`, `+0.00053`.
 
 ## Static-scene SSM memory extraction and reliable injection
 
@@ -186,9 +205,10 @@ segments and removes dynamic-scene distractors before injection:
   with the fused clip;
 - `dcrm.injection.action_memory` converts retrieved canonical route geometry
   into an ego-frame trajectory prior for navigation planning; the action-only
-  SimWAM inference initializes the action flow latent with the same
-  uncertainty-aware form `x_sigma0 = beta * prior + (1 - beta) * eps` and is
-  evaluated end-to-end with the official NAVSIM PDMS scorer;
+  SimWAM inference initializes the action flow latent with the uncertainty-aware
+  prior and cross-modal SSM reliability gate (see above), then applies
+  per-horizon weighted guidance and is evaluated end-to-end with the official
+  NAVSIM PDMS scorer;
 - `scripts/eval_memory_injection.py` reads the reliability map and passes it to
   `dcrm.injection.adapter.SpectralMemoryAdapter`; the adapter explicitly masks
   the anchored memory, low-rank residual correction, spectral prior and
