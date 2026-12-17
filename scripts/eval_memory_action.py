@@ -29,8 +29,11 @@ if REPO_ROOT not in sys.path:
 from dcrm.experiments.config import apply_defaults
 from dcrm.injection.action_memory import (
     infer_action_with_memory,
+    load_static_memory_quality,
     memory_action_prior,
+    memory_action_prior_uncertainty,
     normalize_action_poses,
+    scene_injection_gate,
 )
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
 from dcrm.paths import (
@@ -138,10 +141,19 @@ def main() -> None:
     parser.add_argument("--num-inference-steps", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--min-retrieval-score", type=float, default=0.2)
-    parser.add_argument("--beta-max", type=float, default=0.05)
-    parser.add_argument("--beta-gate", choices=("none", "score", "reliability"), default="none")
+    parser.add_argument("--beta-max", type=float, default=0.6)
     parser.add_argument(
-        "--speed-mode", choices=("scaled", "query", "memory", "hybrid"), default="scaled"
+        "--beta-gate",
+        choices=("none", "score", "reliability", "scene"),
+        default="none",
+    )
+    parser.add_argument("--beta-floor", type=float, default=0.6)
+    parser.add_argument("--static-reference", type=float, default=0.5)
+    parser.add_argument("--uncertainty-tau", type=float, default=1.5)
+    parser.add_argument(
+        "--speed-mode",
+        choices=("scaled", "query", "memory", "hybrid", "uncertainty"),
+        default="scaled",
     )
     parser.add_argument("--guidance-weight", type=float, default=0.0)
     parser.add_argument("--guidance-stop-sigma", type=float, default=0.0)
@@ -171,8 +183,13 @@ def main() -> None:
     config_values = dict(memory.get("config", {}))
     config_values.update(vars(args))
     memory_config = MemoryConfig.from_mapping(config_values)
+    memory_root = os.path.dirname(os.path.abspath(memory_path))
+    sidecar_quality = load_static_memory_quality(memory_root)
 
-    log(f"memory={memory_path} index={index_path} base={base_actions} out={out_dir}")
+    log(
+        f"memory={memory_path} index={index_path} base={base_actions} out={out_dir} "
+        f"sidecar_prototypes={len(sidecar_quality)}"
+    )
     with open(index_path, "r", encoding="utf-8") as handle:
         raw = json.load(handle)
     base_tokens = sorted(name[:-4] for name in os.listdir(base_actions) if name.endswith(".npy"))
@@ -203,19 +220,44 @@ def main() -> None:
         if result.get("abstain"):
             counts["abstain"] += 1
             continue
-        prior = memory_action_prior(
-            entry,
-            result,
-            horizon=args.horizon,
-            frame_dt=args.frame_dt,
-            speed_mode=args.speed_mode,
-        )
+        prior_weights = None
+        prior_diagnostics = {}
+        if args.speed_mode == "uncertainty":
+            prior, prior_weights, prior_diagnostics = memory_action_prior_uncertainty(
+                entry,
+                result,
+                horizon=args.horizon,
+                frame_dt=args.frame_dt,
+                speed_mode=args.speed_mode,
+                uncertainty_tau=args.uncertainty_tau,
+            )
+        else:
+            prior = memory_action_prior(
+                entry,
+                result,
+                horizon=args.horizon,
+                frame_dt=args.frame_dt,
+                speed_mode=args.speed_mode,
+            )
+            if prior is not None:
+                prior_weights = np.ones(int(args.horizon), dtype=np.float32)
         if prior is None:
             counts["no_prior"] += 1
             continue
         beta = float(args.beta_max)
         confidence = result.get("confidence", {})
-        if args.beta_gate == "score":
+        gate_stats = {}
+        if args.beta_gate == "scene":
+            gate, gate_stats = scene_injection_gate(
+                result,
+                sidecar_quality,
+                static_reference=args.static_reference,
+                beta_floor=args.beta_floor,
+            )
+            beta *= gate
+            if prior_weights is not None:
+                beta *= float(np.mean(prior_weights))
+        elif args.beta_gate == "score":
             span = max(1.0 - float(args.min_retrieval_score), 1e-6)
             beta *= float(
                 np.clip(
@@ -233,8 +275,21 @@ def main() -> None:
             "prior_norm": normalize_action_poses(prior),
             "beta": beta,
             "confidence": confidence,
+            "prior_weights": (
+                None if prior_weights is None else np.asarray(prior_weights, dtype=np.float32)
+            ),
+            "gate_stats": gate_stats,
+            "prior_diagnostics": prior_diagnostics,
         }
-    log(f"memory plans={len(plans)} counts={counts}")
+    if plans:
+        betas = [float(plan["beta"]) for plan in plans.values()]
+        log(
+            f"memory plans={len(plans)} counts={counts} "
+            f"beta_mean={float(np.mean(betas)):.4f} "
+            f"beta_min={float(np.min(betas)):.4f} beta_max={float(np.max(betas)):.4f}"
+        )
+    else:
+        log(f"memory plans={len(plans)} counts={counts}")
 
     active_tokens = sorted(plans)
     if args.active_stride > 1:
@@ -333,6 +388,7 @@ def main() -> None:
                     tiled=bool(kwargs["tiled"]),
                     guidance_weight=float(args.guidance_weight),
                     guidance_stop_sigma=float(args.guidance_stop_sigma),
+                    prior_weights=plan.get("prior_weights"),
                 )
             pred_action = output["action"]
             denorm = dataset.denormalize_action(pred_action.unsqueeze(0))

@@ -14,7 +14,9 @@ video side.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from typing import Iterable, Optional
 
 import numpy as np
@@ -155,6 +157,207 @@ def memory_action_prior(
     return np.asarray(poses, dtype=np.float32)
 
 
+def _interp_geometry(
+    geometry: dict,
+    progress: float,
+    key: str,
+    fallback: float,
+) -> float:
+    values = _as_float_array(geometry.get(key, []))
+    grid = np.asarray(geometry.get("progress", []), dtype=np.float64)
+    if len(values) == 0 or len(grid) != len(values):
+        return float(fallback)
+    valid = np.isfinite(grid) & np.isfinite(values)
+    if not np.any(valid):
+        return float(fallback)
+    grid = grid[valid]
+    values = values[valid]
+    if progress <= grid[-1]:
+        return float(np.interp(progress, grid, values))
+    return float(values[-1])
+
+
+def memory_action_prior_uncertainty(
+    entry: dict,
+    result: dict,
+    horizon: int = 8,
+    frame_dt: float = 0.5,
+    speed_mode: str = "uncertainty",
+    uncertainty_tau: float = 1.5,
+) -> tuple[Optional[np.ndarray], Optional[np.ndarray], dict]:
+    """Return an uncertainty-aware action prior and per-step confidence.
+
+    The current ego speed/acceleration estimate is fused with the retrieved
+    memory speed distribution using inverse-variance weights; the per-step
+    lateral/heading/speed uncertainty from the cross-visit geometry is then
+    converted into a confidence weight in ``(0, 1]``.
+    """
+    geometry = result["geometry"]
+    frame = result["canonical_frame"]
+    pose = entry["pose"][:3]
+    ego_values = [float(value) for value in entry.get("ego", [])]
+    speed = max(ego_speed(entry), 0.1)
+    if len(ego_values) >= 4:
+        vx, vy, ax, ay = ego_values[:4]
+        accel_long = (vx * ax + vy * ay) / max(speed, 0.1)
+    else:
+        accel_long = 0.0
+    accel_long = float(np.clip(accel_long, -4.0, 3.0))
+    speed_ratio = float(
+        np.clip(float(result.get("confidence", {}).get("speed_ratio", 1.0)), 0.5, 2.0)
+    )
+    progress = float(result["current_progress"])
+    start = point_on_geometry(geometry, progress)
+    if start is None:
+        return None, None, {}
+    x0, z0, yaw0, _ = start
+    canonical_yaw = float(frame[2])
+    query_yaw = float(pose[2])
+    heading_offset = wrap_angle(query_yaw - (canonical_yaw + yaw0))
+    poses = []
+    weights = []
+    speed_variances = []
+    for step_index in range(int(horizon)):
+        t = float(frame_dt) * (step_index + 1)
+        query_speed = max(speed + accel_long * t, 0.3)
+        memory_speed = _interp_geometry(geometry, progress, "speed_median", query_speed)
+        low_speed = _interp_geometry(geometry, progress, "speed_q10", memory_speed)
+        high_speed = _interp_geometry(geometry, progress, "speed_q90", memory_speed)
+        sigma_memory = max((high_speed - low_speed) / (2.0 * 1.2816), 0.25)
+        sigma_query = max(0.5 + 0.4 * t, 0.5)
+        weight_query = 1.0 / (sigma_query * sigma_query)
+        weight_memory = 1.0 / (sigma_memory * sigma_memory)
+        fused_speed = (
+            weight_query * query_speed
+            + weight_memory * max(memory_speed * speed_ratio, 0.1)
+        ) / (weight_query + weight_memory)
+        speed_variance = 1.0 / (weight_query + weight_memory)
+        speed_variances.append(speed_variance)
+        progress += max(fused_speed, 0.1) * float(frame_dt)
+        info = point_on_geometry(geometry, progress)
+        if info is None:
+            return None, None, {}
+        x_local, z_local, yaw_local, _ = info
+        dxr = x_local - x0
+        dzf = z_local - z0
+        world_x = dxr * math.sin(canonical_yaw) + dzf * math.cos(canonical_yaw)
+        world_y = -dxr * math.cos(canonical_yaw) + dzf * math.sin(canonical_yaw)
+        forward = world_x * math.cos(query_yaw) + world_y * math.sin(query_yaw)
+        left = -world_x * math.sin(query_yaw) + world_y * math.cos(query_yaw)
+        yaw_rel = wrap_angle(yaw_local - yaw0 - heading_offset)
+        poses.append([forward, left, yaw_rel])
+
+        sigma_x = _interp_geometry(geometry, progress, "x_std", 0.25)
+        sigma_z = _interp_geometry(geometry, progress, "z_std", 0.25)
+        sigma_yaw = _interp_geometry(geometry, progress, "yaw_std", 0.05)
+        distance = t * fused_speed
+        variance = (
+            sigma_x * sigma_x
+            + sigma_z * sigma_z
+            + (sigma_yaw * distance) ** 2
+            + speed_variance * t * t
+        )
+        confidence_weight = math.exp(
+            -0.5 * variance / max(float(uncertainty_tau) ** 2, 1e-6)
+        )
+        consistency = _interp_geometry(geometry, progress, "consistency", 1.0)
+        confidence_weight *= 0.5 + 0.5 * float(np.clip(consistency, 0.0, 1.0))
+        weights.append(float(np.clip(confidence_weight, 0.1, 1.0)))
+    diagnostics = {
+        "mean_speed": float(np.mean([math.hypot(p[0], p[1]) for p in poses]) / max(float(frame_dt) * int(horizon), 1e-6)),
+        "mean_step_weight": float(np.mean(weights)),
+        "mean_speed_variance": float(np.mean(speed_variances)),
+    }
+    return np.asarray(poses, dtype=np.float32), np.asarray(weights, dtype=np.float32), diagnostics
+
+
+def load_static_memory_quality(memory_root: str) -> dict[str, dict]:
+    """Load per-prototype SSM static-memory quality from ``sidecar/segments.jsonl``."""
+    path = os.path.join(memory_root, "sidecar", "segments.jsonl")
+    quality: dict[str, dict] = {}
+    if not os.path.isfile(path):
+        return quality
+    with open(path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            for prototype in row.get("prototypes", []):
+                clip_path = str(prototype.get("clip_path", ""))
+                static = prototype.get("static_memory") or {}
+                if not clip_path:
+                    continue
+                quality[clip_path] = {
+                    "mean_reliability": float(static.get("mean_reliability", 0.0)),
+                    "latent_coverage": float(static.get("latent_coverage", 0.0)),
+                    "static_fraction": float(prototype.get("static_fraction", 0.0)),
+                    "signal_scale": float(prototype.get("signal_scale", 0.0)),
+                    "applied": bool(static.get("applied", False)),
+                }
+    return quality
+
+
+def static_memory_quality(
+    result: dict,
+    sidecar_quality: dict[str, dict],
+) -> tuple[float, dict]:
+    """Return the video-side static memory quality for a retrieval result."""
+    prototypes = result.get("prototypes", [])
+    prototype = prototypes[0] if prototypes else {}
+    clip_path = str(prototype.get("clip_path", ""))
+    stats = sidecar_quality.get(clip_path)
+    if stats and stats.get("applied", False):
+        reliability = float(np.clip(stats.get("mean_reliability", 0.0), 0.0, 1.0))
+        coverage = float(np.clip(stats.get("latent_coverage", 0.0), 0.0, 1.0))
+        return reliability * coverage, stats
+    reliability = float(np.clip(prototype.get("reliability", 1.0), 0.0, 1.0))
+    valid_mask = prototype.get("valid_mask") or []
+    coverage = float(np.mean(valid_mask)) if valid_mask else 1.0
+    return reliability * float(np.clip(coverage, 0.0, 1.0)), {
+        "mean_reliability": reliability,
+        "latent_coverage": coverage,
+        "static_fraction": coverage,
+        "applied": False,
+    }
+
+
+def scene_injection_gate(
+    result: dict,
+    sidecar_quality: dict[str, dict],
+    *,
+    static_reference: float = 0.5,
+    beta_floor: float = 0.6,
+) -> tuple[float, dict]:
+    """Combine SSM static reliability, geometry consistency and retrieval confidence."""
+    quality_vis, stats = static_memory_quality(result, sidecar_quality)
+    geometry = result.get("geometry", {})
+    consistency = float(geometry.get("mean_consistency", 1.0))
+    consistency = float(np.clip(consistency, 0.0, 1.0))
+    confidence = result.get("confidence", {})
+    retrieval_score = float(np.clip(confidence.get("retrieval_score", 0.0), 0.0, 1.0))
+    progress_confidence = float(
+        np.clip(confidence.get("progress_confidence", 0.0), 0.0, 1.0)
+    )
+    quality_vis = float(
+        np.clip(quality_vis / max(float(static_reference), 1e-6), 0.0, 1.0)
+    )
+    quality_geom = 0.5 + 0.5 * consistency * (0.5 + 0.5 * progress_confidence)
+    quality_retrieval = 0.5 + 0.5 * math.sqrt(retrieval_score)
+    quality = float(
+        np.clip(quality_vis * quality_geom * quality_retrieval, 0.0, 1.0)
+    )
+    gate = float(beta_floor) + (1.0 - float(beta_floor)) * quality
+    return gate, {
+        "quality_vis": quality_vis,
+        "quality_geom": quality_geom,
+        "quality_retrieval": quality_retrieval,
+        "quality": quality,
+        "static_mean_reliability": float(stats.get("mean_reliability", 0.0)),
+        "static_coverage": float(stats.get("latent_coverage", 0.0)),
+    }
+
+
 def normalize_action_poses(poses: np.ndarray) -> np.ndarray:
     """Apply the official SimWAM NAVSIM ``norm_odo`` bounds."""
     array = np.asarray(poses, dtype=np.float32)
@@ -210,6 +413,7 @@ def infer_action_with_memory(
     tiled: bool = False,
     guidance_weight: float = 0.0,
     guidance_stop_sigma: float = 0.0,
+    prior_weights=None,
 ):
     """SimWAM action-only inference with a memory-initialized action latent.
 
@@ -304,6 +508,11 @@ def infer_action_with_memory(
         prior_tensor = torch.as_tensor(
             prior_norm, device=model.device, dtype=torch.float32
         ).reshape(1, action_horizon, model.action_expert.action_dim)
+    weight_tensor = None
+    if prior_weights is not None:
+        weight_tensor = torch.as_tensor(
+            prior_weights, device=model.device, dtype=torch.float32
+        ).reshape(1, action_horizon, 1)
     for step_index in range(timesteps.shape[0]):
         timestep_action = timesteps[step_index].to(
             dtype=latents_action.dtype, device=model.device
@@ -328,9 +537,11 @@ def infer_action_with_memory(
             sigma_next = float(sigma_after[step_index].float().mean().item())
             if sigma_next > float(guidance_stop_sigma):
                 target = (1.0 - sigma_next) * prior_tensor + sigma_next * noise.float().to(model.device)
+                difference = target - latents_action.float()
+                if weight_tensor is not None:
+                    difference = difference * weight_tensor
                 latents_action = (
-                    latents_action.float()
-                    + float(guidance_weight) * (target - latents_action.float())
+                    latents_action.float() + float(guidance_weight) * difference
                 ).to(dtype=model.torch_dtype)
     action_out = latents_action[0].detach().to(device="cpu", dtype=torch.float32)
     return {"action": action_out}

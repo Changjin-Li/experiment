@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -13,6 +15,11 @@ from dcrm.injection import (
     memory_conditioned_rollout,
     radial_band_masks,
     retime_latent,
+)
+from dcrm.injection.action_memory import (
+    load_static_memory_quality,
+    memory_action_prior_uncertainty,
+    scene_injection_gate,
 )
 
 
@@ -115,6 +122,103 @@ def test_adapter_shapes_gating_and_initial_state():
     ]
     assert gradients
     assert all(torch.isfinite(gradient).all() for gradient in gradients)
+
+
+def _action_memory_case(std_scale=1.0):
+    geometry = {
+        "progress": [0.0, 3.0, 6.0, 9.0],
+        "x_mean": [0.0, 0.1, 0.2, 0.3],
+        "z_mean": [0.0, 3.0, 6.0, 9.0],
+        "yaw_mean": [0.0, 0.02, 0.04, 0.06],
+        "x_std": [0.2 * std_scale] * 4,
+        "z_std": [0.1 * std_scale] * 4,
+        "yaw_std": [0.02 * std_scale] * 4,
+        "speed_median": [6.0] * 4,
+        "speed_q10": [5.5] * 4,
+        "speed_q90": [6.5] * 4,
+        "curvature_mean": [0.0] * 4,
+        "confidence": [0.8] * 4,
+        "consistency": [0.9] * 4,
+        "mean_consistency": 0.9,
+    }
+    entry = {
+        "pose": [0.0, 0.0, 0.0],
+        "ego": [6.0, 0.0, 0.0, 0.0],
+    }
+    result = {
+        "geometry": geometry,
+        "canonical_frame": [0.0, 0.0, 0.0],
+        "current_progress": 0.0,
+        "confidence": {
+            "speed_ratio": 1.0,
+            "retrieval_score": 0.6,
+            "progress_confidence": 0.8,
+        },
+        "prototypes": [
+            {
+                "clip_path": "clips/demo.npz",
+                "reliability": 0.8,
+                "valid_mask": [1, 1, 1],
+            }
+        ],
+    }
+    return entry, result
+
+
+def test_uncertainty_action_prior_reduces_weight_for_noisy_geometry():
+    entry, result = _action_memory_case(std_scale=0.5)
+    poses, weights, diagnostics = memory_action_prior_uncertainty(
+        entry, result, horizon=8, frame_dt=0.5, uncertainty_tau=1.0
+    )
+    assert poses.shape == (8, 3)
+    assert weights.shape == (8,)
+    assert float(weights.min()) >= 0.1 and float(weights.max()) <= 1.0
+    assert diagnostics["mean_step_weight"] > 0.0
+    _, noisy_weights, _ = memory_action_prior_uncertainty(
+        _action_memory_case(std_scale=4.0)[0],
+        _action_memory_case(std_scale=4.0)[1],
+        horizon=8,
+        frame_dt=0.5,
+        uncertainty_tau=1.0,
+    )
+    assert float(noisy_weights.mean()) < float(weights.mean())
+
+
+def test_scene_gate_uses_ssm_static_quality(tmp_path):
+    sidecar_dir = tmp_path / "sidecar"
+    sidecar_dir.mkdir()
+    rows = [
+        {
+            "prototypes": [
+                {
+                    "clip_path": "clips/good.npz",
+                    "static_memory": {
+                        "applied": True,
+                        "mean_reliability": 0.7,
+                        "latent_coverage": 0.9,
+                    },
+                },
+                {
+                    "clip_path": "clips/bad.npz",
+                    "static_memory": {
+                        "applied": True,
+                        "mean_reliability": 0.1,
+                        "latent_coverage": 0.2,
+                    },
+                },
+            ]
+        }
+    ]
+    path = sidecar_dir / "segments.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n")
+    quality = load_static_memory_quality(str(tmp_path))
+    assert set(quality) == {"clips/good.npz", "clips/bad.npz"}
+    entry, result = _action_memory_case()
+    good_gate, good_stats = scene_injection_gate(result, quality)
+    result["prototypes"][0]["clip_path"] = "clips/bad.npz"
+    bad_gate, bad_stats = scene_injection_gate(result, quality)
+    assert good_gate > bad_gate >= 0.6
+    assert good_stats["static_mean_reliability"] > bad_stats["static_mean_reliability"]
 
 
 def test_memory_reliability_gates_initial_state_and_prior():
