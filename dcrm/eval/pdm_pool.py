@@ -78,13 +78,18 @@ def build_pdm_scorer(
             self._tokens = set()
             self._cache_index: dict[str, Path] | None = None
 
-        def _metric_cache_path(self, token: str) -> Path | None:
-            """Index every ``<log>/<token>/metric_cache.pkl`` once per worker.
-
-            Building the cache requires the scene and its map, but scoring an
-            already-cached scene does not; indexing once turns the per-scene
-            ``rglob`` (15k+ directories) into a dict lookup.
-            """
+        def _metric_cache_path(self, token: str, log_name: str | None = None) -> Path | None:
+            """Return ``<cache>/<log>/unknown/<token>/metric_cache.pkl`` if present."""
+            if log_name:
+                direct = (
+                    Path(NAVSIM_METRIC_CACHE)
+                    / log_name
+                    / "unknown"
+                    / token
+                    / "metric_cache.pkl"
+                )
+                if direct.is_file():
+                    return direct
             if self._cache_index is None:
                 self._cache_index = {
                     path.parent.name: path
@@ -125,7 +130,7 @@ def build_pdm_scorer(
             ``poses`` ([T, 3] x, y, heading) is used as-is when given; otherwise
             the heading is derived from the ``waypoints`` ([T, 2]) deltas.
             """
-            cache_path = self._metric_cache_path(token)
+            cache_path = self._metric_cache_path(token, log_name)
             if cache_path is None:
                 self._ensure(log_name, token)
                 if token not in self._tokens:
@@ -133,9 +138,19 @@ def build_pdm_scorer(
                 scene = self._loader.get_scene_from_token(token)
                 scenario = NavSimScenario(scene, map_root=maps, map_version="nuplan-maps-v1.0")
                 processor.compute_metric_cache(scenario)
-                cache_path = next(
-                    Path(NAVSIM_METRIC_CACHE).rglob(f"{token}/metric_cache.pkl"), None
+                direct = (
+                    Path(NAVSIM_METRIC_CACHE)
+                    / log_name
+                    / "unknown"
+                    / token
+                    / "metric_cache.pkl"
                 )
+                if direct.is_file():
+                    cache_path = direct
+                else:
+                    cache_path = next(
+                        Path(NAVSIM_METRIC_CACHE).rglob(f"{token}/metric_cache.pkl"), None
+                    )
                 if cache_path is None:
                     raise RuntimeError(f"metric cache missing for {token}")
                 if self._cache_index is not None:

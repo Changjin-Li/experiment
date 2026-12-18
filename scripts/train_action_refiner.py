@@ -571,25 +571,37 @@ def _train(args, cache_path: str, out_dir: str) -> None:
             for index, token in enumerate(cached_tokens)
         }
         log(f"loaded cached baseline norm tokens={len(cached_baseline)}")
-    valid_indices = []
-    baseline_norm_list = []
-    missing_baseline = 0
+    horizon = int(args.horizon)
+    loaded_baseline = {}
+    needed = []
     for index, token in enumerate(tokens):
         cached_pose = cached_baseline.get(token)
-        if cached_pose is not None and cached_pose.shape == (int(args.horizon), 3):
-            baseline_norm_list.append(cached_pose)
-            valid_indices.append(index)
+        if cached_pose is not None and cached_pose.shape == (horizon, 3):
+            loaded_baseline[index] = cached_pose
             continue
+        needed.append((index, token))
+
+    def _load_baseline(item):
+        index, token = item
         path = os.path.join(baseline_actions, f"{token}.npy")
         if not os.path.isfile(path):
-            missing_baseline += 1
-            continue
+            return index, None, True
         pose = np.load(path).astype(np.float32)
-        if pose.shape != (int(args.horizon), 3):
-            missing_baseline += 1
-            continue
-        baseline_norm_list.append(normalize_action_poses(pose))
-        valid_indices.append(index)
+        if pose.shape != (horizon, 3):
+            return index, None, True
+        return index, normalize_action_poses(pose), False
+
+    missing_baseline = 0
+    if needed:
+        workers = max(int(args.baseline_workers), 1)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            for index, pose, missing in pool.map(_load_baseline, needed):
+                if missing:
+                    missing_baseline += 1
+                else:
+                    loaded_baseline[index] = pose
+    valid_indices = sorted(loaded_baseline)
+    baseline_norm_list = [loaded_baseline[index] for index in valid_indices]
     if not valid_indices:
         raise RuntimeError(
             f"no baseline action predictions found under {baseline_actions}"
@@ -826,6 +838,7 @@ def main() -> None:
     parser.add_argument("--hidden", type=int, default=256)
     parser.add_argument("--dropout", type=float, default=0.05)
     parser.add_argument("--epochs", type=int, default=40)
+    parser.add_argument("--baseline-workers", type=int, default=32)
     parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)

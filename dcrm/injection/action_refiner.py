@@ -379,6 +379,7 @@ def collect_prototype_clips(
     memory_config=None,
     max_prototypes: int = 1,
     load_arrays: bool = True,
+    clip_cache: Optional[dict] = None,
 ) -> list[dict]:
     """Resolve and optionally load weighted fused memory clips."""
     clips = []
@@ -395,13 +396,19 @@ def collect_prototype_clips(
         latents = None
         reliability = None
         if load_arrays:
-            with np.load(fused_path) as data:
-                latents = np.asarray(data["latents"], dtype=np.float32)
-                reliability = (
-                    np.asarray(data["reliability"], dtype=np.float32)
-                    if "reliability" in data.files
-                    else None
-                )
+            cached = clip_cache.get(fused_path) if clip_cache is not None else None
+            if cached is None:
+                with np.load(fused_path) as data:
+                    latents = np.asarray(data["latents"], dtype=np.float32)
+                    reliability = (
+                        np.asarray(data["reliability"], dtype=np.float32)
+                        if "reliability" in data.files
+                        else None
+                    )
+                if clip_cache is not None:
+                    clip_cache[fused_path] = (latents, reliability)
+            else:
+                latents, reliability = cached
         weight = float(prototype.get("weight", 1.0)) * max(
             float(prototype.get("reliability", 0.5)), 0.05
         )

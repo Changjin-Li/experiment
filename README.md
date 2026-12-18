@@ -303,6 +303,58 @@ current rebuilt base memory at PSNR `19.39373`, SSIM `0.53791` and LPIPS
 are written under `outputs/evaluation/navtest_video_3d_ssm_active/` and
 `outputs/evaluation/navtest_video_3d_ssm_active_base/`.
 
+## Dense trainval improvements
+
+The current research iteration adds three coordinated improvements aimed at
+larger decision and video gains while keeping all configs reproducible:
+
+- **Behaviour-aware memory construction.** Each route segment now stores
+  deterministic lane/speed trajectory modes (`trajectory_modes`,
+  `trajectory_mode_distance`, `trajectory_mode_speed_weight`). Retrieval returns
+  the primary modes and a ranked list of `segment_candidates` across neighbouring
+  grid cells so downstream consumers can fuse multi-segment and multi-mode
+  evidence. The full trainval bank is rebuilt with
+  `python scripts/build_memory.py --config configs/memory/build_layered.yaml`;
+  prototype clip paths are unchanged so existing SSM fused clips remain valid.
+- **Action-side multi-modal injection.** `memory_action_prior_modes` builds
+  weighted priors from retrieved route modes and candidate segments, and
+  `behavior_feature_vector` summarises mode spread, speed consistency and
+  candidate agreement as fixed behaviour features. The refiner aggregates
+  latent features over the top-K retrieved prototypes, uses per-horizon
+  predicted `log_var` as an optional uncertainty gate, and can ensemble
+  log-grouped cross-validation fold checkpoints (`cv_folds > 1`).
+- **Video-side spatial spectral gains.** `SpectralMemoryAdapter` supports
+  optional spatial gain maps (`spatial_gains: 1`) applied per frequency band and
+  latent cell, and the dense adapter is trained on the full trainval retrieval
+  pairs (`stride=20`, `configs/injection/build_pairs_dense.yaml`).
+
+Dense full-trainval pipeline:
+
+```bash
+python scripts/build_memory.py --config configs/memory/build_layered.yaml
+python scripts/train_action_refiner.py \
+  --config configs/injection/train_action_refiner_dense.yaml --cache-only 1 --rebuild-cache 1
+python scripts/infer_action_baseline.py \
+  --config configs/injection/infer_action_baseline_dense.yaml
+python scripts/train_action_refiner.py \
+  --config configs/injection/train_action_refiner_dense.yaml
+python scripts/eval_action_posthoc.py \
+  --config configs/evaluation/eval_action_posthoc_dense.yaml
+python scripts/score_official_pdm.py \
+  --eval-dir outputs/evaluation/navtest_action_dense --workers 8
+python scripts/score_trainval_pdm.py \
+  --cache outputs/injection/action_refiner_dense/trainval_features.npz \
+  --baseline-dir outputs/injection/action_trainval_baseline_dense \
+  --memory-dir outputs/injection/action_refiner_dense \
+  --out outputs/evaluation/trainval_action_dense_oof --workers 8
+python scripts/build_injection_pairs.py \
+  --config configs/injection/build_pairs_dense.yaml
+python scripts/train_memory_adapter.py \
+  --config configs/injection/train_adapter_dense.yaml
+python scripts/eval_memory_injection.py \
+  --config configs/evaluation/eval_video_dense.yaml
+```
+
 ## Official SimWAM evaluation
 
 Base-model numbers come from the released SimWAM entry point, never from a

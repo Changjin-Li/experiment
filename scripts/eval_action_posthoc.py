@@ -9,6 +9,7 @@ for scenes without a memory refinement fall back to the baseline proposals.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import sys
@@ -43,21 +44,22 @@ def log(message: str) -> None:
 
 
 def _link_baseline(base_actions: str, pred_dir: str, base_tokens: list[str]) -> int:
-    linked = 0
-    for token in base_tokens:
+    def link_one(token: str) -> int:
         target = os.path.join(pred_dir, f"{token}.npy")
         if os.path.exists(target):
-            continue
+            return 0
         source = os.path.join(base_actions, f"{token}.npy")
         if not os.path.exists(source):
-            continue
+            return 0
         try:
             os.link(source, target)
         except OSError:
             with open(source, "rb") as f_in, open(target, "wb") as f_out:
                 f_out.write(f_in.read())
-        linked += 1
-    return linked
+        return 1
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+        return int(sum(pool.map(link_one, base_tokens)))
 
 
 def _resolve_refiner_paths(value: str) -> list[str]:
@@ -220,6 +222,8 @@ def main() -> None:
     os.makedirs(os.path.join(out_dir, "filters"), exist_ok=True)
 
     import torch
+
+    torch.set_num_threads(1)
     from dcrm.injection.action_refiner import (
         aggregate_memory_latent_features,
         build_metadata_features,
@@ -288,6 +292,23 @@ def main() -> None:
         )
         return
 
+    clip_cache: dict = {}
+    base_cache = {}
+    start_status = time.time()
+    if base_tokens:
+
+        def load_base(token: str):
+            path = os.path.join(base_actions, f"{token}.npy")
+            if not os.path.isfile(path):
+                return token, None
+            return token, np.load(path).astype(np.float32).reshape(-1, 3)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+            for token, array in pool.map(load_base, base_tokens):
+                if array is not None:
+                    base_cache[token] = array
+    log(f"loaded base actions={len(base_cache)} elapsed={time.time() - start_status:.1f}s")
+    pending_saves = []
     plans = {}
     counts = {"abstain": 0, "no_prior": 0, "missing_entry": 0}
     refiner_counts = {"used": 0, "missing_fused": 0, "missing_base": 0, "error": 0}
@@ -359,19 +380,16 @@ def main() -> None:
             sidecar_quality,
             memory_config,
             max_prototypes=int(memory_config.top_k_prototypes),
+            clip_cache=clip_cache,
         )
         if not clips:
             refiner_counts["missing_fused"] += 1
             continue
-        base_path = os.path.join(base_actions, f"{token}.npy")
-        if not os.path.isfile(base_path):
+        base_phys = base_cache.get(token)
+        if base_phys is None or base_phys.shape != (int(args.horizon), 3):
             refiner_counts["missing_base"] += 1
             continue
         try:
-            base_phys = np.load(base_path).astype(np.float32).reshape(-1, 3)
-            if base_phys.shape != (int(args.horizon), 3):
-                refiner_counts["missing_base"] += 1
-                continue
             latent_feature = aggregate_memory_latent_features(
                 [
                     (clip["latents"], clip["reliability"], clip["weight"])
@@ -437,7 +455,7 @@ def main() -> None:
             corrected = (
                 base_phys + float(args.refine_blend) * refine_scale * delta_phys
             ).astype(np.float32)
-            np.save(os.path.join(pred_dir, f"{token}.npy"), corrected)
+            pending_saves.append((token, corrected))
             plans[token] = {
                 "refine_scale": refine_scale,
                 "delta_abs_mean": float(np.mean(np.abs(delta_phys))),
@@ -455,6 +473,14 @@ def main() -> None:
                 f"elapsed={time.time() - started:.0f}s"
             )
 
+    if pending_saves:
+        def save_one(item):
+            item_token, array = item
+            np.save(os.path.join(pred_dir, f"{item_token}.npy"), array)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+            list(pool.map(save_one, pending_saves))
+        log(f"wrote predictions={len(pending_saves)}")
     if args.feature_cache and cache_tokens:
         os.makedirs(
             os.path.dirname(os.path.abspath(args.feature_cache)), exist_ok=True

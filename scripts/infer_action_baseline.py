@@ -133,6 +133,8 @@ def main() -> None:
     parser.add_argument("--prefetch", type=int, default=16)
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--num-shards", type=int, default=1)
+    parser.add_argument("--log-shard-index", type=int, default=0)
+    parser.add_argument("--num-log-shards", type=int, default=1)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -171,6 +173,16 @@ def main() -> None:
             for pair in log_pairs
             if shard_of(pair[1]) == int(args.shard_index)
         ]
+    if int(args.num_log_shards) > 1:
+        def log_shard_of(log_name: str) -> int:
+            digest = hashlib.sha1(log_name.encode("utf-8")).hexdigest()
+            return int(digest[:8], 16) % int(args.num_log_shards)
+
+        log_pairs = [
+            pair
+            for pair in log_pairs
+            if log_shard_of(pair[0]) == int(args.log_shard_index)
+        ]
     tokens = sorted({token for _, token in log_pairs})
     if args.limit:
         tokens = tokens[: args.limit]
@@ -178,11 +190,14 @@ def main() -> None:
     log_names = sorted(
         {log_name for log_name, token in log_pairs if token in token_set}
     )
-    suffix = (
-        f"_shard{int(args.shard_index)}of{int(args.num_shards)}"
-        if int(args.num_shards) > 1
-        else ""
-    )
+    suffix_parts = []
+    if int(args.num_shards) > 1:
+        suffix_parts.append(f"shard{int(args.shard_index)}of{int(args.num_shards)}")
+    if int(args.num_log_shards) > 1:
+        suffix_parts.append(
+            f"log{int(args.log_shard_index)}of{int(args.num_log_shards)}"
+        )
+    suffix = "_" + "_".join(suffix_parts) if suffix_parts else ""
     filter_path = os.path.join(
         out_dir, "filters", f"trainval_tokens{suffix}.yaml"
     )
