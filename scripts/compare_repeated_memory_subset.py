@@ -1,10 +1,9 @@
 """Compare video and planning metrics on navtest scenes with training-set route memory.
 
-The subset is exactly the test scenes where causal retrieval finds a training-set
-route-memory segment (``has_memory=True`` in the full video evaluation rows).
-The memory bank was built from repeated trainval traversals
-(``min_visits_per_segment=2``); the same subset is used for the action/PDMS
-comparison so memory effects are isolated from abstain/fallback scenes.
+The subset is exactly the test scenes where causal retrieval finds a trainval
+route-memory segment (``has_memory=True`` in the full video evaluation rows);
+the same subset is used for the action/PDMS comparison so memory effects are
+isolated from abstain/fallback scenes.
 """
 
 from __future__ import annotations

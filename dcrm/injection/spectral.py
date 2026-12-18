@@ -64,35 +64,6 @@ def apply_band_filter(
     return out.to(latents.dtype)
 
 
-def low_pass_latent(
-    latents: torch.Tensor,
-    keep_bands: int,
-    bands: int = 4,
-    masks: Optional[torch.Tensor] = None,
-) -> torch.Tensor:
-    """Keep only the lowest ``keep_bands`` radial frequency bands of a latent.
-
-    Single-visit memories have no multi-visit 3D static validation, so only
-    their coarse low-frequency structure is passed to the memory adapter.
-    """
-    if latents.ndim != 5:
-        raise ValueError(f"latents must be 5-D, got shape {tuple(latents.shape)}")
-    if bands <= 0:
-        raise ValueError("bands must be positive")
-    keep = int(max(0, min(int(keep_bands), int(bands))))
-    if keep >= bands:
-        return latents
-    batch, _, frames, height, width = latents.shape
-    if masks is None:
-        masks = radial_band_masks(height, width, int(bands), latents.device)
-    weights = torch.zeros(
-        batch, int(bands), frames, device=latents.device, dtype=torch.float32
-    )
-    if keep > 0:
-        weights[:, :keep, :] = 1.0
-    return apply_band_filter(latents, weights, masks=masks)
-
-
 def band_relative_mse(
     prediction: torch.Tensor,
     target: torch.Tensor,

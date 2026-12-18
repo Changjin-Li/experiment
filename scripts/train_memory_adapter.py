@@ -267,10 +267,6 @@ def main() -> None:
     parser.add_argument("--rollout-weight", type=float, default=1.0)
     parser.add_argument("--delta-weight", type=float, default=0.05)
     parser.add_argument("--eval-base", type=int, default=1)
-    parser.add_argument("--lr-schedule", choices=("constant", "cosine"), default="constant")
-    parser.add_argument("--early-stop-patience", type=int, default=0)
-    parser.add_argument("--min-epochs", type=int, default=0)
-    parser.add_argument("--selection-metric", default="")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--log-every", type=int, default=5)
     args = parser.parse_args()
@@ -322,11 +318,6 @@ def main() -> None:
     optimizer = torch.optim.AdamW(
         adapter.parameters(), lr=args.lr, weight_decay=args.weight_decay
     )
-    scheduler = None
-    if str(args.lr_schedule) == "cosine":
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max(int(args.epochs), 1)
-        )
     loss_weights = {
         "prior_weight": args.prior_weight,
         "spectral_weight": args.spectral_weight,
@@ -433,8 +424,6 @@ def main() -> None:
     history = []
     best_val = None
     best_state = None
-    best_epoch = 0
-    epochs_without_improve = 0
     global_step = 0
     batch_size = max(int(args.batch_size), 1)
     for epoch in range(args.epochs):
@@ -484,42 +473,16 @@ def main() -> None:
                     key: round(float(np.mean([item[key] for item in val_metrics])), 5)
                     for key in val_metrics[0]
                 }
-                selection_key = (
-                    str(args.selection_metric)
-                    if args.selection_metric
-                    else ("rollout" if "rollout" in epoch_entry["val"] else "prior")
-                )
-                if selection_key not in epoch_entry["val"]:
-                    raise ValueError(
-                        f"selection metric {selection_key!r} not in validation metrics "
-                        f"{sorted(epoch_entry['val'].keys())}"
-                    )
+                selection_key = "rollout" if "rollout" in epoch_entry["val"] else "prior"
                 score = float(epoch_entry["val"][selection_key])
-                if best_val is None or score < best_val - 1e-6:
+                if best_val is None or score < best_val:
                     best_val = score
-                    best_epoch = epoch + 1
-                    epochs_without_improve = 0
                     best_state = {
                         key: value.detach().cpu().clone()
                         for key, value in adapter.state_dict().items()
                     }
-                else:
-                    epochs_without_improve += 1
-        if scheduler is not None:
-            scheduler.step()
         history.append(epoch_entry)
         log(json.dumps(epoch_entry))
-        if (
-            val_records
-            and int(args.early_stop_patience) > 0
-            and epoch + 1 >= max(int(args.min_epochs), 1)
-            and epochs_without_improve >= int(args.early_stop_patience)
-        ):
-            log(
-                f"early stop at epoch={epoch + 1} best_epoch={best_epoch} "
-                f"best_val={best_val:.5f}"
-            )
-            break
 
     checkpoint_payload = {
         "state_dict": best_state if best_state is not None else adapter.state_dict(),
@@ -547,7 +510,6 @@ def main() -> None:
         "pairs": len(records),
         "train_pairs": len(train_records),
         "val_pairs": len(val_records),
-        "best_epoch": int(best_epoch),
         "mode": args.mode,
         "parameters": int(sum(parameter.numel() for parameter in adapter.parameters())),
         "best_val": best_val,

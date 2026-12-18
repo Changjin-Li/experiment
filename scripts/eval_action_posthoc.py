@@ -157,8 +157,6 @@ def main() -> None:
     parser.add_argument("--link-baseline", type=int, default=1)
     parser.add_argument("--feature-cache", default="")
     parser.add_argument("--cache-only", type=int, default=0)
-    parser.add_argument("--single-visit-fallback", type=int, default=1)
-    parser.add_argument("--single-visit-blend", type=float, default=0.1)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -227,13 +225,7 @@ def main() -> None:
 
     plans = {}
     counts = {"abstain": 0, "no_prior": 0, "missing_entry": 0}
-    refiner_counts = {
-        "used": 0,
-        "single_visit_fallback": 0,
-        "missing_fused": 0,
-        "missing_base": 0,
-        "error": 0,
-    }
+    refiner_counts = {"used": 0, "missing_fused": 0, "missing_base": 0, "error": 0}
     delta_abs_means = []
     scale_means = []
     cache_tokens = []
@@ -292,49 +284,11 @@ def main() -> None:
             beta_floor=args.beta_floor,
         )
         refine_scale = float(gate_stats.get("quality", 1.0))
-        visit_count = int(result.get("visit_count", 0) or 0)
-        single_visit = visit_count == 1 or result.get("memory_tier") == "single_visit"
         prototypes = result.get("prototypes", [])
         clip_path = str(prototypes[0].get("clip_path", "")) if prototypes else ""
         fused_path = resolve_fused_clip_path(
             memory_root, clip_path, sidecar_quality.get(clip_path), memory_config
         )
-        if (
-            bool(args.single_visit_fallback)
-            and single_visit
-            and fused_path is None
-        ):
-            base_path = os.path.join(base_actions, f"{token}.npy")
-            if not os.path.isfile(base_path):
-                refiner_counts["missing_base"] += 1
-                continue
-            base_phys = np.load(base_path).astype(np.float32).reshape(-1, 3)
-            if base_phys.shape != (int(args.horizon), 3):
-                refiner_counts["missing_base"] += 1
-                continue
-            prior_array = np.asarray(prior, dtype=np.float32)
-            weights_array = (
-                np.asarray(prior_weights, dtype=np.float32)
-                if prior_weights is not None
-                else np.ones(int(args.horizon), dtype=np.float32)
-            )
-            delta_low = (
-                float(args.single_visit_blend)
-                * refine_scale
-                * weights_array[:, None]
-                * (prior_array - base_phys)
-            ).astype(np.float32)
-            corrected = (base_phys + delta_low).astype(np.float32)
-            np.save(os.path.join(pred_dir, f"{token}.npy"), corrected)
-            plans[token] = {
-                "refine_scale": refine_scale,
-                "delta_abs_mean": float(np.mean(np.abs(delta_low))),
-                "fallback": "single_visit_geometry_lowfreq",
-            }
-            refiner_counts["single_visit_fallback"] += 1
-            delta_abs_means.append(float(np.mean(np.abs(delta_low))))
-            scale_means.append(refine_scale)
-            continue
         if fused_path is None:
             refiner_counts["missing_fused"] += 1
             continue

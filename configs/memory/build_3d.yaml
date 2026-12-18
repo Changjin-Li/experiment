@@ -1,7 +1,7 @@
-# SSM static-scene memory construction for repeated route segments.
-memory: outputs/memory/trainval/memory_index.json
+# Unified single/multi-visit SSM static-scene memory construction.
+memory: outputs/memory/trainval_layered/memory_index.json
 index: outputs/clip_index_trainval.json
-out_root: outputs/memory/trainval_3d_ssm
+out_root: outputs/memory/trainval_3d_ssm_unified
 segment_file: ""
 max_segments: 0
 segment_sampling: ordered

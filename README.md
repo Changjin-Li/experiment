@@ -61,11 +61,17 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
 - `outputs/` is git-ignored; indexes and evaluation outputs belong there or on
   the data disk, not in the repository.
 - Canonical output locations:
-  - base memory bank: `outputs/memory/trainval`
-  - static-scene SSM memory bank: `outputs/memory/trainval_3d_ssm_active`
+  - base memory banks: `outputs/memory/trainval` (multi-visit trainval build) and
+    `outputs/memory/trainval_layered` (single/multi-visit build with
+    `min_visits_per_segment=1`)
+  - multi-visit static-scene SSM memory bank: `outputs/memory/trainval_3d_ssm_active`
+  - unified single/multi-visit 3D SSM memory bank:
+    `outputs/memory/trainval_3d_ssm_unified`
   - video evaluation (base / SSM): `outputs/evaluation/navtest_video_3d_ssm_active_base`
     and `outputs/evaluation/navtest_video_3d_ssm_active`
-  - action evaluation: `outputs/evaluation/navtest_action`
+  - action evaluation: `outputs/evaluation/navtest_action` (multi-visit SSM memory,
+    validated recipe) and `outputs/evaluation/navtest_action_unified` (unified 3D
+    memory)
   - baseline reference rows: `outputs/baseline/navtest_video/rows.jsonl` and
     `outputs/baseline/navtest_action/rows.jsonl`
 - Smoke / validation runs write to `/tmp/<name>/` on the server and are deleted
@@ -160,9 +166,7 @@ residual refiner from the retrieved SSM memory:
   (4,069 train / 577 validation by log). Residual heads are zero-initialized
   so the model starts exactly at the frozen baseline proposal.
 
-The earlier flow-latent initialization variant (`scripts/eval_memory_action.py`,
-`configs/evaluation/eval_action.yaml`) remains available as an ablation. The
-final base-anchored refinement pipeline is reproduced by:
+The final base-anchored refinement pipeline is reproduced by:
 
 ```bash
 # frozen SimWAM baseline proposals on trainval memory-active scenes
@@ -191,8 +195,8 @@ code history for reference.
 
 ## Static-scene SSM memory extraction and reliable injection
 
-The SSM framework extracts static-scene memory from repeated trainval route
-segments and removes dynamic-scene distractors before injection:
+The SSM framework extracts static-scene memory from trainval route segments and
+removes dynamic-scene distractors before injection:
 
 - `dcrm.memory3d.reconstruction` runs frozen VGGT on sampled frames of each
   visit, aligns predicted cameras/depth to the known ego trajectory with a
@@ -217,26 +221,39 @@ segments and removes dynamic-scene distractors before injection:
   retrieved canonical route geometry and SSM fused memory latents into a
   reliability-gated action residual refinement on top of the frozen SimWAM
   proposal, evaluated end-to-end with the official NAVSIM PDMS scorer;
+- single-visit segments are handled by the same pipeline
+  (`min_valid_visits=1`, `single_visit_3d=1`): the reconstructed VGGT frames of
+  one visit are treated as intra-visit pseudo-views
+  (`dcrm.memory3d.alignment.slot_camera_frames`), the same depth-map
+  visibility/free-space consensus runs within the visit
+  (`evidence_mode=intra_visit`), and the resulting static reliability is scaled
+  by `single_visit_static_reliability_scale=0.5` (with
+  `single_visit_min_static_views=2`, `single_visit_min_static_fraction=0.25`).
+  Multi-visit segments keep cross-visit visibility (`evidence_mode=cross_visit`,
+  scale `1.0`), so both tiers share the same fused clip schema
+  (`latents [48,3,24,42]` + `reliability [3,24,42]`) and sidecar format;
 - `scripts/eval_memory_injection.py` reads the reliability map and passes it to
   `dcrm.injection.adapter.SpectralMemoryAdapter`; the adapter explicitly masks
   the anchored memory, low-rank residual correction, spectral prior and
   reliability summary features with the static reliability map, and both the
   initialization weight `beta * reliability` and spectral guidance are gated
   so remembered dynamic regions fall back to the current observation / base
-  model. `scripts/train_memory_adapter.py` reads reliability maps directly from
-  fused clip files and trains the reliability-conditioned adapter through the
-  same rollout/prior objective; `scripts/build_injection_pairs.py` supports
-  `--require-fused-clips` to build training pairs only for SSM memory clips
-  that contain reliability maps.
+  model. Single- and multi-visit segments go through the same reliability-gated
+  path because the unified 3D pipeline produces a fused clip with a reliability
+  map for each single-visit segment as well. `scripts/train_memory_adapter.py`
+  reads reliability maps directly from fused clip files and trains the
+  reliability-conditioned adapter through the same rollout/prior objective;
+  `scripts/build_injection_pairs.py` supports `--require-fused-clips` to build
+  training pairs only for SSM memory clips that contain reliability maps.
 
 ```bash
-# build SSM static memories for selected trainval route segments
+# build unified single/multi-visit 3D static memories for trainval segments
 python -m dcrm.memory3d.pipeline --config configs/memory/build_3d.yaml
-# evaluate video metrics with the SSM memory root
+# evaluate video metrics with the unified 3D memory root
 python scripts/eval_memory_injection.py \
   --config configs/evaluation/eval_video.yaml \
-  --memory outputs/memory/trainval_3d_ssm/memory_index.json \
-  --out outputs/evaluation/navtest_video_3d_ssm
+  --memory outputs/memory/trainval_3d_ssm_unified/memory_index.json \
+  --out outputs/evaluation/navtest_video_3d_ssm_unified
 ```
 
 The SSM memory root reuses the base `memory_index.json` (hardlinked or copied)
@@ -244,6 +261,28 @@ and writes fused clips with `latents` and `reliability` under `fused_clips/`,
 so retrieval works unchanged. The pipeline caches VGGT
 depth/confidence/cameras per visit and writes a per-segment sidecar JSONL with
 visibility and static-memory diagnostics.
+
+On the full trainval split the base memory with `min_visits_per_segment=1`
+contains 10,563 segments (7,317 multi-visit + 3,246 single-visit, 52,642 visits,
+17,846 prototypes). The unified 3D build adds 3,246 single-visit fused
+prototypes (`mean_reliability=0.1823`, `mean_static_fraction=0.5402`, 3,245 of
+3,246 segments with static memory applied) to the multi-visit SSM fused clips,
+giving 6,241 fused clip files and 4,526 sidecar rows in total. With the
+base-anchored action refiner the unified memory reaches full-navtest PDMS
+`0.90159` (baseline `0.90048`) and memory-active PDMS `0.90149` over 5,957
+active scenes versus `0.89922` for the baseline (paired `+0.002270`, SE
+`0.001171`, 2815/1580/1562 wins/losses/ties; EP `+0.005039`, DAC `+0.002686`,
+NC `-0.001427`, TTC `-0.003022`), compared with `0.90163` full PDMS for the
+multi-visit-only SSM memory (`outputs/evaluation/navtest_action`).
+
+Two additional directions were evaluated on the complete split and then removed
+from the code base because they did not improve the validated results: a
+two-stage cross-attention reliability-aware action decoder reached full-navtest
+PDMS `0.8998` (below the base-anchored refiner), and training the video
+spectral adapter longer (8 epochs, cosine decay, early stopping) on
+unified-memory pairs gave validation rollout `0.27030` versus `0.26968` for the
+base model. The validated recipe remains the 2-epoch spectral adapter and the
+base-anchored action refiner.
 
 On the 30-segment high-repeat SSM pilot (83 static-memory prototypes, mean
 reliability coverage `0.793`, mean reliability `0.558`) evaluated on all 817
