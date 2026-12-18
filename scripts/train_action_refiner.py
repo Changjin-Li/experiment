@@ -406,10 +406,28 @@ def _train(args, cache_path: str, out_dir: str) -> None:
     target_norm = data["target_norm"].astype(np.float32)
     quality = data["quality"].astype(np.float32)
     baseline_actions = args.baseline_actions
+    baseline_cache_path = os.path.join(
+        os.path.dirname(os.path.abspath(cache_path)), "trainval_baseline_norm.npz"
+    )
+    cached_baseline = {}
+    if os.path.isfile(baseline_cache_path):
+        with np.load(baseline_cache_path, allow_pickle=True) as cached:
+            cached_tokens = cached["tokens"].astype(str)
+            cached_values = cached["baseline_norm"].astype(np.float32)
+        cached_baseline = {
+            token: cached_values[index]
+            for index, token in enumerate(cached_tokens)
+        }
+        log(f"loaded cached baseline norm tokens={len(cached_baseline)}")
     valid_indices = []
     baseline_norm_list = []
     missing_baseline = 0
     for index, token in enumerate(tokens):
+        cached_pose = cached_baseline.get(token)
+        if cached_pose is not None and cached_pose.shape == (int(args.horizon), 3):
+            baseline_norm_list.append(cached_pose)
+            valid_indices.append(index)
+            continue
         path = os.path.join(baseline_actions, f"{token}.npy")
         if not os.path.isfile(path):
             missing_baseline += 1
@@ -433,6 +451,14 @@ def _train(args, cache_path: str, out_dir: str) -> None:
     target_norm = torch.from_numpy(target_norm[valid])
     quality = torch.from_numpy(quality[valid])
     base_norm = torch.from_numpy(np.stack(baseline_norm_list, axis=0))
+    if len(cached_baseline) < len(tokens):
+        os.makedirs(os.path.dirname(os.path.abspath(baseline_cache_path)), exist_ok=True)
+        np.savez(
+            baseline_cache_path,
+            tokens=tokens,
+            baseline_norm=base_norm.numpy().astype(np.float32),
+        )
+        log(f"saved baseline norm cache={baseline_cache_path}")
     n_samples, feature_dim = features.shape
     log(
         f"training samples={n_samples} feature_dim={feature_dim} "

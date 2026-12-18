@@ -35,6 +35,13 @@ class MemoryConfig:
     consistency_sigma_yaw: float = 0.15
     consistency_sigma_speed: float = 0.5
     min_visits_for_confidence: float = 2.0
+    single_visit_std_x: float = 0.75
+    single_visit_std_z: float = 0.75
+    single_visit_std_yaw: float = 0.10
+    single_visit_std_curvature: float = 0.03
+    single_visit_speed_sigma: float = 1.0
+    single_visit_score_reliability: float = 0.5
+    single_visit_score_progress: float = 0.25
     sigma_pos: float = 2.0
     sigma_yaw: float = 0.15
     sigma_speed: float = 0.5

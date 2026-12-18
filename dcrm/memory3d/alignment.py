@@ -47,6 +47,29 @@ def visit_camera_frames(
     return frames
 
 
+def slot_camera_frames(
+    window_entries: list[dict],
+    window_indices: list[int],
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Camera ``(first_pose, center, rotation)`` for each sampled VGGT frame."""
+    yaws = np.asarray([float(entry["pose"][2]) for entry in window_entries])
+    speeds = np.asarray(
+        [
+            float(np.hypot(entry["ego"][0], entry["ego"][1]))
+            for entry in window_entries
+        ]
+    )
+    timestamps = np.asarray([float(entry["ts"]) / 1e6 for entry in window_entries])
+    track = relative_track(yaws, speeds, timestamps)
+    first_pose = np.asarray(window_entries[0]["pose"][:3], dtype=np.float64)
+    frames = []
+    for index in window_indices:
+        row = track[int(index)]
+        center = np.asarray([row[0], 0.0, row[1]], dtype=np.float64)
+        frames.append((first_pose, center, camera_rotation(float(row[2]))))
+    return frames
+
+
 def resolve_prototype_camera(
     prototype: dict,
     raw_index: dict,

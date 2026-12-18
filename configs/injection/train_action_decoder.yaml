@@ -1,0 +1,16 @@
+# Train the reliability-aware cross-modal action decoder on trainval memory features.
+cache: outputs/injection/action_refiner/trainval_features.npz
+baseline_cache: outputs/injection/action_refiner/trainval_baseline_norm.npz
+out: outputs/injection/action_decoder
+hidden: 128
+heads: 4
+dropout: 0.1
+horizon: 8
+epochs: 40
+batch_size: 512
+lr: 0.001
+weight_decay: 0.0001
+hard_weight: 0.5
+val_fraction: 0.15
+seed: 0
+device: cuda

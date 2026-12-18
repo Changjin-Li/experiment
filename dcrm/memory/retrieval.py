@@ -111,7 +111,23 @@ def _score_segment(
     )
     reliability = max(0.0, min(1.0, float(segment.get("reliability", 0.0))))
     progress_confidence = max(0.0, min(1.0, float(projection["confidence"])))
-    score = geometry_score * reliability * (0.5 + 0.5 * progress_confidence)
+    visit_count = int(
+        segment.get("n_source_visits")
+        or segment.get("n_valid_visits")
+        or len(segment.get("source_visits", []))
+        or 0
+    )
+    if visit_count <= 1:
+        score_reliability = max(
+            reliability, float(config.single_visit_score_reliability)
+        )
+        score_progress = max(
+            progress_confidence, float(config.single_visit_score_progress)
+        )
+    else:
+        score_reliability = reliability
+        score_progress = progress_confidence
+    score = geometry_score * score_reliability * (0.5 + 0.5 * score_progress)
     return {
         "score": score,
         "geometry_score": geometry_score,
@@ -201,6 +217,8 @@ def retrieve_memory(
         return {
             "abstain": True,
             "segment_key": None,
+            "visit_count": 0,
+            "memory_tier": "none",
             "prototypes": [],
             "confidence": {
                 "retrieval_score": 0.0,
@@ -231,9 +249,18 @@ def retrieve_memory(
         value = float(np.clip(value, 0.0, 1.0))
         retime.append(round(value * (int(config.frames) - 1), 4))
 
+    visit_count = int(
+        best_segment.get("n_source_visits")
+        or best_segment.get("n_valid_visits")
+        or len(best_segment.get("source_visits", []))
+        or 0
+    )
+    memory_tier = "multi_visit" if visit_count >= 2 else "single_visit"
     return {
         "abstain": bool(abstain),
         "segment_key": best_key,
+        "visit_count": visit_count,
+        "memory_tier": memory_tier,
         "canonical_frame": best_segment["canonical_frame"],
         "geometry": best_segment["geometry"],
         "motion": best_segment.get("motion", {}),

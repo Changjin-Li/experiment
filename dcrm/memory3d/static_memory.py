@@ -25,6 +25,7 @@ def compose_static_memory(
     *,
     reliability_target: float = 0.5,
     replacement_weight: float = 1.0,
+    reliability_scale: float = 1.0,
 ) -> dict:
     """Build a static memory latent and its per-cell reliability map."""
     prototype = np.asarray(prototype_latent, dtype=np.float32)
@@ -41,7 +42,10 @@ def compose_static_memory(
             f"confidence shape {confidence.shape} != expected {prototype.shape[1:]}"
         )
     target = max(float(reliability_target), 1e-4)
-    reliability = np.clip(confidence / target, 0.0, 1.0).astype(np.float32)
+    reliability = np.clip(confidence / target, 0.0, 1.0)
+    reliability = np.clip(
+        reliability * float(np.clip(reliability_scale, 0.0, 1.0)), 0.0, 1.0
+    ).astype(np.float32)
     weight = np.clip(
         float(replacement_weight) * reliability, 0.0, 1.0
     )[None, :, :, :]

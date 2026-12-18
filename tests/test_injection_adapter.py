@@ -449,3 +449,38 @@ def test_action_refiner_forward_loss_and_checkpoint(tmp_path):
         out_model = model(features, base_norm, prior, weights)["delta_phys"]
         out_loaded = loaded(features, base_norm, prior, weights)["delta_phys"]
     assert torch.allclose(out_model, out_loaded, atol=1e-5)
+
+
+def test_cross_modal_action_decoder_forward_and_loss():
+    from dcrm.injection.action_decoder import (
+        CrossModalActionDecoder,
+        action_decoder_loss,
+        features_to_memory_tokens,
+    )
+    from dcrm.injection.action_refiner import FEATURE_DIM
+
+    torch.manual_seed(0)
+    model = CrossModalActionDecoder(hidden=32, heads=4, dropout=0.0)
+    features = torch.randn(2, FEATURE_DIM)
+    tokens, metadata, reliability = features_to_memory_tokens(features)
+    assert tokens.shape == (2, 72, 97)
+    assert metadata.shape == (2, 34)
+    assert reliability.shape == (2, 72)
+    model.set_normalization_from_features(features)
+    base_norm = torch.randn(2, 8, 3)
+    prior_norm = torch.randn(2, 8, 3)
+    weights = torch.ones(2, 8)
+    quality = torch.full((2,), 0.5)
+    out = model(features, base_norm, prior_norm, weights, quality=quality)
+    assert out["delta_phys"].shape == (2, 8, 3)
+    assert out["effective_delta"].shape == (2, 8, 3)
+    assert out["gate_scene"].shape == (2,)
+    assert out["gate_horizon"].shape == (2, 8)
+    target = torch.randn(2, 8, 3)
+    loss, metrics = action_decoder_loss(
+        out, base_norm, target, hard_weight=0.5
+    )
+    assert "ade" in metrics and "gate" in metrics
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)

@@ -27,6 +27,7 @@ from dcrm.experiments.provenance import save_json
 from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
 from dcrm.injection import SpectralMemoryAdapter, context_vector, memory_conditioned_rollout
 from dcrm.injection.config import AdapterConfig
+from dcrm.injection.spectral import low_pass_latent
 from dcrm.injection.rollout import denoise_from_state
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
 from dcrm.memory.appearance import image_descriptor
@@ -241,6 +242,9 @@ def main() -> None:
     parser.add_argument("--paired-base", type=int, default=1)
     parser.add_argument("--adapter-beta-max", type=float, default=-1.0)
     parser.add_argument("--use-memory-reliability", type=int, default=1)
+    parser.add_argument("--single-visit-lowfreq", type=int, default=1)
+    parser.add_argument("--single-visit-keep-bands", type=int, default=2)
+    parser.add_argument("--single-visit-reliability", type=float, default=0.4)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -375,6 +379,8 @@ def main() -> None:
                         "log": scene["log"],
                         "index": scene["index"],
                         "segment_key": plan["result"].get("segment_key"),
+                        "visit_count": plan["result"].get("visit_count", 0),
+                        "memory_tier": plan["result"].get("memory_tier"),
                         "has_memory": False,
                         "abstain": True,
                         "confidence": plan["result"].get("confidence", {}),
@@ -601,11 +607,44 @@ def main() -> None:
                 raise ValueError(
                     f"prototype latent shape {tuple(memory_tensor.shape)} != {expected_shape}"
                 )
-            memory_tensors.append(memory_tensor)
+            visit_count = int(plan["result"].get("visit_count", 0) or 0)
+            single_visit = visit_count == 1 or (
+                plan["result"].get("memory_tier") == "single_visit"
+            )
             reliability_np = prototype_reliabilities.get(
                 plan["prototype"]["clip_path"]
             )
-            if bool(args.use_memory_reliability) and reliability_np is not None:
+            has_static_reliability = (
+                bool(args.use_memory_reliability) and reliability_np is not None
+            )
+            single_fallback = single_visit and not has_static_reliability
+            if single_fallback and bool(args.single_visit_lowfreq):
+                memory_tensor = low_pass_latent(
+                    memory_tensor.float(),
+                    int(args.single_visit_keep_bands),
+                    bands=int(adapter_config.bands),
+                ).to(dtype=memory_tensor.dtype)
+            memory_tensors.append(memory_tensor)
+            if single_fallback:
+                single_reliability = (
+                    float(args.single_visit_reliability)
+                    if bool(args.use_memory_reliability)
+                    else 1.0
+                )
+                memory_reliabilities.append(
+                    torch.full(
+                        (
+                            1,
+                            adapter_config.latent_frames,
+                            latent_height,
+                            latent_width,
+                        ),
+                        single_reliability,
+                        device=device,
+                        dtype=torch.float32,
+                    )
+                )
+            elif has_static_reliability:
                 expected_reliability = (
                     adapter_config.latent_frames,
                     latent_height,
@@ -741,6 +780,8 @@ def main() -> None:
                         "log": scene["log"],
                         "index": scene["index"],
                         "segment_key": plan["result"].get("segment_key"),
+                        "visit_count": plan["result"].get("visit_count", 0),
+                        "memory_tier": plan["result"].get("memory_tier"),
                         "has_memory": True,
                         "abstain": False,
                         "confidence": plan["result"].get("confidence", {}),

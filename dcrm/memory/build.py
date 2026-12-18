@@ -152,6 +152,16 @@ def aggregate_geometry(visits: list[dict], config: MemoryConfig) -> dict:
         speed_median = _weighted_median(speeds, weights)
         speed_q10 = _weighted_quantile(speeds, weights, 0.1)
         speed_q90 = _weighted_quantile(speeds, weights, 0.9)
+        if len(valid) <= 1:
+            x_std = max(x_std, float(config.single_visit_std_x))
+            z_std = max(z_std, float(config.single_visit_std_z))
+            yaw_std = max(yaw_std, float(config.single_visit_std_yaw))
+            curvature_std = max(
+                curvature_std, float(config.single_visit_std_curvature)
+            )
+            speed_half = 1.2816 * float(config.single_visit_speed_sigma)
+            speed_q10 = max(0.0, float(speed_median) - speed_half)
+            speed_q90 = float(speed_median) + speed_half
 
         consistency = math.exp(
             -(
@@ -688,6 +698,11 @@ def build_memory(
             "appearance_pool": config.appearance_pool,
             "appearance_threshold": config.appearance_threshold,
             "min_visits_for_confidence": config.min_visits_for_confidence,
+            "single_visit_std_x": config.single_visit_std_x,
+            "single_visit_std_z": config.single_visit_std_z,
+            "single_visit_std_yaw": config.single_visit_std_yaw,
+            "single_visit_std_curvature": config.single_visit_std_curvature,
+            "single_visit_speed_sigma": config.single_visit_speed_sigma,
             "visual_enabled": int(config.visual_enabled),
         },
         "stats": {

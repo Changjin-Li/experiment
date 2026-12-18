@@ -39,6 +39,101 @@ def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
 
 
+def _link_baseline(base_actions: str, pred_dir: str, base_tokens: list[str]) -> int:
+    linked = 0
+    for token in base_tokens:
+        target = os.path.join(pred_dir, f"{token}.npy")
+        if os.path.exists(target):
+            continue
+        source = os.path.join(base_actions, f"{token}.npy")
+        if not os.path.exists(source):
+            continue
+        try:
+            os.link(source, target)
+        except OSError:
+            with open(source, "rb") as f_in, open(target, "wb") as f_out:
+                f_out.write(f_in.read())
+        linked += 1
+    return linked
+
+
+def _write_cached_refinement(
+    *,
+    args,
+    refiner,
+    cache_path: str,
+    base_actions: str,
+    base_tokens: list[str],
+    pred_dir: str,
+) -> None:
+    import torch
+
+    data = np.load(cache_path, allow_pickle=True)
+    tokens = data["tokens"].astype(str)
+    features = torch.from_numpy(data["features"].astype(np.float32))
+    base_phys = data["base_phys"].astype(np.float32)
+    prior_norm = torch.from_numpy(data["prior_norm"].astype(np.float32))
+    prior_weights = torch.from_numpy(data["prior_weights"].astype(np.float32))
+    quality = data["quality"].astype(np.float32)
+    plans = {}
+    delta_abs_means = []
+    scale_means = []
+    started = time.time()
+    with torch.no_grad():
+        for start in range(0, len(tokens), 512):
+            end = min(start + 512, len(tokens))
+            batch_features = features[start:end]
+            batch_base = torch.from_numpy(base_phys[start:end])
+            out = refiner(
+                batch_features,
+                batch_base,
+                prior_norm[start:end],
+                prior_weights[start:end],
+            )
+            deltas = out["delta_phys"].cpu().numpy()
+            batch_quality = quality[start:end]
+            corrected = (
+                base_phys[start:end]
+                + float(args.refine_blend) * batch_quality[:, None, None] * deltas
+            ).astype(np.float32)
+            for offset, token in enumerate(tokens[start:end]):
+                np.save(os.path.join(pred_dir, f"{token}.npy"), corrected[offset])
+                scale = float(batch_quality[offset])
+                delta_abs = float(np.mean(np.abs(deltas[offset])))
+                plans[str(token)] = {
+                    "refine_scale": scale,
+                    "delta_abs_mean": delta_abs,
+                }
+                delta_abs_means.append(delta_abs)
+                scale_means.append(scale)
+    linked = _link_baseline(base_actions, pred_dir, base_tokens) if args.link_baseline else 0
+    active_tokens = sorted(plans)
+    with open(
+        os.path.join(args.out, "filters", "active_tokens.yaml"),
+        "w",
+        encoding="utf-8",
+    ) as handle:
+        yaml.safe_dump({"tokens": active_tokens}, handle, sort_keys=False)
+    summary = {
+        "official_tokens": len(base_tokens),
+        "active_tokens": len(active_tokens),
+        "counts": {},
+        "refiner_counts": {"used": len(active_tokens)},
+        "delta_abs_mean": round(float(np.mean(delta_abs_means)), 5)
+        if delta_abs_means
+        else 0.0,
+        "refine_scale_mean": round(float(np.mean(scale_means)), 4)
+        if scale_means
+        else 0.0,
+        "linked_baseline": linked,
+        "feature_cache": cache_path,
+        "elapsed": round(time.time() - started, 1),
+    }
+    save_json(os.path.join(args.out, "refiner_summary.json"), summary, config=vars(args))
+    log(f"summary={summary}")
+    log("done")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
@@ -60,6 +155,10 @@ def main() -> None:
     )
     parser.add_argument("--refine-blend", type=float, default=1.0)
     parser.add_argument("--link-baseline", type=int, default=1)
+    parser.add_argument("--feature-cache", default="")
+    parser.add_argument("--cache-only", type=int, default=0)
+    parser.add_argument("--single-visit-fallback", type=int, default=1)
+    parser.add_argument("--single-visit-blend", type=float, default=0.1)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -114,12 +213,36 @@ def main() -> None:
             if token in token_set and token not in entries_by_token:
                 entries_by_token[token] = (log_name, entry)
     log(f"official tokens={len(base_tokens)} matched_entries={len(entries_by_token)}")
+    if args.feature_cache and os.path.isfile(args.feature_cache) and not args.cache_only:
+        log(f"using feature cache={args.feature_cache}")
+        _write_cached_refinement(
+            args=args,
+            refiner=refiner,
+            cache_path=args.feature_cache,
+            base_actions=base_actions,
+            base_tokens=base_tokens,
+            pred_dir=pred_dir,
+        )
+        return
 
     plans = {}
     counts = {"abstain": 0, "no_prior": 0, "missing_entry": 0}
-    refiner_counts = {"used": 0, "missing_fused": 0, "missing_base": 0, "error": 0}
+    refiner_counts = {
+        "used": 0,
+        "single_visit_fallback": 0,
+        "missing_fused": 0,
+        "missing_base": 0,
+        "error": 0,
+    }
     delta_abs_means = []
     scale_means = []
+    cache_tokens = []
+    cache_logs = []
+    cache_features = []
+    cache_base_phys = []
+    cache_prior_norm = []
+    cache_prior_weights = []
+    cache_quality = []
     started = time.time()
     for index, token in enumerate(base_tokens):
         found = entries_by_token.get(token)
@@ -169,11 +292,49 @@ def main() -> None:
             beta_floor=args.beta_floor,
         )
         refine_scale = float(gate_stats.get("quality", 1.0))
+        visit_count = int(result.get("visit_count", 0) or 0)
+        single_visit = visit_count == 1 or result.get("memory_tier") == "single_visit"
         prototypes = result.get("prototypes", [])
         clip_path = str(prototypes[0].get("clip_path", "")) if prototypes else ""
         fused_path = resolve_fused_clip_path(
             memory_root, clip_path, sidecar_quality.get(clip_path), memory_config
         )
+        if (
+            bool(args.single_visit_fallback)
+            and single_visit
+            and fused_path is None
+        ):
+            base_path = os.path.join(base_actions, f"{token}.npy")
+            if not os.path.isfile(base_path):
+                refiner_counts["missing_base"] += 1
+                continue
+            base_phys = np.load(base_path).astype(np.float32).reshape(-1, 3)
+            if base_phys.shape != (int(args.horizon), 3):
+                refiner_counts["missing_base"] += 1
+                continue
+            prior_array = np.asarray(prior, dtype=np.float32)
+            weights_array = (
+                np.asarray(prior_weights, dtype=np.float32)
+                if prior_weights is not None
+                else np.ones(int(args.horizon), dtype=np.float32)
+            )
+            delta_low = (
+                float(args.single_visit_blend)
+                * refine_scale
+                * weights_array[:, None]
+                * (prior_array - base_phys)
+            ).astype(np.float32)
+            corrected = (base_phys + delta_low).astype(np.float32)
+            np.save(os.path.join(pred_dir, f"{token}.npy"), corrected)
+            plans[token] = {
+                "refine_scale": refine_scale,
+                "delta_abs_mean": float(np.mean(np.abs(delta_low))),
+                "fallback": "single_visit_geometry_lowfreq",
+            }
+            refiner_counts["single_visit_fallback"] += 1
+            delta_abs_means.append(float(np.mean(np.abs(delta_low))))
+            scale_means.append(refine_scale)
+            continue
         if fused_path is None:
             refiner_counts["missing_fused"] += 1
             continue
@@ -207,6 +368,18 @@ def main() -> None:
             base_norm = normalize_action_poses(base_phys)
             prior_norm = normalize_action_poses(prior)
             weight_array = np.asarray(prior_weights, dtype=np.float32)
+            if args.feature_cache:
+                cache_tokens.append(token)
+                cache_logs.append(log_name)
+                cache_features.append(features[0].numpy().astype(np.float16))
+                cache_base_phys.append(base_phys.astype(np.float32))
+                cache_prior_norm.append(prior_norm.astype(np.float32))
+                cache_prior_weights.append(weight_array.astype(np.float32))
+                cache_quality.append(float(refine_scale))
+            if args.cache_only:
+                plans[token] = {"refine_scale": refine_scale, "delta_abs_mean": 0.0}
+                refiner_counts["used"] += 1
+                continue
             with torch.no_grad():
                 out = refiner(
                     features,
@@ -236,21 +409,25 @@ def main() -> None:
                 f"elapsed={time.time() - started:.0f}s"
             )
 
+    if args.feature_cache and cache_tokens:
+        os.makedirs(
+            os.path.dirname(os.path.abspath(args.feature_cache)), exist_ok=True
+        )
+        np.savez(
+            args.feature_cache,
+            tokens=np.asarray(cache_tokens),
+            logs=np.asarray(cache_logs),
+            features=np.stack(cache_features, axis=0),
+            base_phys=np.stack(cache_base_phys, axis=0),
+            prior_norm=np.stack(cache_prior_norm, axis=0),
+            prior_weights=np.stack(cache_prior_weights, axis=0),
+            quality=np.asarray(cache_quality, dtype=np.float32),
+        )
+        log(
+            f"saved feature cache={args.feature_cache} tokens={len(cache_tokens)}"
+        )
     if args.link_baseline:
-        linked = 0
-        for token in base_tokens:
-            target = os.path.join(pred_dir, f"{token}.npy")
-            if os.path.exists(target):
-                continue
-            source = os.path.join(base_actions, f"{token}.npy")
-            if not os.path.exists(source):
-                continue
-            try:
-                os.link(source, target)
-            except OSError:
-                with open(source, "rb") as f_in, open(target, "wb") as f_out:
-                    f_out.write(f_in.read())
-            linked += 1
+        linked = _link_baseline(base_actions, pred_dir, base_tokens)
         log(f"linked baseline actions={linked}")
     active_tokens = sorted(plans)
     with open(

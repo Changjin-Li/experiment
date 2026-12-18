@@ -42,6 +42,7 @@ from dcrm.paths import (
 )
 from dcrm.memory3d.alignment import (
     resolve_prototype_camera,
+    slot_camera_frames,
     visit_camera_frames,
 )
 from dcrm.memory3d.fusion import appearance_weights_from_descriptors
@@ -252,8 +253,8 @@ def _process_segment(
         "visits_used": 0,
         "prototypes": [],
     }
-    if len(visits) < 2:
-        record["skipped"] = "fewer than two resolvable visits"
+    if len(visits) < 1:
+        record["skipped"] = "no resolvable visits"
         return record
     canonical_frame = np.asarray(segment["canonical_frame"], dtype=np.float64)
     visit_recons = []
@@ -301,8 +302,13 @@ def _process_segment(
                 "depth_scale": round(float(reconstruction.depth_scale), 4),
             }
         )
-    if len(visit_recons) < 2:
-        record["skipped"] = "fewer than two reconstructed visits"
+    if len(visit_recons) < 1:
+        record["skipped"] = "no reconstructed visits"
+        record["visits_detail"] = visit_records
+        return record
+    single_visit = len(visit_recons) == 1
+    if single_visit and not bool(args.single_visit_3d):
+        record["skipped"] = "single-visit 3D reconstruction disabled"
         record["visits_detail"] = visit_records
         return record
     record["visits_used"] = len(visit_recons)
@@ -321,8 +327,8 @@ def _process_segment(
             continue
         visit_latents.append(latent)
         valid_visit_recons.append(item)
-    if len(visit_latents) < 2:
-        record["skipped"] = "fewer than two encoded visit latents"
+    if len(visit_latents) < 1:
+        record["skipped"] = "no encoded visit latents"
         return record
     latent_shape = visit_latents[0].shape
     for latent in visit_latents:
@@ -344,26 +350,78 @@ def _process_segment(
         )
         for item in visit_recons
     ]
-    consensus = build_visibility_consensus(
-        [item["canonical_points"] for item in visit_recons],
-        visit_frames,
-        canonical_frame,
-        (int(args.encode_height), int(args.encode_width)),
-        voxel_size=float(args.voxel_size),
-        min_visits=int(args.min_static_visits),
-        point_conf_per_visit=[
-            item["reconstruction"].point_conf for item in visit_recons
-        ],
-        min_visit_fraction=float(args.min_static_visit_fraction),
-        surface_tolerance=float(args.visibility_surface_tolerance),
-        surface_ratio=float(args.visibility_surface_ratio),
-        conflict_weight=float(args.visibility_conflict_weight),
-        max_conflict_fraction=float(args.visibility_max_conflict_fraction),
-        consistency_sigma=float(args.visibility_consistency_sigma),
-        observation_sigma=float(args.visibility_observation_sigma),
-        grid_scale=int(args.visibility_grid_scale),
-    )
-    record["visibility_consensus"] = consensus["stats"]
+    if single_visit:
+        item = visit_recons[0]
+        reconstruction = item["reconstruction"]
+        canonical_points = item["canonical_points"]
+        frame_slots = np.asarray(reconstruction.frame_slots, dtype=np.int64)
+        slot_frames = slot_camera_frames(
+            item["visit"]["window_entries"],
+            [int(index) for index in reconstruction.frame_window_indices],
+        )
+        pseudo_points = []
+        pseudo_frames = []
+        pseudo_conf = []
+        slot_indices = []
+        for slot in range(len(slot_frames)):
+            mask = frame_slots == slot
+            if not np.any(mask):
+                continue
+            pseudo_points.append(canonical_points[mask])
+            pseudo_conf.append(reconstruction.point_conf[mask])
+            pseudo_frames.append([slot_frames[slot]])
+            slot_indices.append(np.flatnonzero(mask))
+        if len(pseudo_points) < 2:
+            record["skipped"] = "single visit has fewer than two frame views"
+            return record
+        consensus = build_visibility_consensus(
+            pseudo_points,
+            pseudo_frames,
+            canonical_frame,
+            (int(args.encode_height), int(args.encode_width)),
+            voxel_size=float(args.voxel_size),
+            min_visits=int(args.single_visit_min_static_views),
+            point_conf_per_visit=pseudo_conf,
+            min_visit_fraction=float(args.single_visit_min_static_fraction),
+            surface_tolerance=float(args.visibility_surface_tolerance),
+            surface_ratio=float(args.visibility_surface_ratio),
+            conflict_weight=float(args.visibility_conflict_weight),
+            max_conflict_fraction=float(args.visibility_max_conflict_fraction),
+            consistency_sigma=float(args.visibility_consistency_sigma),
+            observation_sigma=float(args.visibility_observation_sigma),
+            grid_scale=int(args.visibility_grid_scale),
+        )
+        full_weights = np.zeros(len(canonical_points), dtype=np.float32)
+        for indices, weights in zip(slot_indices, consensus["point_static_weight"]):
+            full_weights[indices] = weights
+        point_static_weights = [full_weights]
+        record["evidence_mode"] = "intra_visit"
+    else:
+        consensus = build_visibility_consensus(
+            [item["canonical_points"] for item in visit_recons],
+            visit_frames,
+            canonical_frame,
+            (int(args.encode_height), int(args.encode_width)),
+            voxel_size=float(args.voxel_size),
+            min_visits=int(args.min_static_visits),
+            point_conf_per_visit=[
+                item["reconstruction"].point_conf for item in visit_recons
+            ],
+            min_visit_fraction=float(args.min_static_visit_fraction),
+            surface_tolerance=float(args.visibility_surface_tolerance),
+            surface_ratio=float(args.visibility_surface_ratio),
+            conflict_weight=float(args.visibility_conflict_weight),
+            max_conflict_fraction=float(args.visibility_max_conflict_fraction),
+            consistency_sigma=float(args.visibility_consistency_sigma),
+            observation_sigma=float(args.visibility_observation_sigma),
+            grid_scale=int(args.visibility_grid_scale),
+        )
+        point_static_weights = consensus["point_static_weight"]
+        record["evidence_mode"] = "cross_visit"
+    record["visibility_consensus"] = {
+        **consensus["stats"],
+        "evidence_mode": record["evidence_mode"],
+    }
     if consensus["stats"].get("static_voxels", 0) == 0:
         record["skipped"] = "no static voxels"
         return record
@@ -371,7 +429,7 @@ def _process_segment(
     surfels = build_segment_surfels(
         visit_recons,
         visit_latents,
-        point_weights=consensus["point_static_weight"],
+        point_weights=point_static_weights,
         voxel_size=float(args.surfel_voxel_size),
         sigma_min=float(args.surfel_sigma_min),
         sigma_span=float(args.surfel_sigma_span),
@@ -490,6 +548,11 @@ def _process_segment(
                 surfel_confidence = surfel_render["confidence"]
                 coverage = float((surfel_confidence > 0.05).mean())
                 if coverage > float(args.static_memory_min_coverage):
+                    reliability_scale = (
+                        float(args.single_visit_static_reliability_scale)
+                        if single_visit
+                        else 1.0
+                    )
                     composed = compose_static_memory(
                         prototype_latent,
                         surfel_render["latent"],
@@ -500,12 +563,18 @@ def _process_segment(
                         replacement_weight=float(
                             args.static_memory_replacement_weight
                         ),
+                        reliability_scale=reliability_scale,
                     )
                     fused = composed["latent"]
                     fused_reliability = composed["reliability"]
                     static_memory_stats = {
                         "applied": True,
                         "mode": "visibility_surfel_static_memory",
+                        "evidence_mode": (
+                            "intra_visit" if single_visit else "cross_visit"
+                        ),
+                        "n_visits": int(len(visit_recons)),
+                        "reliability_scale": reliability_scale,
                         "reliability_target": float(
                             args.static_memory_reliability_target
                         ),
@@ -592,7 +661,11 @@ def main() -> None:
     parser.add_argument(
         "--segment-sampling", choices=("ordered", "random"), default="ordered"
     )
-    parser.add_argument("--min-valid-visits", type=int, default=2)
+    parser.add_argument("--min-valid-visits", type=int, default=1)
+    parser.add_argument("--single-visit-3d", type=int, default=1)
+    parser.add_argument("--single-visit-min-static-views", type=int, default=2)
+    parser.add_argument("--single-visit-min-static-fraction", type=float, default=0.25)
+    parser.add_argument("--single-visit-static-reliability-scale", type=float, default=0.5)
     parser.add_argument("--max-valid-visits", type=int, default=0)
     parser.add_argument("--max-3d-visits", type=int, default=24)
     parser.add_argument("--vggt-frames", type=int, default=5)
@@ -741,7 +814,7 @@ def main() -> None:
         "out_root": args.out_root,
         "requested_segments": len(filtered_keys),
         "processed_segments": len(
-            [record for record in records if record.get("visits_used", 0) >= 2]
+            [record for record in records if record.get("visits_used", 0) >= 1]
         ),
         "fused_prototypes": int(
             sum(len(record.get("prototypes", [])) for record in records)

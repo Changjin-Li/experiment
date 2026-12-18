@@ -53,6 +53,11 @@ def main() -> None:
     parser.add_argument("--consistency-sigma-yaw", type=float, default=0.15)
     parser.add_argument("--consistency-sigma-speed", type=float, default=0.5)
     parser.add_argument("--min-visits-for-confidence", type=float, default=2.0)
+    parser.add_argument("--single-visit-std-x", type=float, default=0.75)
+    parser.add_argument("--single-visit-std-z", type=float, default=0.75)
+    parser.add_argument("--single-visit-std-yaw", type=float, default=0.10)
+    parser.add_argument("--single-visit-std-curvature", type=float, default=0.03)
+    parser.add_argument("--single-visit-speed-sigma", type=float, default=1.0)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)

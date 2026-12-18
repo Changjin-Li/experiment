@@ -19,7 +19,7 @@ cell_size: 20.0
 heading_bins: 16
 min_entry_speed: 1.0
 min_progress_coverage: 0.8
-min_visits_per_segment: 2
+min_visits_per_segment: 1
 max_visits_per_segment: 24
 max_prototypes: 3
 appearance_threshold: 0.85
@@ -28,3 +28,8 @@ consistency_sigma_x: 1.0
 consistency_sigma_yaw: 0.15
 consistency_sigma_speed: 0.5
 min_visits_for_confidence: 2.0
+single_visit_std_x: 0.75
+single_visit_std_z: 0.75
+single_visit_std_yaw: 0.10
+single_visit_std_curvature: 0.03
+single_visit_speed_sigma: 1.0

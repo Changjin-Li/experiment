@@ -185,7 +185,7 @@ the paired PDMS delta is `+0.002447` (SE `0.001212`,
 delta `+0.002983`, NC delta `-0.001491` and TTC delta `-0.003334`. On the
 held-out trainval validation logs the refiner improves ADE from `0.5376` to
 `0.5119`, FDE from `1.3284` to `1.2572`, and validation PDM from `0.91145` to
-`0.91200` (before the `refine_blend=0.75` safety calibration). The previous
+`0.91200` (before the `refine_blend=0.75` blend calibration). The previous
 coupled flow-injection result (`0.9010` full / `0.90224` active) is retained in
 code history for reference.
 

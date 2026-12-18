@@ -21,7 +21,6 @@ visibility test:
 from __future__ import annotations
 
 import math
-
 import numpy as np
 
 from dcrm.memory3d.geometry import (
