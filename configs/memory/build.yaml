@@ -33,3 +33,6 @@ single_visit_std_z: 0.75
 single_visit_std_yaw: 0.10
 single_visit_std_curvature: 0.03
 single_visit_speed_sigma: 1.0
+trajectory_modes: 4
+trajectory_mode_distance: 1.0
+trajectory_mode_speed_weight: 0.5

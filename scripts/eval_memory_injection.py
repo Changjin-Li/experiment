@@ -233,6 +233,10 @@ def main() -> None:
     parser.add_argument("--encode-workers", type=int, default=32)
     parser.add_argument("--min-retrieval-score", type=float, default=0.35)
     parser.add_argument("--top-k-prototypes", type=int, default=1)
+    parser.add_argument("--max-segment-candidates", type=int, default=1)
+    parser.add_argument("--trajectory-modes", type=int, default=0)
+    parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
+    parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
     parser.add_argument("--structure-bands", type=int, default=4)
     parser.add_argument("--structure-weight", type=float, default=0.9)
     parser.add_argument("--structure-band-decay", type=float, default=1.0)
@@ -265,6 +269,8 @@ def main() -> None:
     visual_storage = str(memory.get("config", {}).get("visual_storage", "latent"))
     config_values = dict(memory.get("config", {}))
     config_values.update(vars(args))
+    if int(args.trajectory_modes) <= 0:
+        config_values.pop("trajectory_modes", None)
     memory_config = MemoryConfig.from_mapping(config_values)
     log(
         f"memory={memory_path} segments={len(memory.get('segments', {}))} "
@@ -424,6 +430,7 @@ def main() -> None:
         beta_min=adapter_config.beta_min,
         beta_max=beta_max,
         band_prior_end=adapter_config.band_prior_end,
+        spatial_gains=int(adapter_config.spatial_gains),
     ).to(device)
     adapter.load_state_dict(checkpoint["state_dict"], strict=False)
     adapter.eval()

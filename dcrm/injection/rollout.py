@@ -166,6 +166,7 @@ def memory_conditioned_rollout(
     )
     memory_prior = encoded["memory_prior"]
     band_gains = encoded["band_gains"]
+    band_gain_map = encoded.get("band_gain_map")
     beta = encoded["beta"]
     reliability = encoded.get("memory_reliability")
     reliability_map = None
@@ -184,7 +185,10 @@ def memory_conditioned_rollout(
     noise_cast = noise.to(dtype)
     # Both the initialization and the per-step guidance are scaled by the same
     # learned confidence beta so that beta=0 is an exact base-model fallback.
-    effective_gains = band_gains.float() * beta.float().view(-1, 1, 1)
+    if band_gain_map is not None:
+        effective_gains = band_gain_map.float() * beta.float().view(-1, 1, 1, 1, 1)
+    else:
+        effective_gains = band_gains.float() * beta.float().view(-1, 1, 1)
 
     def after_step(
         latents: torch.Tensor, sigma_after: torch.Tensor, _: int
@@ -219,6 +223,7 @@ def memory_conditioned_rollout(
         "memory_anchored": encoded["memory_anchored"],
         "delta": encoded["delta"],
         "band_gains": band_gains,
+        "band_gain_map": band_gain_map,
         "beta": beta,
         "sigma0": encoded["sigma0"],
         "initial_state": initial_state,

@@ -20,6 +20,8 @@ import time
 import numpy as np
 import torch
 
+torch.set_num_threads(1)
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
@@ -27,8 +29,10 @@ if REPO_ROOT not in sys.path:
 from dcrm.experiments.config import apply_defaults
 from dcrm.experiments.provenance import save_json
 from dcrm.injection.action_memory import (
+    average_action_priors,
+    behavior_feature_vector,
     load_static_memory_quality,
-    memory_action_prior_uncertainty,
+    memory_action_prior_modes,
     normalize_action_poses,
     scene_injection_gate,
     static_memory_quality,
@@ -37,10 +41,10 @@ from dcrm.injection.action_refiner import (
     FEATURE_DIM,
     BaseAnchoredActionRefiner,
     action_refiner_loss,
+    aggregate_memory_latent_features,
     build_metadata_features,
+    collect_prototype_clips,
     denormalize_action_poses_torch,
-    memory_latent_features,
-    resolve_fused_clip_path,
     save_action_refiner,
 )
 from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
@@ -149,6 +153,13 @@ def _collect_candidates(args, memory_path: str, index_path: str):
     config_values = dict(memory.get("config", {}))
     config_values["min_retrieval_score"] = float(args.min_retrieval_score)
     config_values["top_k_prototypes"] = int(args.top_k_prototypes)
+    config_values["max_segment_candidates"] = int(args.max_segment_candidates)
+    if int(args.trajectory_modes) > 0:
+        config_values["trajectory_modes"] = int(args.trajectory_modes)
+    config_values["trajectory_mode_distance"] = float(args.trajectory_mode_distance)
+    config_values["trajectory_mode_speed_weight"] = float(
+        args.trajectory_mode_speed_weight
+    )
     memory_config = MemoryConfig.from_mapping(config_values)
     with open(index_path, "r", encoding="utf-8") as handle:
         raw = json.load(handle)
@@ -183,19 +194,29 @@ def _collect_candidates(args, memory_path: str, index_path: str):
             if not prototypes:
                 counts["no_prototype"] += 1
                 continue
-            prototype = prototypes[0]
-            clip_path = str(prototype.get("clip_path", ""))
-            side_stats = sidecar_quality.get(clip_path)
-            if args.exclude_same_log and (prototype.get("source") or {}).get("log") == log_name:
+            usable_prototypes = [
+                prototype
+                for prototype in prototypes
+                if not (
+                    args.exclude_same_log
+                    and (prototype.get("source") or {}).get("log") == log_name
+                )
+            ]
+            if not usable_prototypes:
                 counts["same_log"] += 1
                 continue
-            fused_path = resolve_fused_clip_path(
-                memory_root, clip_path, side_stats, memory_config
+            clips = collect_prototype_clips(
+                memory_root,
+                usable_prototypes,
+                sidecar_quality,
+                memory_config,
+                max_prototypes=int(args.top_k_prototypes),
+                load_arrays=False,
             )
-            if fused_path is None:
+            if not clips:
                 counts["missing_fused"] += 1
                 continue
-            prior, weights, _ = memory_action_prior_uncertainty(
+            priors = memory_action_prior_modes(
                 entry,
                 result,
                 horizon=args.horizon,
@@ -203,7 +224,8 @@ def _collect_candidates(args, memory_path: str, index_path: str):
                 speed_mode=args.speed_mode,
                 uncertainty_tau=args.uncertainty_tau,
             )
-            if prior is None:
+            prior, weights, _ = average_action_priors(priors, horizon=args.horizon)
+            if prior is None or weights is None:
                 counts["no_prior"] += 1
                 continue
             _, gate_stats = scene_injection_gate(
@@ -218,6 +240,9 @@ def _collect_candidates(args, memory_path: str, index_path: str):
                 geometry=result.get("geometry", {}),
                 entry=entry,
                 sidecar_stats=effective_side,
+                behavior_features=behavior_feature_vector(
+                    result, entry, horizon=args.horizon, frame_dt=args.frame_dt
+                ),
             )
             token = str(entry.get("token", ""))
             if not token or token in candidates:
@@ -226,7 +251,10 @@ def _collect_candidates(args, memory_path: str, index_path: str):
                 "token": token,
                 "log": log_name,
                 "segment_key": str(result.get("segment_key")),
-                "fused_path": fused_path,
+                "clips": [
+                    {"fused_path": clip["fused_path"], "weight": clip["weight"]}
+                    for clip in clips
+                ],
                 "retime": list(result.get("retime", [])),
                 "prior_norm": normalize_action_poses(prior),
                 "prior_weights": np.asarray(weights, dtype=np.float32),
@@ -272,22 +300,27 @@ def _extract_cache(args, memory_path: str, index_path: str, cache_path: str) -> 
         if local.shape != (int(args.horizon), 3):
             skipped["shape"] += 1
             continue
-        fused_path = record["fused_path"]
-        clip = clip_cache.get(fused_path)
-        if clip is None:
-            with np.load(fused_path) as data:
-                latents = np.asarray(data["latents"], dtype=np.float16)
-                reliability = (
-                    np.asarray(data["reliability"], dtype=np.float16)
-                    if "reliability" in data.files
-                    else None
-                )
-            clip = (latents, reliability)
-            clip_cache[fused_path] = clip
-        latents, reliability = clip
-        latent_feature = memory_latent_features(
-            latents,
-            reliability,
+        clips_for_record = []
+        for clip_spec in record.get("clips") or []:
+            fused_path = clip_spec["fused_path"]
+            clip = clip_cache.get(fused_path)
+            if clip is None:
+                with np.load(fused_path) as data:
+                    latents = np.asarray(data["latents"], dtype=np.float16)
+                    reliability = (
+                        np.asarray(data["reliability"], dtype=np.float16)
+                        if "reliability" in data.files
+                        else None
+                    )
+                clip = (latents, reliability)
+                clip_cache[fused_path] = clip
+            latents, reliability = clip
+            clips_for_record.append((latents, reliability, clip_spec["weight"]))
+        if not clips_for_record:
+            skipped["shape"] += 1
+            continue
+        latent_feature = aggregate_memory_latent_features(
+            clips_for_record,
             retime=record["retime"],
             retime_frames=memory_config.frames,
         )
@@ -396,6 +429,125 @@ def _evaluate(
     return metrics
 
 
+def _fit_model(
+    args,
+    tensors: dict,
+    train_index: np.ndarray,
+    val_index: np.ndarray,
+    device: torch.device,
+    seed: int,
+    log_prefix: str = "",
+) -> tuple[BaseAnchoredActionRefiner, dict]:
+    """Train one base-anchored refiner on a fixed log split."""
+    features = tensors["features"]
+    base_norm = tensors["base_norm"]
+    prior_norm = tensors["prior_norm"]
+    prior_weights = tensors["prior_weights"]
+    target_norm = tensors["target_norm"]
+    quality = tensors["quality"]
+    feature_dim = int(features.shape[1])
+    torch.manual_seed(int(seed))
+    if device.type == "cuda":
+        torch.cuda.manual_seed_all(int(seed))
+    train_tensor = torch.from_numpy(train_index.astype(np.int64)).to(device)
+    val_tensor = torch.from_numpy(val_index.astype(np.int64)).to(device)
+    if val_tensor.numel() == 0:
+        val_tensor = train_tensor
+    model = BaseAnchoredActionRefiner(
+        feature_dim=feature_dim,
+        horizon=args.horizon,
+        action_dim=3,
+        hidden=args.hidden,
+        dropout=args.dropout,
+    ).to(device)
+    train_features = features[train_tensor]
+    mean = train_features.mean(dim=0).cpu()
+    std = train_features.std(dim=0, unbiased=False).cpu().clamp_min(1e-3)
+    model.set_feature_normalization(mean, std)
+    initial_state = {
+        name: tensor.detach().cpu().clone()
+        for name, tensor in model.state_dict().items()
+    }
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=float(args.lr), weight_decay=float(args.weight_decay)
+    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(int(args.epochs), 1)
+    )
+    baseline_metrics = _trajectory_metrics(
+        base_norm[val_tensor], target_norm[val_tensor]
+    )
+    prior_metrics = _trajectory_metrics(
+        prior_norm[val_tensor], target_norm[val_tensor]
+    )
+    log(
+        f"{log_prefix}train_samples={len(train_index)} val_samples={len(val_index)} "
+        f"tensors={tuple(features.shape)}"
+    )
+    best_val = baseline_metrics
+    best_state = initial_state
+    best_epoch = 0
+    history = []
+    batch_size = max(int(args.batch_size), 1)
+    for epoch in range(1, int(args.epochs) + 1):
+        model.train()
+        permutation = torch.randperm(train_tensor.numel(), device=device)
+        epoch_loss = 0.0
+        epoch_batches = 0
+        for start in range(0, train_tensor.numel(), batch_size):
+            index = train_tensor[permutation[start : start + batch_size]]
+            out = model(
+                features[index], base_norm[index], prior_norm[index], prior_weights[index]
+            )
+            loss, _ = action_refiner_loss(
+                out, base_norm[index], target_norm[index], quality[index]
+            )
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            optimizer.step()
+            epoch_loss += float(loss.detach())
+            epoch_batches += 1
+        scheduler.step()
+        val_metrics = _evaluate(
+            model,
+            features[val_tensor],
+            base_norm[val_tensor],
+            prior_norm[val_tensor],
+            prior_weights[val_tensor],
+            target_norm[val_tensor],
+            quality[val_tensor],
+        )
+        row = {
+            "epoch": epoch,
+            "loss": round(epoch_loss / max(epoch_batches, 1), 5),
+            **{name: round(value, 5) for name, value in val_metrics.items()},
+        }
+        history.append(row)
+        if val_metrics["ade"] < best_val["ade"] - 1e-6:
+            best_val = val_metrics
+            best_epoch = epoch
+            best_state = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+        if epoch == 1 or epoch == int(args.epochs) or epoch % 5 == 0:
+            log(
+                f"{log_prefix}epoch={epoch}/{args.epochs} loss={row['loss']:.5f} "
+                f"ade={val_metrics['ade']:.4f} fde={val_metrics['fde']:.4f} "
+                f"heading={val_metrics['heading']:.4f} nll={val_metrics['nll']:.4f}"
+            )
+    model.load_state_dict(best_state)
+    model.eval()
+    return model, {
+        "baseline_val": baseline_metrics,
+        "geometric_prior_val": prior_metrics,
+        "best_epoch": int(best_epoch),
+        "best_val": best_val,
+        "history": history,
+    }
+
+
 def _train(args, cache_path: str, out_dir: str) -> None:
     data = np.load(cache_path, allow_pickle=True)
     tokens = data["tokens"].astype(str)
@@ -465,128 +617,159 @@ def _train(args, cache_path: str, out_dir: str) -> None:
         f"unique_logs={len(set(logs.tolist()))} missing_baseline={missing_baseline}"
     )
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
-    features = features.to(device)
-    base_norm = base_norm.to(device)
-    prior_norm = prior_norm.to(device)
-    prior_weights = prior_weights.to(device)
-    target_norm = target_norm.to(device)
-    quality = quality.to(device)
+    tensors = {
+        "features": features.to(device),
+        "base_norm": base_norm.to(device),
+        "prior_norm": prior_norm.to(device),
+        "prior_weights": prior_weights.to(device),
+        "target_norm": target_norm.to(device),
+        "quality": quality.to(device),
+    }
     unique_logs = sorted(set(logs.tolist()))
     rng = np.random.default_rng(int(args.seed))
     rng.shuffle(unique_logs)
-    n_val = 0
+    model_config = {
+        "feature_dim": int(feature_dim),
+        "horizon": int(args.horizon),
+        "action_dim": 3,
+        "hidden": int(args.hidden),
+        "dropout": float(args.dropout),
+    }
+    cv_folds = int(args.cv_folds)
+    if cv_folds > 1 and len(unique_logs) >= cv_folds:
+        fold_of_log = {
+            log_name: index % cv_folds for index, log_name in enumerate(unique_logs)
+        }
+        fold_assignments = np.asarray(
+            [fold_of_log[log_name] for log_name in logs.tolist()], dtype=np.int64
+        )
+        folds_summary = []
+        oof_pred = []
+        oof_target = []
+        oof_index = []
+        oof_pred_dir = os.path.join(out_dir, "pred_actions")
+        os.makedirs(oof_pred_dir, exist_ok=True)
+        for fold in range(cv_folds):
+            val_mask = fold_assignments == fold
+            train_index = np.flatnonzero(~val_mask)
+            val_index = np.flatnonzero(val_mask)
+            model, info = _fit_model(
+                args,
+                tensors,
+                train_index,
+                val_index,
+                device,
+                seed=int(args.seed) + fold,
+                log_prefix=f"fold{fold + 1} ",
+            )
+            fold_path = os.path.join(out_dir, f"fold{fold + 1}.pt")
+            save_action_refiner(fold_path, model, model_config)
+            with torch.no_grad():
+                val_tensor = torch.from_numpy(val_index).to(device)
+                out = model(
+                    tensors["features"][val_tensor],
+                    tensors["base_norm"][val_tensor],
+                    tensors["prior_norm"][val_tensor],
+                    tensors["prior_weights"][val_tensor],
+                )
+                base_phys = denormalize_action_poses_torch(
+                    tensors["base_norm"][val_tensor].float()
+                )
+                pred_phys = base_phys + tensors["quality"][val_tensor].view(
+                    -1, 1, 1
+                ) * out["delta_phys"].float()
+            pred_phys_cpu = pred_phys.cpu()
+            for offset, sample_index in enumerate(val_index.tolist()):
+                np.save(
+                    os.path.join(oof_pred_dir, f"{tokens[sample_index]}.npy"),
+                    pred_phys_cpu[offset].numpy().astype(np.float32),
+                )
+            oof_pred.append(pred_phys_cpu)
+            oof_target.append(
+                denormalize_action_poses_torch(
+                    tensors["target_norm"][val_tensor].float()
+                ).cpu()
+            )
+            oof_index.append(val_index)
+            folds_summary.append(
+                {
+                    "fold": fold + 1,
+                    "train_samples": int(len(train_index)),
+                    "val_samples": int(len(val_index)),
+                    "val_logs": int(len(set(logs[val_index].tolist()))),
+                    "model": fold_path,
+                    "best_epoch": info["best_epoch"],
+                    "best_val": {
+                        key: round(float(value), 5)
+                        for key, value in info["best_val"].items()
+                    },
+                    "history": info["history"],
+                }
+            )
+        pred_all = torch.cat(oof_pred, dim=0)
+        target_all = torch.cat(oof_target, dim=0)
+        oof_metrics = _physical_metrics(pred_all, target_all)
+        oof_tensor = torch.from_numpy(np.concatenate(oof_index))
+        base_oof = denormalize_action_poses_torch(
+            tensors["base_norm"][oof_tensor.to(device)].float()
+        ).cpu()
+        target_oof = denormalize_action_poses_torch(
+            tensors["target_norm"][oof_tensor.to(device)].float()
+        ).cpu()
+        baseline_oof_metrics = _physical_metrics(base_oof, target_oof)
+        summary = {
+            "samples": int(n_samples),
+            "missing_baseline": int(missing_baseline),
+            "feature_dim": int(feature_dim),
+            "params": int(sum(parameter.numel() for parameter in model.parameters())),
+            "cv_folds": cv_folds,
+            "baseline_oof": {
+                key: round(float(value), 5)
+                for key, value in baseline_oof_metrics.items()
+            },
+            "oof": {
+                key: round(float(value), 5) for key, value in oof_metrics.items()
+            },
+            "oof_pred_actions": oof_pred_dir,
+            "folds": folds_summary,
+            "config": vars(args),
+        }
+        save_json(os.path.join(out_dir, "summary.json"), summary, config=vars(args))
+        log(f"saved {cv_folds} fold adapters, oof={summary['oof']}")
+        return
     val_logs = set()
     if args.val_fraction > 0.0 and len(unique_logs) > 1:
         n_val = max(1, int(round(len(unique_logs) * float(args.val_fraction))))
         n_val = min(n_val, len(unique_logs) - 1)
         val_logs = set(unique_logs[:n_val])
     train_index = np.asarray(
-        [index for index, log_name in enumerate(logs.tolist()) if log_name not in val_logs],
+        [
+            index
+            for index, log_name in enumerate(logs.tolist())
+            if log_name not in val_logs
+        ],
         dtype=np.int64,
     )
     val_index = np.asarray(
-        [index for index, log_name in enumerate(logs.tolist()) if log_name in val_logs],
+        [
+            index
+            for index, log_name in enumerate(logs.tolist())
+            if log_name in val_logs
+        ],
         dtype=np.int64,
     )
     if val_index.size == 0:
         val_index = train_index
-    train_tensor = torch.from_numpy(train_index).to(device)
-    val_tensor = torch.from_numpy(val_index).to(device)
-    log(
-        f"train_samples={len(train_index)} val_samples={len(val_index)} "
-        f"val_logs={len(val_logs)}"
+    model, info = _fit_model(
+        args,
+        tensors,
+        train_index,
+        val_index,
+        device,
+        seed=int(args.seed),
     )
-    model = BaseAnchoredActionRefiner(
-        feature_dim=feature_dim,
-        horizon=args.horizon,
-        action_dim=3,
-        hidden=args.hidden,
-        dropout=args.dropout,
-    ).to(device)
-    train_features = features[train_tensor]
-    mean = train_features.mean(dim=0).cpu()
-    std = train_features.std(dim=0, unbiased=False).cpu().clamp_min(1e-3)
-    model.set_feature_normalization(mean, std)
-    initial_state = {
-        name: tensor.detach().cpu().clone()
-        for name, tensor in model.state_dict().items()
-    }
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=float(args.lr), weight_decay=float(args.weight_decay)
-    )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(int(args.epochs), 1)
-    )
-    baseline_metrics = _trajectory_metrics(
-        base_norm[val_tensor], target_norm[val_tensor]
-    )
-    prior_metrics = _trajectory_metrics(
-        prior_norm[val_tensor], target_norm[val_tensor]
-    )
-    log(f"val baseline metrics={baseline_metrics}")
-    log(f"val geometric prior metrics={prior_metrics}")
-    best_val = baseline_metrics
-    best_state = initial_state
-    best_epoch = 0
-    history = []
-    batch_size = max(int(args.batch_size), 1)
-    for epoch in range(1, int(args.epochs) + 1):
-        model.train()
-        permutation = torch.randperm(train_tensor.numel(), device=device)
-        epoch_loss = 0.0
-        epoch_batches = 0
-        for start in range(0, train_tensor.numel(), batch_size):
-            index = train_tensor[permutation[start : start + batch_size]]
-            out = model(
-                features[index], base_norm[index], prior_norm[index], prior_weights[index]
-            )
-            loss, _ = action_refiner_loss(
-                out, base_norm[index], target_norm[index], quality[index]
-            )
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
-            optimizer.step()
-            epoch_loss += float(loss.detach())
-            epoch_batches += 1
-        scheduler.step()
-        val_metrics = _evaluate(
-            model,
-            features[val_tensor],
-            base_norm[val_tensor],
-            prior_norm[val_tensor],
-            prior_weights[val_tensor],
-            target_norm[val_tensor],
-            quality[val_tensor],
-        )
-        row = {
-            "epoch": epoch,
-            "loss": round(epoch_loss / max(epoch_batches, 1), 5),
-            **{name: round(value, 5) for name, value in val_metrics.items()},
-        }
-        history.append(row)
-        if val_metrics["ade"] < best_val["ade"] - 1e-6:
-            best_val = val_metrics
-            best_epoch = epoch
-            best_state = {
-                name: tensor.detach().cpu().clone()
-                for name, tensor in model.state_dict().items()
-            }
-        if epoch == 1 or epoch == int(args.epochs) or epoch % 5 == 0:
-            log(
-                f"epoch={epoch}/{args.epochs} loss={row['loss']:.5f} "
-                f"ade={val_metrics['ade']:.4f} fde={val_metrics['fde']:.4f} "
-                f"heading={val_metrics['heading']:.4f} nll={val_metrics['nll']:.4f}"
-            )
-    model.load_state_dict(best_state)
-    model_config = {
-        "feature_dim": feature_dim,
-        "horizon": int(args.horizon),
-        "action_dim": 3,
-        "hidden": int(args.hidden),
-        "dropout": float(args.dropout),
-    }
-    save_action_refiner(os.path.join(out_dir, "adapter.pt"), model, model_config)
+    adapter_path = os.path.join(out_dir, "adapter.pt")
+    save_action_refiner(adapter_path, model, model_config)
     summary = {
         "samples": int(n_samples),
         "train_samples": int(len(train_index)),
@@ -594,15 +777,21 @@ def _train(args, cache_path: str, out_dir: str) -> None:
         "missing_baseline": int(missing_baseline),
         "feature_dim": int(feature_dim),
         "params": int(sum(parameter.numel() for parameter in model.parameters())),
-        "baseline_val": {k: round(float(v), 5) for k, v in baseline_metrics.items()},
-        "geometric_prior_val": {k: round(float(v), 5) for k, v in prior_metrics.items()},
-        "best_epoch": int(best_epoch),
-        "best_val": {k: round(float(v), 5) for k, v in best_val.items()},
-        "history": history,
+        "baseline_val": {
+            k: round(float(v), 5) for k, v in info["baseline_val"].items()
+        },
+        "geometric_prior_val": {
+            k: round(float(v), 5) for k, v in info["geometric_prior_val"].items()
+        },
+        "best_epoch": int(info["best_epoch"]),
+        "best_val": {
+            k: round(float(v), 5) for k, v in info["best_val"].items()
+        },
+        "history": info["history"],
         "config": vars(args),
     }
     save_json(os.path.join(out_dir, "summary.json"), summary, config=vars(args))
-    log(f"saved adapter={os.path.join(out_dir, 'adapter.pt')} best_val={summary['best_val']}")
+    log(f"saved adapter={adapter_path} best_val={summary['best_val']}")
 
 
 def main() -> None:
@@ -614,9 +803,14 @@ def main() -> None:
     parser.add_argument("--cache", default="")
     parser.add_argument("--baseline-actions", default="")
     parser.add_argument("--rebuild-cache", type=int, default=0)
+    parser.add_argument("--cache-only", type=int, default=0)
     parser.add_argument("--stride", type=int, default=20)
     parser.add_argument("--min-retrieval-score", type=float, default=0.2)
     parser.add_argument("--top-k-prototypes", type=int, default=2)
+    parser.add_argument("--max-segment-candidates", type=int, default=1)
+    parser.add_argument("--trajectory-modes", type=int, default=0)
+    parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
+    parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
     parser.add_argument("--exclude-same-log", type=int, default=1)
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument("--horizon", type=int, default=8)
@@ -636,6 +830,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--val-fraction", type=float, default=0.15)
+    parser.add_argument("--cv-folds", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
@@ -665,6 +860,9 @@ def main() -> None:
         _extract_cache(args, memory_path, index_path, cache_path)
     else:
         log("reusing existing feature cache (pass --rebuild-cache 1 to rebuild)")
+    if bool(args.cache_only):
+        log("cache-only requested; stopping before training")
+        return
     _train(args, cache_path, out_dir)
     log("done")
 

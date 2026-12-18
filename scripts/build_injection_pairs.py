@@ -55,12 +55,16 @@ def main() -> None:
     parser.add_argument("--sigma-speed", type=float, default=0.5)
     parser.add_argument("--min-retrieval-score", type=float, default=0.35)
     parser.add_argument("--top-k-prototypes", type=int, default=2)
+    parser.add_argument("--max-segment-candidates", type=int, default=1)
+    parser.add_argument("--trajectory-modes", type=int, default=0)
     parser.add_argument("--exclude-same-log", type=int, default=0)
     parser.add_argument("--structure-bands", type=int, default=4)
     parser.add_argument("--structure-weight", type=float, default=0.9)
     parser.add_argument("--structure-band-decay", type=float, default=1.0)
     parser.add_argument("--structure-variance-tau", type=float, default=4.0)
     parser.add_argument("--structure-consistency-tau", type=float, default=4.0)
+    parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
+    parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
     parser.add_argument("--require-fused-clips", type=int, default=0)
     args = parser.parse_args()
     if args.config:
@@ -82,6 +86,8 @@ def main() -> None:
     memory_root = os.path.dirname(os.path.abspath(memory_path))
     memory_config = dict(memory.get("config", {}))
     memory_config.update(vars(args))
+    if int(args.trajectory_modes) <= 0:
+        memory_config.pop("trajectory_modes", None)
     config = MemoryConfig.from_mapping(memory_config)
     frames = int(config.frames)
     with open(index_path, "r", encoding="utf-8") as handle:

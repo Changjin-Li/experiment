@@ -110,6 +110,105 @@ def _robust_circular(
     return mean, math.sqrt(max(variance, 0.0))
 
 
+def _circular_delta(left: float, right: float) -> float:
+    return wrap_angle(float(left) - float(right))
+
+
+def _visit_mode_descriptor(visit: dict) -> np.ndarray:
+    """Compact descriptor of one visit's lane/speed behaviour."""
+    valid = np.asarray(visit["valid"], dtype=bool)
+    if not np.any(valid):
+        return np.zeros(4, dtype=np.float64)
+    xs = np.asarray(visit["x"], dtype=np.float64)[valid]
+    yaws = np.asarray(visit["yaw"], dtype=np.float64)[valid]
+    speeds = np.asarray(visit["speed"], dtype=np.float64)[valid]
+    return np.asarray(
+        [
+            float(np.nanmean(xs)) / 1.5,
+            float(xs[-1]) / 1.5,
+            float(wrap_angle(yaws[-1] - yaws[0])) / 0.15,
+            float(np.nanmean(speeds)) / 2.0,
+        ],
+        dtype=np.float64,
+    )
+
+
+def aggregate_trajectory_modes(
+    visits: list[dict], config: MemoryConfig
+) -> list[dict]:
+    """Cluster aligned visits into deterministic lane/speed behaviour modes."""
+    max_modes = max(int(config.trajectory_modes), 1)
+    threshold = max(float(config.trajectory_mode_distance), 1e-6)
+    speed_weight = max(float(config.trajectory_mode_speed_weight), 0.0)
+    if not visits:
+        return []
+    descriptors = np.stack([_visit_mode_descriptor(visit) for visit in visits], axis=0)
+    descriptors[:, 3] *= speed_weight
+    ordered = sorted(
+        range(len(visits)),
+        key=lambda index: (
+            -float(visits[index]["quality"]),
+            visits[index]["entry"]["token"],
+        ),
+    )
+    clusters: list[dict] = []
+    for index in ordered:
+        descriptor = descriptors[index]
+        best_index = -1
+        best_distance = float("inf")
+        for cluster_index, cluster in enumerate(clusters):
+            distance = float(np.linalg.norm(descriptor - cluster["centroid"]))
+            if distance < best_distance:
+                best_distance = distance
+                best_index = cluster_index
+        if best_index < 0 or (
+            best_distance > threshold and len(clusters) < max_modes
+        ):
+            clusters.append(
+                {
+                    "centroid": descriptor.copy(),
+                    "members": [index],
+                }
+            )
+        else:
+            cluster = clusters[best_index]
+            cluster["members"].append(index)
+            cluster["centroid"] = np.mean(
+                descriptors[cluster["members"]], axis=0
+            )
+    modes = []
+    total_weight = sum(
+        max(float(visits[index]["quality"]), 1e-6)
+        for index in range(len(visits))
+    )
+    for cluster in clusters:
+        member_indices = cluster["members"]
+        members = [visits[index] for index in member_indices]
+        mode_geometry = aggregate_geometry(members, config)
+        weight = sum(
+            max(float(member["quality"]), 1e-6) for member in members
+        ) / max(total_weight, 1e-6)
+        modes.append(
+            {
+                "weight": round(float(weight), 6),
+                "n_visits": int(len(members)),
+                "progress": mode_geometry["progress"],
+                "x_mean": mode_geometry["x_mean"],
+                "z_mean": mode_geometry["z_mean"],
+                "yaw_mean": mode_geometry["yaw_mean"],
+                "speed_median": mode_geometry["speed_median"],
+                "speed_q10": mode_geometry["speed_q10"],
+                "speed_q90": mode_geometry["speed_q90"],
+                "curvature_mean": mode_geometry["curvature_mean"],
+                "confidence": mode_geometry["confidence"],
+                "consistency": mode_geometry["consistency"],
+                "mean_consistency": mode_geometry["mean_consistency"],
+            }
+        )
+    modes.sort(key=lambda item: (-float(item["weight"]), -int(item["n_visits"])))
+    return modes
+
+
 def aggregate_geometry(visits: list[dict], config: MemoryConfig) -> dict:
     """Robustly fuse aligned visits into the canonical geometry and motion schema."""
     frames = len(visits[0]["progress"])
@@ -613,6 +712,7 @@ def build_memory(
         aligned = [transform_visit_to_canonical(visit, canonical_frame) for visit in visits]
 
         geometry = aggregate_geometry(aligned, config)
+        trajectory_modes = aggregate_trajectory_modes(aligned, config)
         motion = {
             "speed_median": geometry["speed_median"],
             "speed_q10": geometry["speed_q10"],
@@ -659,6 +759,7 @@ def build_memory(
             "n_valid_visits": n_valid,
             "geometry": geometry,
             "motion": motion,
+            "trajectory_modes": trajectory_modes,
             "prototypes": prototypes,
             "structure_visits": structure_visits,
             "reliability": round(float(max(0.0, min(1.0, reliability))), 6),
@@ -703,6 +804,9 @@ def build_memory(
             "single_visit_std_yaw": config.single_visit_std_yaw,
             "single_visit_std_curvature": config.single_visit_std_curvature,
             "single_visit_speed_sigma": config.single_visit_speed_sigma,
+            "trajectory_modes": int(config.trajectory_modes),
+            "trajectory_mode_distance": float(config.trajectory_mode_distance),
+            "trajectory_mode_speed_weight": float(config.trajectory_mode_speed_weight),
             "visual_enabled": int(config.visual_enabled),
         },
         "stats": {

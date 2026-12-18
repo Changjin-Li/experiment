@@ -34,6 +34,10 @@ def main() -> None:
     parser.add_argument("--sigma-speed", type=float, default=0.5)
     parser.add_argument("--min-retrieval-score", type=float, default=0.35)
     parser.add_argument("--top-k-prototypes", type=int, default=2)
+    parser.add_argument("--max-segment-candidates", type=int, default=1)
+    parser.add_argument("--trajectory-modes", type=int, default=4)
+    parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
+    parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -106,6 +110,8 @@ def main() -> None:
                     "current_progress": result.get("current_progress"),
                     "retime": result.get("retime"),
                     "prototypes": result.get("prototypes", []),
+                    "trajectory_modes": result.get("trajectory_modes", []),
+                    "segment_candidates": result.get("segment_candidates", []),
                 }
             )
             queried += 1

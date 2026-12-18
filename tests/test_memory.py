@@ -110,6 +110,35 @@ def test_build_visual_prototypes_and_retrieval(tmp_path):
     assert abs(result["prototypes"][0]["weight"] + result["prototypes"][1]["weight"] - 1.0) < 1e-5
 
 
+def test_behavior_modes_and_segment_candidates():
+    base_entries = _entries("log_a")
+    shifted_entries = []
+    for index, entry in enumerate(base_entries):
+        shifted = dict(entry)
+        shifted["pose"] = [entry["pose"][0], 3.0, 0.0]
+        shifted["token"] = f"shifted_{index}"
+        shifted["path"] = f"/fake/shifted_{index}.jpg"
+        shifted_entries.append(shifted)
+    raw = {"log_a": base_entries, "log_b": shifted_entries}
+    config = _config(
+        trajectory_modes=4,
+        trajectory_mode_distance=0.5,
+        max_segment_candidates=2,
+    )
+    memory = build_memory(raw, config)
+    segment = next(iter(memory["segments"].values()))
+    assert segment["trajectory_modes"]
+    assert abs(
+        sum(mode["weight"] for mode in segment["trajectory_modes"]) - 1.0
+    ) < 1e-4
+    entry = base_entries[4]
+    query = {"pose": entry["pose"], "ego": entry["ego"], "cmd": entry["cmd"]}
+    result = retrieve_memory(memory, query, config)
+    assert result["trajectory_modes"]
+    assert result["segment_candidates"]
+    assert result["segment_candidates"][0]["segment_key"] == result["segment_key"]
+
+
 def test_path_storage_prototypes_cluster_and_rank_appearance(tmp_path):
     import cv2
 

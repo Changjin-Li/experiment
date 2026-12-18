@@ -42,11 +42,15 @@ class MemoryConfig:
     single_visit_speed_sigma: float = 1.0
     single_visit_score_reliability: float = 0.5
     single_visit_score_progress: float = 0.25
+    trajectory_modes: int = 4
+    trajectory_mode_distance: float = 1.0
+    trajectory_mode_speed_weight: float = 0.5
     sigma_pos: float = 2.0
     sigma_yaw: float = 0.15
     sigma_speed: float = 0.5
     min_retrieval_score: float = 0.35
     top_k_prototypes: int = 2
+    max_segment_candidates: int = 1
     visual_enabled: int = 1
 
     @classmethod

@@ -64,6 +64,35 @@ def test_band_masks_partition_and_identity_filter():
     assert torch.allclose(ratios, torch.zeros_like(ratios), atol=1e-6)
 
 
+def test_spatial_gain_map_filter_and_adapter():
+    latents = torch.randn(2, 4, 3, 8, 12)
+    masks = radial_band_masks(8, 12, 4, latents.device)
+    spatial_weights = torch.ones(2, 4, 3, 8, 12)
+    restored = apply_band_filter(latents, spatial_weights, masks=masks)
+    assert torch.allclose(restored, latents, atol=1e-4)
+    adapter = SpectralMemoryAdapter(
+        context_dim=9,
+        latent_channels=4,
+        latent_frames=3,
+        bands=3,
+        hidden=16,
+        rank=2,
+        grid=(2, 3),
+        beta_min=0.05,
+        beta_max=0.8,
+        spatial_gains=1,
+    )
+    out = adapter(
+        memory=latents,
+        current=latents[:, :, 0:1],
+        context=torch.randn(2, 9),
+        frame_confidence=torch.ones(2, 3),
+    )
+    assert out["band_gain_map"] is not None
+    assert out["band_gain_map"].shape == (2, 3, 3, 8, 12)
+    assert torch.isfinite(out["memory_prior"]).all()
+
+
 def test_retime_latent_identity_and_constant():
     memory = torch.arange(3, dtype=torch.float32).view(1, 1, 3, 1, 1).expand(1, 2, 3, 2, 3)
     identity = torch.arange(9, dtype=torch.float32).unsqueeze(0)

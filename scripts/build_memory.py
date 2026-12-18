@@ -58,6 +58,9 @@ def main() -> None:
     parser.add_argument("--single-visit-std-yaw", type=float, default=0.10)
     parser.add_argument("--single-visit-std-curvature", type=float, default=0.03)
     parser.add_argument("--single-visit-speed-sigma", type=float, default=1.0)
+    parser.add_argument("--trajectory-modes", type=int, default=4)
+    parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
+    parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)

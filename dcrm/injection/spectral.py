@@ -36,11 +36,12 @@ def apply_band_filter(
     weights: torch.Tensor,
     masks: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Apply per-band, per-frame gains in the 2D spatial frequency domain.
+    """Apply per-band, per-frame (and optional spatial) gains in the 2D spectrum.
 
-    ``latents`` is ``[B, C, T, h, w]`` and ``weights`` is ``[B, bands, T]`` or
-    ``[B, bands]``. The operation is a linear spectral operator ``sum_b w_b P_b``
-    applied frame-by-frame.
+    ``latents`` is ``[B, C, T, h, w]`` and ``weights`` is ``[B, bands, T]``,
+    ``[B, bands]`` or a spatial gain map ``[B, bands, T, h, w]``. The operation
+    is a linear spectral operator ``sum_b w_b P_b`` applied per frame; spatial
+    weights modulate each band back in the pixel domain.
     """
     if latents.ndim != 5:
         raise ValueError(f"latents must be 5-D, got shape {tuple(latents.shape)}")
@@ -49,6 +50,33 @@ def apply_band_filter(
         masks = radial_band_masks(height, width, weights.shape[1], latents.device)
     if weights.ndim == 2:
         weights = weights.unsqueeze(-1)
+    if weights.ndim == 4 and weights.shape[2] == 1 and frames > 1:
+        weights = weights.expand(-1, -1, frames, -1, -1)
+    if weights.ndim == 5:
+        if weights.shape[0] != batch or weights.shape[2] != frames:
+            raise ValueError(
+                f"spatial weights shape {tuple(weights.shape)} incompatible with "
+                f"latents {tuple(latents.shape)}"
+            )
+        if tuple(weights.shape[-2:]) != (height, width):
+            weights = torch.nn.functional.interpolate(
+                weights.reshape(batch * weights.shape[1] * frames, 1, *weights.shape[-2:]),
+                size=(height, width),
+                mode="bilinear",
+                align_corners=False,
+            ).reshape(batch, weights.shape[1], frames, height, width)
+        spectrum = torch.fft.rfft2(latents.float(), dim=(-2, -1), norm="ortho")
+        out = torch.zeros_like(latents.float())
+        for band in range(int(weights.shape[1])):
+            band_spec = spectrum * masks[band]
+            band_image = torch.fft.irfft2(
+                band_spec, s=(height, width), norm="ortho"
+            )
+            band_weight = weights[:, band].to(
+                device=latents.device, dtype=torch.float32
+            )
+            out = out + band_image * band_weight.unsqueeze(1)
+        return out.to(latents.dtype)
     if weights.ndim != 3 or weights.shape[0] != batch or weights.shape[2] != frames:
         raise ValueError(
             f"weights shape {tuple(weights.shape)} incompatible with "

@@ -198,20 +198,27 @@ def retrieve_memory(
         cell_size=config.cell_size,
         heading_bins=config.heading_bins,
     )
-    best_key = None
-    best_segment = None
-    best_score = None
+    scored_segments = []
+    seen_segments = set()
     for key in keys:
         segment = segments.get(key)
-        if segment is None:
+        if segment is None or key in seen_segments:
             continue
         scored = _score_segment(segment, query, config)
         if scored is None:
             continue
-        if best_score is None or scored["score"] > best_score["score"]:
-            best_key = key
-            best_segment = segment
-            best_score = scored
+        scored_segments.append((key, segment, scored))
+        seen_segments.add(key)
+    scored_segments.sort(
+        key=lambda item: (
+            -float(item[2]["score"]),
+            str(item[0]),
+        )
+    )
+    if scored_segments:
+        best_key, best_segment, best_score = scored_segments[0]
+    else:
+        best_key, best_segment, best_score = None, None, None
 
     if best_segment is None or best_score is None:
         return {
@@ -238,17 +245,23 @@ def retrieve_memory(
     )
 
     speed = max(ego_speed(query), 0.0)
-    progress_now = float(best_score["projection"]["progress"])
-    progress_grid = best_segment["geometry"]["progress"]
-    total_distance = max(float(progress_grid[-1]) - float(progress_grid[0]), 1e-6)
-    retime = []
-    for j in range(int(config.frames)):
-        value = (
-            progress_now - float(progress_grid[0]) + j * speed * config.frame_dt
-        ) / total_distance
-        value = float(np.clip(value, 0.0, 1.0))
-        retime.append(round(value * (int(config.frames) - 1), 4))
 
+    def retime_for(geometry: dict, progress_now: float) -> list[float]:
+        progress_grid = geometry["progress"]
+        total_distance = max(
+            float(progress_grid[-1]) - float(progress_grid[0]), 1e-6
+        )
+        values = []
+        for j in range(int(config.frames)):
+            value = (
+                progress_now - float(progress_grid[0]) + j * speed * config.frame_dt
+            ) / total_distance
+            value = float(np.clip(value, 0.0, 1.0))
+            values.append(round(value * (int(config.frames) - 1), 4))
+        return values
+
+    progress_now = float(best_score["projection"]["progress"])
+    retime = retime_for(best_segment["geometry"], progress_now)
     visit_count = int(
         best_segment.get("n_source_visits")
         or best_segment.get("n_valid_visits")
@@ -256,6 +269,44 @@ def retrieve_memory(
         or 0
     )
     memory_tier = "multi_visit" if visit_count >= 2 else "single_visit"
+    max_candidates = max(int(config.max_segment_candidates), 1)
+    segment_candidates = []
+    for candidate_key, candidate_segment, candidate_score in scored_segments[:max_candidates]:
+        candidate_visit_count = int(
+            candidate_segment.get("n_source_visits")
+            or candidate_segment.get("n_valid_visits")
+            or len(candidate_segment.get("source_visits", []))
+            or 0
+        )
+        candidate_progress = float(candidate_score["projection"]["progress"])
+        segment_candidates.append(
+            {
+                "segment_key": candidate_key,
+                "score": round(float(candidate_score["score"]), 6),
+                "geometry_score": round(float(candidate_score["geometry_score"]), 6),
+                "progress_confidence": round(
+                    float(candidate_score["progress_confidence"]), 6
+                ),
+                "dpos": round(float(candidate_score["dpos"]), 4),
+                "dyaw": round(float(candidate_score["dyaw"]), 4),
+                "speed_ratio": round(float(candidate_score["speed_ratio"]), 4),
+                "canonical_frame": candidate_segment["canonical_frame"],
+                "geometry": candidate_segment["geometry"],
+                "motion": candidate_segment.get("motion", {}),
+                "trajectory_modes": candidate_segment.get("trajectory_modes", []),
+                "current_progress": round(candidate_progress, 4),
+                "retime": retime_for(
+                    candidate_segment["geometry"], candidate_progress
+                ),
+                "visit_count": candidate_visit_count,
+                "memory_tier": (
+                    "multi_visit" if candidate_visit_count >= 2 else "single_visit"
+                ),
+                "reliability": round(
+                    float(candidate_segment.get("reliability", 0.0)), 6
+                ),
+            }
+        )
     return {
         "abstain": bool(abstain),
         "segment_key": best_key,
@@ -264,6 +315,8 @@ def retrieve_memory(
         "canonical_frame": best_segment["canonical_frame"],
         "geometry": best_segment["geometry"],
         "motion": best_segment.get("motion", {}),
+        "trajectory_modes": best_segment.get("trajectory_modes", []),
+        "segment_candidates": segment_candidates,
         "prototypes": prototypes if not abstain else [],
         "current_progress": round(progress_now, 4),
         "retime": retime,
@@ -277,5 +330,6 @@ def retrieve_memory(
             "dpos": round(float(best_score["dpos"]), 4),
             "dyaw": round(float(best_score["dyaw"]), 4),
             "speed_ratio": round(float(best_score["speed_ratio"]), 4),
+            "n_segment_candidates": len(segment_candidates),
         },
     }

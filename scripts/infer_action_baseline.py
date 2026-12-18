@@ -9,6 +9,8 @@ same ``pred_actions/<token>.npy`` format used by the official evaluator.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import hashlib
 import importlib.util
 import json
 import os
@@ -127,6 +129,10 @@ def main() -> None:
     parser.add_argument("--num-inference-steps", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--data-workers", type=int, default=4)
+    parser.add_argument("--prefetch", type=int, default=16)
+    parser.add_argument("--shard-index", type=int, default=0)
+    parser.add_argument("--num-shards", type=int, default=1)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -149,20 +155,42 @@ def main() -> None:
         if not logs:
             raise ValueError("token list requires logs for the scene filter")
     log_pairs = sorted({(log_name, token) for log_name, token in zip(logs, tokens)})
+    if not args.tokens:
+        log_pairs = [
+            (log_name, token)
+            for log_name, token in log_pairs
+            if not os.path.exists(os.path.join(pred_dir, f"{token}.npy"))
+        ]
+    if int(args.num_shards) > 1:
+        def shard_of(token: str) -> int:
+            digest = hashlib.sha1(token.encode("utf-8")).hexdigest()
+            return int(digest[:8], 16) % int(args.num_shards)
+
+        log_pairs = [
+            pair
+            for pair in log_pairs
+            if shard_of(pair[1]) == int(args.shard_index)
+        ]
     tokens = sorted({token for _, token in log_pairs})
-    log_names = sorted({log_name for log_name, _ in log_pairs})
     if args.limit:
         tokens = tokens[: args.limit]
     token_set = set(tokens)
     log_names = sorted(
         {log_name for log_name, token in log_pairs if token in token_set}
     )
-    filter_path = os.path.join(out_dir, "filters", "trainval_tokens.yaml")
-    split_path = os.path.join(out_dir, "filters", "trainval_logs.yaml")
+    suffix = (
+        f"_shard{int(args.shard_index)}of{int(args.num_shards)}"
+        if int(args.num_shards) > 1
+        else ""
+    )
+    filter_path = os.path.join(
+        out_dir, "filters", f"trainval_tokens{suffix}.yaml"
+    )
+    split_path = os.path.join(out_dir, "filters", f"trainval_logs{suffix}.yaml")
     _write_token_filter(filter_path, split_path, log_names, tokens)
     log(
         f"tokens={len(tokens)} logs={len(log_names)} out={out_dir} "
-        f"cache={cache_path}"
+        f"shard={args.shard_index}/{args.num_shards} cache={cache_path}"
     )
 
     _configure_env(args.data_root, args.simwam_root, args.assets)
@@ -207,8 +235,33 @@ def main() -> None:
 
         started = time.time()
         written = 0
-        for index in range(len(dataset)):
-            sample = dataset[index]
+        workers = max(int(args.data_workers), 1)
+        prefetch = max(int(args.prefetch), 1)
+
+        def load_sample(index: int):
+            return index, dataset[index]
+
+        def iter_samples():
+            if workers <= 1:
+                for index in range(len(dataset)):
+                    yield load_sample(index)
+                return
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                next_index = 0
+                pending = {}
+                for _ in range(min(prefetch, len(dataset))):
+                    pending[next_index] = pool.submit(load_sample, next_index)
+                    next_index += 1
+                completed = 0
+                while completed < len(dataset):
+                    future = pending.pop(completed)
+                    yield future.result()
+                    completed += 1
+                    if next_index < len(dataset):
+                        pending[next_index] = pool.submit(load_sample, next_index)
+                        next_index += 1
+
+        for index, sample in iter_samples():
             token = str(sample["token"])
             target_path = os.path.join(pred_dir, f"{token}.npy")
             if os.path.exists(target_path):

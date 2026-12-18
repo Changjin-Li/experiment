@@ -192,8 +192,31 @@ def memory_action_prior_uncertainty(
     lateral/heading/speed uncertainty from the cross-visit geometry is then
     converted into a confidence weight in ``(0, 1]``.
     """
-    geometry = result["geometry"]
-    frame = result["canonical_frame"]
+    return _memory_action_prior_uncertainty_geometry(
+        entry,
+        result["geometry"],
+        result["canonical_frame"],
+        float(result["current_progress"]),
+        result.get("confidence", {}),
+        horizon=horizon,
+        frame_dt=frame_dt,
+        speed_mode=speed_mode,
+        uncertainty_tau=uncertainty_tau,
+    )
+
+
+def _memory_action_prior_uncertainty_geometry(
+    entry: dict,
+    geometry: dict,
+    canonical_frame,
+    progress: float,
+    confidence: dict,
+    horizon: int = 8,
+    frame_dt: float = 0.5,
+    speed_mode: str = "uncertainty",
+    uncertainty_tau: float = 1.5,
+) -> tuple[Optional[np.ndarray], Optional[np.ndarray], dict]:
+    frame = canonical_frame
     pose = entry["pose"][:3]
     ego_values = [float(value) for value in entry.get("ego", [])]
     speed = max(ego_speed(entry), 0.1)
@@ -204,9 +227,8 @@ def memory_action_prior_uncertainty(
         accel_long = 0.0
     accel_long = float(np.clip(accel_long, -4.0, 3.0))
     speed_ratio = float(
-        np.clip(float(result.get("confidence", {}).get("speed_ratio", 1.0)), 0.5, 2.0)
+        np.clip(float(confidence.get("speed_ratio", 1.0)), 0.5, 2.0)
     )
-    progress = float(result["current_progress"])
     start = point_on_geometry(geometry, progress)
     if start is None:
         return None, None, {}
@@ -269,6 +291,304 @@ def memory_action_prior_uncertainty(
         "mean_speed_variance": float(np.mean(speed_variances)),
     }
     return np.asarray(poses, dtype=np.float32), np.asarray(weights, dtype=np.float32), diagnostics
+
+
+def memory_action_prior_modes(
+    entry: dict,
+    result: dict,
+    horizon: int = 8,
+    frame_dt: float = 0.5,
+    speed_mode: str = "uncertainty",
+    uncertainty_tau: float = 1.5,
+) -> list[dict]:
+    """Build weighted multi-modal action priors from retrieved routes and modes."""
+    candidates = result.get("segment_candidates") or []
+    if not candidates:
+        candidates = [
+            {
+                "segment_key": result.get("segment_key"),
+                "score": float(result.get("confidence", {}).get("retrieval_score", 1.0)),
+                "geometry": result.get("geometry", {}),
+                "canonical_frame": result.get("canonical_frame"),
+                "current_progress": float(result.get("current_progress", 0.0)),
+                "trajectory_modes": result.get("trajectory_modes", []),
+                "confidence": result.get("confidence", {}),
+            }
+        ]
+    score_values = [max(float(item.get("score", 0.0)), 0.0) for item in candidates]
+    score_total = float(np.sum(score_values)) if score_values else 1.0
+    priors = []
+    for candidate_index, candidate in enumerate(candidates):
+        geometry = candidate.get("geometry") or {}
+        if not geometry.get("progress"):
+            continue
+        confidence = dict(result.get("confidence", {}))
+        confidence["speed_ratio"] = candidate.get("speed_ratio", confidence.get("speed_ratio", 1.0))
+        canonical_frame = candidate.get("canonical_frame") or result.get("canonical_frame")
+        progress = float(candidate.get("current_progress", result.get("current_progress", 0.0)))
+        score_weight = (
+            max(float(candidate.get("score", 0.0)), 1e-6) / max(score_total, 1e-6)
+            if score_values
+            else 1.0
+        )
+        modes = candidate.get("trajectory_modes") or []
+        if not modes:
+            modes = [
+                {
+                    "weight": 1.0,
+                    "n_visits": int(candidate.get("visit_count", result.get("visit_count", 0))),
+                    "mean_consistency": geometry.get("mean_consistency"),
+                }
+            ]
+        mode_weights = np.asarray(
+            [max(float(mode.get("weight", 0.0)), 0.0) for mode in modes], dtype=np.float64
+        )
+        mode_total = float(mode_weights.sum())
+        if mode_total <= 1e-12:
+            mode_weights = np.ones(len(modes), dtype=np.float64)
+            mode_total = float(mode_weights.sum())
+        for mode_index, (mode, mode_weight) in enumerate(zip(modes, mode_weights)):
+            merged = dict(geometry)
+            for key in (
+                "progress",
+                "x_mean",
+                "z_mean",
+                "yaw_mean",
+                "speed_median",
+                "speed_q10",
+                "speed_q90",
+                "curvature_mean",
+                "confidence",
+                "consistency",
+            ):
+                if mode.get(key) is not None:
+                    merged[key] = mode[key]
+            if mode.get("mean_consistency") is not None:
+                merged["mean_consistency"] = mode["mean_consistency"]
+            poses, weights, diagnostics = _memory_action_prior_uncertainty_geometry(
+                entry,
+                merged,
+                canonical_frame,
+                progress,
+                confidence,
+                horizon=horizon,
+                frame_dt=frame_dt,
+                speed_mode=speed_mode,
+                uncertainty_tau=uncertainty_tau,
+            )
+            if poses is None or weights is None:
+                continue
+            priors.append(
+                {
+                    "poses": poses,
+                    "weights": weights,
+                    "weight": float(score_weight * float(mode_weight) / max(mode_total, 1e-12)),
+                    "segment_key": candidate.get("segment_key"),
+                    "candidate_index": int(candidate_index),
+                    "mode_index": int(mode_index),
+                    "n_visits": int(mode.get("n_visits", 0)),
+                    "diagnostics": diagnostics,
+                }
+            )
+    if not priors:
+        poses, weights, diagnostics = memory_action_prior_uncertainty(
+            entry,
+            result,
+            horizon=horizon,
+            frame_dt=frame_dt,
+            speed_mode=speed_mode,
+            uncertainty_tau=uncertainty_tau,
+        )
+        if poses is None or weights is None:
+            return []
+        priors.append(
+            {
+                "poses": poses,
+                "weights": weights,
+                "weight": 1.0,
+                "segment_key": result.get("segment_key"),
+                "candidate_index": 0,
+                "mode_index": 0,
+                "n_visits": int(result.get("visit_count", 0)),
+                "diagnostics": diagnostics,
+            }
+        )
+    priors.sort(key=lambda item: -float(item["weight"]))
+    return priors
+
+
+def average_action_priors(
+    priors: list[dict],
+    horizon: int = 8,
+) -> tuple[Optional[np.ndarray], Optional[np.ndarray], dict]:
+    """Weighted average of multi-modal priors and blended step weights."""
+    if not priors:
+        return None, None, {}
+    total = sum(max(float(item["weight"]), 1e-8) for item in priors)
+    poses = np.zeros((int(horizon), 3), dtype=np.float64)
+    weights = np.zeros(int(horizon), dtype=np.float64)
+    diagnostics = {"n_modes": len(priors), "mode_weight_top1": 0.0}
+    for index, item in enumerate(priors):
+        weight = max(float(item["weight"]), 1e-8) / max(total, 1e-8)
+        poses += weight * np.asarray(item["poses"], dtype=np.float64)
+        weights += weight * np.asarray(item["weights"], dtype=np.float64)
+        if index == 0:
+            diagnostics["mode_weight_top1"] = float(weight)
+    diagnostics["mean_step_weight"] = float(np.mean(weights))
+    diagnostics["mean_speed"] = float(
+        np.mean(np.hypot(poses[:, 0], poses[:, 1]))
+    )
+    return poses.astype(np.float32), weights.astype(np.float32), diagnostics
+
+
+BEHAVIOR_FEATURE_DIM = 20
+
+
+def behavior_feature_vector(
+    result: dict,
+    entry: dict,
+    horizon: int = 8,
+    frame_dt: float = 0.5,
+) -> np.ndarray:
+    """Fixed-size summary of retrieved route modes and multi-segment agreement."""
+    geometry = result.get("geometry", {})
+    confidence = result.get("confidence", {})
+    modes = result.get("trajectory_modes") or []
+    candidates = result.get("segment_candidates") or []
+    if not modes and geometry.get("progress"):
+        modes = [
+            {
+                "weight": 1.0,
+                "progress": geometry.get("progress", []),
+                "x_mean": geometry.get("x_mean", []),
+                "yaw_mean": geometry.get("yaw_mean", []),
+                "speed_median": geometry.get("speed_median", []),
+                "speed_q10": geometry.get("speed_q10", []),
+                "speed_q90": geometry.get("speed_q90", []),
+                "mean_consistency": geometry.get("mean_consistency", 1.0),
+            }
+        ]
+    weights = np.asarray(
+        [max(float(mode.get("weight", 0.0)), 0.0) for mode in modes],
+        dtype=np.float64,
+    )
+    weight_sum = float(weights.sum())
+    if weight_sum <= 1e-12:
+        weights = np.ones(len(modes), dtype=np.float64)
+        weight_sum = float(len(modes))
+    if weight_sum > 0:
+        weights = weights / weight_sum
+    top_weights = [0.0, 0.0, 0.0]
+    for index, value in enumerate(np.sort(weights)[::-1][:3]):
+        top_weights[index] = float(value)
+    entropy = 0.0
+    if len(weights) > 0:
+        entropy = float(
+            -np.sum(weights * np.log(np.clip(weights, 1e-8, 1.0)))
+            / max(np.log(max(len(weights), 2)), 1e-6)
+        )
+
+    def mode_stat(key: str, reducer: str, scale: float) -> float:
+        values = []
+        for mode in modes:
+            array = _as_float_array(mode.get(key, []))
+            finite = array[np.isfinite(array)]
+            if finite.size == 0:
+                continue
+            if reducer == "end":
+                values.append(float(finite[-1]))
+            elif reducer == "min":
+                values.append(float(finite.min()))
+            elif reducer == "max":
+                values.append(float(finite.max()))
+            else:
+                values.append(float(finite.mean()))
+        if not values:
+            return 0.0
+        values_array = np.asarray(values, dtype=np.float64)
+        if reducer in ("min", "max") and len(values_array) > 1:
+            return float((values_array.max() - values_array.min()) / scale)
+        return float(
+            np.sum(weights[: len(values_array)] * np.abs(values_array))
+            / max(float(weights[: len(values_array)].sum()), 1e-6)
+            / scale
+        )
+
+    mean_speeds = []
+    for mode in modes:
+        array = _as_float_array(mode.get("speed_median", []))
+        finite = array[np.isfinite(array)]
+        if finite.size:
+            mean_speeds.append(float(finite.mean()))
+    speed_spread = (
+        float(max(mean_speeds) - min(mean_speeds)) / 5.0 if len(mean_speeds) > 1 else 0.0
+    )
+    weighted_speed = (
+        float(np.average(mean_speeds, weights=weights[: len(mean_speeds)]))
+        if mean_speeds
+        else 6.0
+    )
+    query_speed = max(ego_speed(entry), 0.1)
+    speed_q10 = _as_float_array(geometry.get("speed_q10", []))
+    speed_q90 = _as_float_array(geometry.get("speed_q90", []))
+    valid_span = np.isfinite(speed_q10) & np.isfinite(speed_q90)
+    speed_span = (
+        float(np.mean(speed_q90[valid_span] - speed_q10[valid_span])) / 5.0
+        if np.any(valid_span)
+        else 0.0
+    )
+    curvature = _as_float_array(geometry.get("curvature_mean", []))
+    finite_curvature = curvature[np.isfinite(curvature)]
+    curvature_abs = (
+        float(np.abs(finite_curvature).max()) * 10.0
+        if finite_curvature.size
+        else 0.0
+    )
+    consistency_values = [
+        float(mode.get("mean_consistency"))
+        for mode in modes
+        if mode.get("mean_consistency") is not None
+    ]
+    consistency_mean = (
+        float(np.mean(consistency_values)) if consistency_values else 0.0
+    )
+    score_gap = 0.0
+    if len(candidates) >= 2:
+        scores = sorted(
+            [float(item.get("score", 0.0)) for item in candidates], reverse=True
+        )
+        score_gap = float(scores[0] - scores[1])
+    candidate_reliability = (
+        float(np.mean([float(item.get("reliability", 0.0)) for item in candidates]))
+        if candidates
+        else float(confidence.get("segment_reliability", 0.0))
+    )
+    features = np.asarray(
+        [
+            len(modes) / 4.0,
+            top_weights[0],
+            top_weights[1],
+            top_weights[2],
+            entropy,
+            min(mode_stat("x_mean", "end", 1.0), 4.0),
+            mode_stat("x_mean", "max", 2.0),
+            mode_stat("yaw_mean", "max", 0.3),
+            speed_spread,
+            consistency_mean,
+            query_speed / 10.0,
+            abs(query_speed - weighted_speed) / 5.0,
+            curvature_abs,
+            speed_span,
+            len(candidates) / 4.0,
+            score_gap,
+            candidate_reliability,
+            float(confidence.get("progress_confidence", 0.0)),
+            float(confidence.get("retrieval_score", 0.0)),
+            float(confidence.get("n_valid_visits", 0.0)) / 12.0,
+        ],
+        dtype=np.float32,
+    )
+    return np.clip(features, -4.0, 4.0)
 
 
 def load_static_memory_quality(memory_root: str) -> dict[str, dict]:

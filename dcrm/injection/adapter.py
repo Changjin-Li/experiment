@@ -102,6 +102,7 @@ class SpectralMemoryAdapter(nn.Module):
         beta_min: float = 0.0,
         beta_max: float = 0.8,
         band_prior_end: float = 1.5,
+        spatial_gains: int = 0,
     ) -> None:
         super().__init__()
         self.context_dim = int(context_dim)
@@ -112,6 +113,7 @@ class SpectralMemoryAdapter(nn.Module):
         self.grid = (int(grid[0]), int(grid[1]))
         self.beta_min = float(beta_min)
         self.beta_max = float(beta_max)
+        self.spatial_gains = int(spatial_gains)
 
         if self.context_dim == 9:
             context_scale = torch.tensor(
@@ -132,6 +134,14 @@ class SpectralMemoryAdapter(nn.Module):
         nn.init.zeros_(self.reliability_proj.weight)
         nn.init.zeros_(self.reliability_proj.bias)
         self.gain_head = nn.Linear(hidden, self.bands)
+        self.spatial_gain_head = (
+            nn.Linear(hidden, self.bands * self.grid[0] * self.grid[1])
+            if self.spatial_gains
+            else None
+        )
+        if self.spatial_gain_head is not None:
+            nn.init.zeros_(self.spatial_gain_head.weight)
+            nn.init.zeros_(self.spatial_gain_head.bias)
         self.beta_head = nn.Linear(hidden, 1)
         # Favour coarse structure at initialisation: low bands start open, high
         # bands start conservative; the head can move away from this prior.
@@ -273,6 +283,31 @@ class SpectralMemoryAdapter(nn.Module):
         hidden_frames = hidden_context.unsqueeze(1) + self.frame_proj(frame_stats)
         gain_logits = self.gain_head(hidden_frames) + self.band_prior[None, None, :]
         gains = torch.sigmoid(gain_logits).permute(0, 2, 1)
+        gain_map = None
+        if self.spatial_gain_head is not None:
+            spatial_logits = self.spatial_gain_head(hidden_frames).view(
+                batch,
+                frames,
+                self.bands,
+                self.grid[0],
+                self.grid[1],
+            )
+            spatial_logits = spatial_logits.permute(0, 2, 1, 3, 4)
+            spatial_logits = F.interpolate(
+                spatial_logits.reshape(
+                    batch * self.bands * frames,
+                    1,
+                    self.grid[0],
+                    self.grid[1],
+                ),
+                size=(height, width),
+                mode="bilinear",
+                align_corners=False,
+            ).reshape(batch, self.bands, frames, height, width)
+            spatial_logits = spatial_logits + gain_logits.permute(0, 2, 1)[
+                :, :, :, None, None
+            ]
+            gain_map = torch.sigmoid(spatial_logits)
 
         beta_logit = self.beta_head(hidden_context).squeeze(-1)
         beta = self.beta_min + (self.beta_max - self.beta_min) * torch.sigmoid(beta_logit)
@@ -281,7 +316,9 @@ class SpectralMemoryAdapter(nn.Module):
         if reliability_map is not None:
             delta = delta * reliability_map
         processed = anchored + delta
-        prior = apply_band_filter(processed, gains)
+        prior = apply_band_filter(
+            processed, gain_map if gain_map is not None else gains
+        )
         if reliability_map is not None:
             prior = (
                 reliability_map * prior
@@ -293,6 +330,7 @@ class SpectralMemoryAdapter(nn.Module):
             "memory_anchored": anchored,
             "delta": delta,
             "band_gains": gains,
+            "band_gain_map": gain_map,
             "beta": beta,
             "sigma0": 1.0 - beta,
             "memory_reliability": reliability,

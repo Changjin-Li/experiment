@@ -261,6 +261,7 @@ def main() -> None:
     parser.add_argument("--beta-min", type=float, default=0.0)
     parser.add_argument("--beta-max", type=float, default=0.8)
     parser.add_argument("--band-prior-end", type=float, default=1.5)
+    parser.add_argument("--spatial-gains", type=int, default=0)
     parser.add_argument("--band-weights", default="1.0,0.5,0.25,0.125")
     parser.add_argument("--prior-weight", type=float, default=0.2)
     parser.add_argument("--spectral-weight", type=float, default=1.0)
@@ -304,6 +305,7 @@ def main() -> None:
         beta_min=args.beta_min,
         beta_max=args.beta_max,
         band_prior_end=args.band_prior_end,
+        spatial_gains=int(args.spatial_gains),
     ).to(device)
     band_weight_values = [float(value) for value in args.band_weights.split(",") if value]
     if len(band_weight_values) != args.bands:
@@ -500,6 +502,7 @@ def main() -> None:
             "band_prior_end": args.band_prior_end,
             "guidance_enabled": args.guidance_enabled,
             "sigma_stop": args.sigma_stop,
+            "spatial_gains": int(args.spatial_gains),
         },
         "train_config": vars(args),
         "history": history,

@@ -11,3 +11,7 @@ sigma_yaw: 0.15
 sigma_speed: 0.5
 min_retrieval_score: 0.35
 top_k_prototypes: 2
+max_segment_candidates: 2
+trajectory_modes: 4
+trajectory_mode_distance: 1.0
+trajectory_mode_speed_weight: 0.5

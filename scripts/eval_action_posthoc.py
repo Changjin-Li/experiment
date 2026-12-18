@@ -24,8 +24,11 @@ if REPO_ROOT not in sys.path:
 from dcrm.experiments.config import apply_defaults
 from dcrm.experiments.provenance import save_json
 from dcrm.injection.action_memory import (
+    average_action_priors,
+    behavior_feature_vector,
     load_static_memory_quality,
     memory_action_prior,
+    memory_action_prior_modes,
     memory_action_prior_uncertainty,
     normalize_action_poses,
     scene_injection_gate,
@@ -57,10 +60,27 @@ def _link_baseline(base_actions: str, pred_dir: str, base_tokens: list[str]) -> 
     return linked
 
 
+def _resolve_refiner_paths(value: str) -> list[str]:
+    if os.path.isdir(value):
+        candidates = []
+        adapter = os.path.join(value, "adapter.pt")
+        if os.path.isfile(adapter):
+            candidates.append(adapter)
+        candidates.extend(
+            sorted(
+                os.path.join(value, name)
+                for name in os.listdir(value)
+                if name.startswith("fold") and name.endswith(".pt")
+            )
+        )
+        return candidates
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
 def _write_cached_refinement(
     *,
     args,
-    refiner,
+    refiners,
     cache_path: str,
     base_actions: str,
     base_tokens: list[str],
@@ -84,13 +104,28 @@ def _write_cached_refinement(
             end = min(start + 512, len(tokens))
             batch_features = features[start:end]
             batch_base = torch.from_numpy(base_phys[start:end])
-            out = refiner(
-                batch_features,
-                batch_base,
-                prior_norm[start:end],
-                prior_weights[start:end],
-            )
-            deltas = out["delta_phys"].cpu().numpy()
+            outputs = [
+                refiner(
+                    batch_features,
+                    batch_base,
+                    prior_norm[start:end],
+                    prior_weights[start:end],
+                )
+                for refiner in refiners
+            ]
+            out = outputs[0]
+            delta_tensor = torch.stack(
+                [item["delta_phys"] for item in outputs], dim=0
+            ).mean(dim=0)
+            log_var_tensor = torch.stack(
+                [item["log_var"] for item in outputs], dim=0
+            ).mean(dim=0)
+            if bool(args.logvar_gate):
+                gate = torch.exp(
+                    -float(args.logvar_gate_scale) * log_var_tensor
+                ).clamp(0.25, 1.0)
+                delta_tensor = delta_tensor * gate.unsqueeze(-1)
+            deltas = delta_tensor.cpu().numpy()
             batch_quality = quality[start:end]
             corrected = (
                 base_phys[start:end]
@@ -153,7 +188,14 @@ def main() -> None:
         choices=("scaled", "query", "memory", "hybrid", "uncertainty"),
         default="uncertainty",
     )
+    parser.add_argument("--top-k-prototypes", type=int, default=0)
+    parser.add_argument("--max-segment-candidates", type=int, default=1)
+    parser.add_argument("--trajectory-modes", type=int, default=0)
+    parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
+    parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
     parser.add_argument("--refine-blend", type=float, default=1.0)
+    parser.add_argument("--logvar-gate", type=int, default=0)
+    parser.add_argument("--logvar-gate-scale", type=float, default=0.5)
     parser.add_argument("--link-baseline", type=int, default=1)
     parser.add_argument("--feature-cache", default="")
     parser.add_argument("--cache-only", type=int, default=0)
@@ -179,21 +221,44 @@ def main() -> None:
 
     import torch
     from dcrm.injection.action_refiner import (
-        build_refiner_features,
+        aggregate_memory_latent_features,
+        build_metadata_features,
+        collect_prototype_clips,
         load_action_refiner,
-        resolve_fused_clip_path,
     )
 
-    refiner, refiner_config = load_action_refiner(action_refiner, device="cpu")
+    refiner_paths = _resolve_refiner_paths(action_refiner)
+    if not refiner_paths:
+        raise FileNotFoundError(f"no refiner checkpoints found: {action_refiner}")
+    loaded_refiners = [
+        load_action_refiner(path, device="cpu") for path in refiner_paths
+    ]
+    refiners = [item[0] for item in loaded_refiners]
+    refiner_config = loaded_refiners[0][1]
+    feature_dims = {int(item[1].get("feature_dim", 0)) for item in loaded_refiners}
+    if len(feature_dims) != 1:
+        raise ValueError(f"refiner feature dimensions mismatch: {sorted(feature_dims)}")
     memory = load_memory(memory_path)
     memory_config_values = dict(memory.get("config", {}))
     memory_config_values["min_retrieval_score"] = float(args.min_retrieval_score)
+    memory_config_values["max_segment_candidates"] = int(args.max_segment_candidates)
+    if int(args.top_k_prototypes) > 0:
+        memory_config_values["top_k_prototypes"] = int(args.top_k_prototypes)
+    if int(args.trajectory_modes) > 0:
+        memory_config_values["trajectory_modes"] = int(args.trajectory_modes)
+    memory_config_values["trajectory_mode_distance"] = float(
+        args.trajectory_mode_distance
+    )
+    memory_config_values["trajectory_mode_speed_weight"] = float(
+        args.trajectory_mode_speed_weight
+    )
     memory_config = MemoryConfig.from_mapping(memory_config_values)
     memory_root = os.path.dirname(os.path.abspath(memory_path))
     sidecar_quality = load_static_memory_quality(memory_root)
     log(
         f"memory={memory_path} index={index_path} base={base_actions} out={out_dir} "
-        f"refiner={action_refiner} params={sum(p.numel() for p in refiner.parameters())} "
+        f"refiners={len(refiners)} paths={refiner_paths} "
+        f"params={sum(p.numel() for refiner in refiners for p in refiner.parameters())} "
         f"feature_dim={refiner_config.get('feature_dim')}"
     )
     with open(index_path, "r", encoding="utf-8") as handle:
@@ -215,7 +280,7 @@ def main() -> None:
         log(f"using feature cache={args.feature_cache}")
         _write_cached_refinement(
             args=args,
-            refiner=refiner,
+            refiners=refiners,
             cache_path=args.feature_cache,
             base_actions=base_actions,
             base_tokens=base_tokens,
@@ -253,13 +318,16 @@ def main() -> None:
             counts["abstain"] += 1
             continue
         if args.speed_mode == "uncertainty":
-            prior, prior_weights, _ = memory_action_prior_uncertainty(
+            priors = memory_action_prior_modes(
                 entry,
                 result,
                 horizon=args.horizon,
                 frame_dt=args.frame_dt,
                 speed_mode=args.speed_mode,
                 uncertainty_tau=args.uncertainty_tau,
+            )
+            prior, prior_weights, _ = average_action_priors(
+                priors, horizon=args.horizon
             )
         else:
             prior = memory_action_prior(
@@ -274,7 +342,7 @@ def main() -> None:
                 if prior is not None
                 else None
             )
-        if prior is None:
+        if prior is None or prior_weights is None:
             counts["no_prior"] += 1
             continue
         _, gate_stats = scene_injection_gate(
@@ -285,11 +353,14 @@ def main() -> None:
         )
         refine_scale = float(gate_stats.get("quality", 1.0))
         prototypes = result.get("prototypes", [])
-        clip_path = str(prototypes[0].get("clip_path", "")) if prototypes else ""
-        fused_path = resolve_fused_clip_path(
-            memory_root, clip_path, sidecar_quality.get(clip_path), memory_config
+        clips = collect_prototype_clips(
+            memory_root,
+            prototypes,
+            sidecar_quality,
+            memory_config,
+            max_prototypes=int(memory_config.top_k_prototypes),
         )
-        if fused_path is None:
+        if not clips:
             refiner_counts["missing_fused"] += 1
             continue
         base_path = os.path.join(base_actions, f"{token}.npy")
@@ -301,23 +372,30 @@ def main() -> None:
             if base_phys.shape != (int(args.horizon), 3):
                 refiner_counts["missing_base"] += 1
                 continue
-            with np.load(fused_path) as data:
-                latents = np.asarray(data["latents"], dtype=np.float32)
-                reliability = (
-                    np.asarray(data["reliability"], dtype=np.float32)
-                    if "reliability" in data.files
-                    else None
-                )
-            _, effective_side = static_memory_quality(result, sidecar_quality)
-            features = build_refiner_features(
-                latents,
-                reliability,
+            latent_feature = aggregate_memory_latent_features(
+                [
+                    (clip["latents"], clip["reliability"], clip["weight"])
+                    for clip in clips
+                ],
                 retime=result.get("retime", []),
                 retime_frames=memory_config.frames,
+            )
+            _, effective_side = static_memory_quality(result, sidecar_quality)
+            metadata = build_metadata_features(
                 confidence=result.get("confidence", {}),
                 geometry=result.get("geometry", {}),
                 entry=entry,
                 sidecar_stats=effective_side,
+                behavior_features=behavior_feature_vector(
+                    result, entry, horizon=args.horizon, frame_dt=args.frame_dt
+                ),
+            )
+            features = torch.cat(
+                [
+                    latent_feature,
+                    torch.from_numpy(metadata).reshape(1, -1),
+                ],
+                dim=-1,
             )
             base_norm = normalize_action_poses(base_phys)
             prior_norm = normalize_action_poses(prior)
@@ -335,13 +413,27 @@ def main() -> None:
                 refiner_counts["used"] += 1
                 continue
             with torch.no_grad():
-                out = refiner(
-                    features,
-                    torch.from_numpy(base_norm).unsqueeze(0),
-                    torch.from_numpy(prior_norm).unsqueeze(0),
-                    torch.from_numpy(weight_array).unsqueeze(0),
-                )
-            delta_phys = out["delta_phys"][0].cpu().numpy()
+                outputs = [
+                    refiner(
+                        features,
+                        torch.from_numpy(base_norm).unsqueeze(0),
+                        torch.from_numpy(prior_norm).unsqueeze(0),
+                        torch.from_numpy(weight_array).unsqueeze(0),
+                    )
+                    for refiner in refiners
+                ]
+                delta_tensor = torch.stack(
+                    [item["delta_phys"][0] for item in outputs], dim=0
+                ).mean(dim=0)
+                log_var_tensor = torch.stack(
+                    [item["log_var"][0] for item in outputs], dim=0
+                ).mean(dim=0)
+                if bool(args.logvar_gate):
+                    gate = torch.exp(
+                        -float(args.logvar_gate_scale) * log_var_tensor
+                    ).clamp(0.25, 1.0)
+                    delta_tensor = delta_tensor * gate.unsqueeze(-1)
+                delta_phys = delta_tensor.cpu().numpy()
             corrected = (
                 base_phys + float(args.refine_blend) * refine_scale * delta_phys
             ).astype(np.float32)

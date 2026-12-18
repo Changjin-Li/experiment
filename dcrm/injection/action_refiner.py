@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Optional
+from typing import Optional, Sequence
 
 import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from dcrm.injection.action_memory import BEHAVIOR_FEATURE_DIM
 from dcrm.injection.adapter import retime_latent
 
 LATENT_CHANNELS = 48
@@ -33,7 +34,7 @@ GRID_DIM = FEATURE_GRID[0] * FEATURE_GRID[1] * FEATURE_GRID[2]
 LATENT_FEATURE_DIM = (
     LATENT_CHANNELS * GRID_DIM * 2 + GRID_DIM + LATENT_FRAMES * 5 + 2
 )
-METADATA_DIM = 5 + 9 + 12 + 8
+METADATA_DIM = 5 + 9 + 12 + 8 + BEHAVIOR_FEATURE_DIM
 FEATURE_DIM = LATENT_FEATURE_DIM + METADATA_DIM
 
 
@@ -233,20 +234,54 @@ def build_metadata_features(
     geometry: Optional[dict] = None,
     entry: Optional[dict] = None,
     sidecar_stats: Optional[dict] = None,
+    behavior_features: Optional[Sequence[float]] = None,
 ) -> np.ndarray:
     """Return the non-latent metadata features of shape ``[METADATA_DIM]``."""
+    behavior = np.zeros(BEHAVIOR_FEATURE_DIM, dtype=np.float32)
+    if behavior_features is not None:
+        values = np.asarray(behavior_features, dtype=np.float32).reshape(-1)
+        count = min(values.size, BEHAVIOR_FEATURE_DIM)
+        behavior[:count] = np.nan_to_num(values[:count], nan=0.0, posinf=4.0, neginf=-4.0)
     metadata = np.asarray(
         [
             *_sidecar_features(sidecar_stats or {}),
             *_confidence_features(confidence or {}),
             *_geometry_summary(geometry or {}),
             *_entry_features(entry or {}),
+            *behavior.tolist(),
         ],
         dtype=np.float32,
     )
     if metadata.shape != (METADATA_DIM,):
         raise ValueError(f"metadata feature size {metadata.shape} != {METADATA_DIM}")
     return metadata
+
+
+def aggregate_memory_latent_features(
+    clips: Sequence[tuple],
+    *,
+    retime=None,
+    retime_frames: int = 9,
+) -> torch.Tensor:
+    """Weighted aggregation of latent features over retrieved prototypes.
+
+    Each clip entry is ``(latents, reliability, weight)``.
+    """
+    total_weight = 0.0
+    aggregated = None
+    for latents, reliability, weight in clips:
+        value = max(float(weight), 1e-6)
+        features = memory_latent_features(
+            latents,
+            reliability,
+            retime=retime,
+            retime_frames=retime_frames,
+        )
+        aggregated = features * value if aggregated is None else aggregated + features * value
+        total_weight += value
+    if aggregated is None:
+        raise ValueError("at least one prototype clip is required")
+    return aggregated / max(total_weight, 1e-6)
 
 
 def build_refiner_features(
@@ -259,6 +294,7 @@ def build_refiner_features(
     geometry: Optional[dict] = None,
     entry: Optional[dict] = None,
     sidecar_stats: Optional[dict] = None,
+    behavior_features: Optional[Sequence[float]] = None,
 ) -> torch.Tensor:
     """Build the fixed-size [1, FEATURE_DIM] feature vector for one scene."""
     latent_feature = memory_latent_features(
@@ -269,6 +305,33 @@ def build_refiner_features(
         geometry=geometry,
         entry=entry,
         sidecar_stats=sidecar_stats,
+        behavior_features=behavior_features,
+    )
+    metadata_tensor = torch.from_numpy(metadata).reshape(1, -1)
+    return torch.cat([latent_feature, metadata_tensor], dim=-1)
+
+
+def build_refiner_features_multi(
+    clips: Sequence[tuple],
+    *,
+    retime=None,
+    retime_frames: int = 9,
+    confidence: Optional[dict] = None,
+    geometry: Optional[dict] = None,
+    entry: Optional[dict] = None,
+    sidecar_stats: Optional[dict] = None,
+    behavior_features: Optional[Sequence[float]] = None,
+) -> torch.Tensor:
+    """Build features from weighted multi-prototype memory clips."""
+    latent_feature = aggregate_memory_latent_features(
+        clips, retime=retime, retime_frames=retime_frames
+    )
+    metadata = build_metadata_features(
+        confidence=confidence,
+        geometry=geometry,
+        entry=entry,
+        sidecar_stats=sidecar_stats,
+        behavior_features=behavior_features,
     )
     metadata_tensor = torch.from_numpy(metadata).reshape(1, -1)
     return torch.cat([latent_feature, metadata_tensor], dim=-1)
@@ -307,6 +370,59 @@ def resolve_fused_clip_path(
         if candidate and os.path.isfile(candidate):
             return os.path.abspath(candidate)
     return None
+
+
+def collect_prototype_clips(
+    memory_root: str,
+    prototypes: Sequence[dict],
+    sidecar_quality: dict,
+    memory_config=None,
+    max_prototypes: int = 1,
+    load_arrays: bool = True,
+) -> list[dict]:
+    """Resolve and optionally load weighted fused memory clips."""
+    clips = []
+    for prototype in list(prototypes)[: max(int(max_prototypes), 1)]:
+        clip_path = str(prototype.get("clip_path", ""))
+        if not clip_path:
+            continue
+        stats = sidecar_quality.get(clip_path)
+        fused_path = resolve_fused_clip_path(
+            memory_root, clip_path, stats, memory_config
+        )
+        if fused_path is None:
+            continue
+        latents = None
+        reliability = None
+        if load_arrays:
+            with np.load(fused_path) as data:
+                latents = np.asarray(data["latents"], dtype=np.float32)
+                reliability = (
+                    np.asarray(data["reliability"], dtype=np.float32)
+                    if "reliability" in data.files
+                    else None
+                )
+        weight = float(prototype.get("weight", 1.0)) * max(
+            float(prototype.get("reliability", 0.5)), 0.05
+        )
+        if stats is not None:
+            if stats.get("applied", False):
+                weight *= 0.25 + 0.75 * float(
+                    np.clip(stats.get("mean_reliability", 0.0), 0.0, 1.0)
+                )
+            else:
+                weight *= 0.5
+        clips.append(
+            {
+                "clip_path": clip_path,
+                "fused_path": fused_path,
+                "latents": latents,
+                "reliability": reliability,
+                "weight": round(float(weight), 6),
+                "sidecar": stats,
+            }
+        )
+    return clips
 
 
 def denormalize_action_poses_torch(poses: torch.Tensor) -> torch.Tensor:

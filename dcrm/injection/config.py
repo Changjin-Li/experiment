@@ -34,6 +34,7 @@ class AdapterConfig:
     band_prior_end: float = 1.5
     guidance_enabled: int = 1
     sigma_stop: float = 0.0
+    spatial_gains: int = 0
 
     @classmethod
     def from_mapping(cls, values: dict[str, Any]) -> "AdapterConfig":
