@@ -15,6 +15,7 @@ if REPO_ROOT not in sys.path:
 
 from dcrm.experiments.provenance import save_json
 from dcrm.injection.action_decoder import load_action_decoder
+from dcrm.injection.action_memory import normalize_action_poses
 
 
 def log(message: str) -> None:
@@ -63,10 +64,15 @@ def main() -> None:
     with torch.no_grad():
         for start in range(0, len(tokens), 512):
             end = min(start + 512, len(tokens))
-            batch_base = torch.from_numpy(base_phys[start:end])
+            batch_base_norm = torch.from_numpy(
+                np.stack(
+                    [normalize_action_poses(pose) for pose in base_phys[start:end]],
+                    axis=0,
+                ).astype(np.float32)
+            )
             out = model(
                 features[start:end],
-                batch_base,
+                batch_base_norm,
                 prior_norm[start:end],
                 prior_weights[start:end],
                 quality=quality[start:end],
