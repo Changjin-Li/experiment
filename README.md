@@ -179,14 +179,14 @@ python scripts/score_official_pdm.py \
   --eval-dir outputs/evaluation/navtest_action --workers 8
 ```
 
-On the full `navtest` split (12,146 predictions: 5,699 memory-active scenes
-and 6,447 baseline-fallback scenes) the final refiner reaches PDMS `0.90163`
+On the full `navtest` split (12,146 predictions: 5,666 memory-active scenes
+and 6,480 baseline-fallback scenes) the final refiner reaches PDMS `0.90163`
 versus `0.90048` for the no-memory baseline, with NC `0.98497` vs `0.98567`,
 DAC `0.98024` vs `0.97884`, EP `0.84170` vs `0.83918`, TTC `0.95431` vs
-`0.95587` and comfort `0.99984` vs `0.99984`. On the 5,699 memory-active scenes
-the paired PDMS delta is `+0.002447` (SE `0.001212`,
-2607/1552/1540 wins/losses/ties), EP delta `+0.005376` (SE `0.001152`), DAC
-delta `+0.002983`, NC delta `-0.001491` and TTC delta `-0.003334`. On the
+`0.95587` and comfort `0.99984` vs `0.99984`. On the 5,666 memory-active scenes
+the paired PDMS delta is `+0.002462` (SE `0.001219`,
+2607/1552/1507 wins/losses/ties), EP delta `+0.005408` (SE `0.001159`), DAC
+delta `+0.003000`, NC delta `-0.001500` and TTC delta `-0.003353`. On the
 held-out trainval validation logs the refiner improves ADE from `0.5376` to
 `0.5119`, FDE from `1.3284` to `1.2572`, and validation PDM from `0.91145` to
 `0.91200` (before the `refine_blend=0.75` blend calibration). The previous
