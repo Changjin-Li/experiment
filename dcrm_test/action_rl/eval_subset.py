@@ -399,11 +399,21 @@ def main() -> None:
             )
     # score written predictions against metric caches
     token_log = {token: str(rows[token]["log"]) for token in selected}
-    pending = []
-    for token in selected:
+
+    def load_prediction(token: str):
         path = os.path.join(pred_dir, f"{token}.npy")
-        if os.path.isfile(path):
-            pending.append((token_log[token], token, None, np.load(path).astype(np.float32)))
+        if not os.path.isfile(path):
+            return None
+        return (
+            token_log[token],
+            token,
+            None,
+            np.load(path).astype(np.float32),
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+        loaded = list(pool.map(load_prediction, selected))
+    pending = [item for item in loaded if item is not None]
     log(f"scoring predictions={len(pending)}")
     scored = {}
     with PdmPool("test", workers=int(args.workers)) as pool:
@@ -411,6 +421,11 @@ def main() -> None:
             batch = pending[offset : offset + 32]
             for (_, token, _, _), result in zip(batch, pool.score(batch)):
                 scored[token] = result
+    with open(os.path.join(args.out, "rows.jsonl"), "w", encoding="utf-8") as handle:
+        for token in selected:
+            if token in scored:
+                row = {"token": token, "log": token_log[token], **scored[token]}
+                handle.write(json.dumps(row) + "\n")
     keys = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
     summary = {"tokens": len(selected), "scored": len(scored), "checkpoint": args.checkpoint}
     new_rows = [scored[token] for token in selected if token in scored]

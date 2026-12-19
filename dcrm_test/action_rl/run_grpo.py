@@ -145,6 +145,12 @@ def build_overrides(args) -> list[str]:
         f"grpo.reward.progress_weight={float(args.reward_progress_weight)}",
         f"grpo.reward.ttc_weight={float(args.reward_ttc_weight)}",
         f"grpo.reward.comfortable_weight={float(args.reward_comfortable_weight)}",
+        f"grpo.train.submetric_adv.enabled={'true' if bool(args.submetric_adv) else 'false'}",
+        f"grpo.train.submetric_adv.nc_weight={float(args.submetric_nc_weight)}",
+        f"grpo.train.submetric_adv.dac_weight={float(args.submetric_dac_weight)}",
+        f"grpo.train.submetric_adv.ep_weight={float(args.submetric_ep_weight)}",
+        f"grpo.train.submetric_adv.ttc_weight={float(args.submetric_ttc_weight)}",
+        f"grpo.train.submetric_adv.comfort_weight={float(args.submetric_comfort_weight)}",
     ]
     if args.resume:
         overrides.append(f"resume={args.resume}")
@@ -180,6 +186,12 @@ def main() -> None:
     parser.add_argument("--eval-enabled", type=int, default=0)
     parser.add_argument("--eval-batches", type=int, default=2)
     parser.add_argument("--resume", default="")
+    parser.add_argument("--submetric-adv", type=int, default=0)
+    parser.add_argument("--submetric-nc-weight", type=float, default=1.5)
+    parser.add_argument("--submetric-dac-weight", type=float, default=1.0)
+    parser.add_argument("--submetric-ep-weight", type=float, default=0.25)
+    parser.add_argument("--submetric-ttc-weight", type=float, default=0.75)
+    parser.add_argument("--submetric-comfort-weight", type=float, default=0.25)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
