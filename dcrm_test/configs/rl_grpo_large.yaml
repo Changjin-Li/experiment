@@ -1,0 +1,26 @@
+﻿# Action-expert FlowGRPO LoRA fine-tuning on the larger hard-scene subset.
+data_root: /opt/data/private/navsim_workspace/dataset
+simwam_root: third_party/SimWAM
+assets: /opt/data/private/navsim_workspace/rfwm_cache/simwam_assets
+metric_cache: /opt/data/private/navsim_workspace/metric_cache
+checkpoint: /opt/data/private/navsim_workspace/rfwm_cache/simwam_ckpt/SimWAM.pt
+filter: outputs/dcrm_test/rl_data_large/hard_subset_filter_cached.yaml
+out: outputs/dcrm_test/rl_runs/large
+batch_size: 1
+num_workers: 2
+seed: 42
+lr: 5.0e-05
+lr_warmup_steps: 20
+max_steps: 400
+save_every: 200
+eval_every: 200
+log_every: 10
+group_size: 8
+num_inference_steps: 10
+kl_beta: 50.0
+reward_name: pdm
+reward_progress_weight: 10.0
+reward_ttc_weight: 5.0
+reward_comfortable_weight: 2.0
+eval_enabled: 1
+eval_batches: 4

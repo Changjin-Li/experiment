@@ -1,0 +1,10 @@
+# Prepare hard NAVSIM trainval scenes and PDM reward caches for action LoRA RL.
+data_root: /opt/data/private/navsim_workspace/dataset
+hard_filter: third_party/SimWAM/navsim/navsim/planning/script/config/common/train_test_split/scene_filter/navtrain_pdm_score_below0p9.yaml
+out_dir: outputs/dcrm_test/rl_data
+num_scenes: 128
+max_per_log: 4
+seed: 0
+workers: 8
+warm_cache: 1
+metric_cache: /opt/data/private/navsim_workspace/metric_cache
