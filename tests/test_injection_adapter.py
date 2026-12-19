@@ -478,3 +478,123 @@ def test_action_refiner_forward_loss_and_checkpoint(tmp_path):
         out_model = model(features, base_norm, prior, weights)["delta_phys"]
         out_loaded = loaded(features, base_norm, prior, weights)["delta_phys"]
     assert torch.allclose(out_model, out_loaded, atol=1e-5)
+
+
+def _load_stratify_module():
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    path = root / "scripts" / "stratify_memory_samples.py"
+    spec = importlib.util.spec_from_file_location("stratify_memory_samples", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _stratify_args(**overrides):
+    from argparse import Namespace
+
+    values = {
+        "action_min_quality": 0.6,
+        "action_min_retrieval_score": 0.35,
+        "action_min_geometry_score": 0.8,
+        "action_min_segment_reliability": 0.55,
+        "action_min_sidecar_reliability": 0.45,
+        "action_min_appearance_score": 0.9,
+        "action_max_dpos": 0.6,
+        "action_max_dyaw": 0.06,
+        "action_speed_ratio_min": 0.75,
+        "action_speed_ratio_max": 1.3,
+        "action_min_valid_visits": 1.0,
+        "action_min_consistency": 0.65,
+        "action_require_sidecar_applied": 1,
+        "pairs_min_retrieval_score": 0.35,
+        "pairs_min_geometry_score": 0.8,
+        "pairs_min_segment_reliability": 0.55,
+        "pairs_min_progress_confidence": 0.6,
+        "pairs_min_appearance_score": 0.9,
+        "pairs_max_dpos": 0.35,
+        "pairs_max_dyaw": 0.05,
+        "pairs_speed_ratio_min": 0.8,
+        "pairs_speed_ratio_max": 1.25,
+        "pairs_min_frame_confidence": 0.5,
+        "pairs_min_clip_reliability": 0.25,
+        "pairs_min_clip_coverage": 0.5,
+    }
+    values.update(overrides)
+    return Namespace(**values)
+
+
+def test_stratify_action_and_pair_masks(tmp_path):
+    from dcrm.injection.action_refiner import (
+        BASE_METADATA_DIM,
+        LATENT_FEATURE_DIM,
+        METADATA_DIM,
+    )
+
+    module = _load_stratify_module()
+    metadata = np.zeros((2, METADATA_DIM), dtype=np.float32)
+    good_meta = metadata[0]
+    good_meta[0:5] = [0.6, 0.85, 0.85, 0.5, 1.0]
+    good_meta[5:14] = [
+        0.5,
+        0.9,
+        0.7,
+        0.75,
+        10.0 / 24.0,
+        0.95,
+        0.1 / 2.0,
+        0.01 / 0.15,
+        1.0 / 2.0,
+    ]
+    good_meta[BASE_METADATA_DIM + 9] = 0.8
+    bad_meta = metadata[1]
+    bad_meta[0:5] = [0.3, 0.4, 0.4, 0.5, 0.0]
+    bad_meta[5:14] = [0.25, 0.5, 0.4, 0.4, 2.0 / 24.0, 0.7, 0.5, 0.05, 1.0 / 2.0]
+    features = np.zeros((2, LATENT_FEATURE_DIM + METADATA_DIM), dtype=np.float32)
+    features[:, LATENT_FEATURE_DIM:] = metadata
+    data = {
+        "features": features,
+        "quality": np.asarray([0.8, 0.3], dtype=np.float32),
+    }
+    components = module.action_reliability_components(data)
+    assert abs(float(components["dpos"][0]) - 0.1) < 1e-3
+    assert abs(float(components["dyaw"][0]) - 0.01) < 1e-3
+    assert abs(float(components["speed_ratio"][0]) - 1.0) < 1e-3
+    assert abs(float(components["n_valid_visits"][0]) - 10.0) < 1e-3
+    assert abs(float(components["consistency"][0]) - 0.8) < 1e-4
+    args = _stratify_args()
+    assert module.action_high_mask(components, args).tolist() == [True, False]
+
+    record_conf = {
+        "retrieval_score": 0.5,
+        "geometry_score": 0.9,
+        "segment_reliability": 0.7,
+        "progress_confidence": 0.75,
+        "appearance_score": 0.95,
+        "n_valid_visits": 5,
+        "dpos": 0.1,
+        "dyaw": 0.01,
+        "speed_ratio": 1.0,
+    }
+    high_clip = np.ones((4, 3, 8, 12), dtype=np.float16)
+    low_clip = np.zeros((4, 3, 8, 12), dtype=np.float16)
+    np.savez(tmp_path / "high.npz", latents=high_clip, reliability=np.ones((3, 8, 12)))
+    np.savez(tmp_path / "low.npz", latents=low_clip, reliability=np.zeros((3, 8, 12)))
+    records = [
+        {
+            "confidence": dict(record_conf),
+            "frame_confidence": [0.7, 0.7, 0.7],
+            "memory_latent": str(tmp_path / "high.npz"),
+        },
+        {
+            "confidence": dict(record_conf),
+            "frame_confidence": [0.7, 0.7, 0.7],
+            "memory_latent": str(tmp_path / "low.npz"),
+        },
+    ]
+    pair_components = module.pairs_reliability_components(records)
+    assert abs(float(pair_components["clip_mean_reliability"][0]) - 1.0) < 1e-5
+    assert float(pair_components["clip_coverage"][1]) == 0.0
+    assert module.pairs_high_mask(pair_components, args).tolist() == [True, False]
