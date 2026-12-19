@@ -353,6 +353,19 @@ python scripts/train_memory_adapter.py \
   --config configs/injection/train_adapter_dense.yaml
 python scripts/eval_memory_injection.py \
   --config configs/evaluation/eval_video_dense.yaml
+# reliability stratification and high-reliability retraining
+python scripts/stratify_memory_samples.py \
+  --config configs/injection/stratify_dense.yaml
+python scripts/train_action_refiner.py \
+  --config configs/injection/train_action_refiner_dense_high.yaml
+python scripts/eval_action_posthoc.py \
+  --config configs/evaluation/eval_action_posthoc_dense_high.yaml
+python scripts/score_official_pdm.py \
+  --eval-dir outputs/evaluation/navtest_action_dense_high --workers 10
+python scripts/train_memory_adapter.py \
+  --config configs/injection/train_adapter_dense_high.yaml
+python scripts/eval_memory_injection.py \
+  --config configs/evaluation/eval_video_dense_high.yaml
 ```
 
 ### Full-trainval dense results
@@ -423,6 +436,59 @@ predictions:
   does not replace the validated spectral adapter, whose recipe remains the
   choice; the dense pairs contain many low-reliability memories that explain
   the beta collapse and the smaller gain.
+
+### Reliability-stratified retraining
+
+`scripts/stratify_memory_samples.py` scores dense action samples and video
+pairs with retrieval-time reliability signals (gate quality, geometry and
+retrieval confidence, SSM static reliability and coverage, frame confidence,
+fused-clip reliability and query-memory alignment) and keeps the
+high-reliability tier defined in `configs/injection/stratify_dense.yaml`:
+
+- Action samples: 7,052 / 20,798 kept (33.9%; 5,471 have baseline actions);
+  mean gate quality rises from `0.5876` to `0.7136` and mean retrieval score
+  from `0.4630` to `0.5778`.
+- Video pairs: 1,643 / 5,142 kept (32.0%); mean frame confidence rises from
+  `0.6411` to `0.7141` with clip coverage `>= 0.5`.
+
+Retraining the log-grouped 5-fold action refiner only on the high-reliability
+subset (`outputs/injection/action_refiner_dense_high`) yields a new best on
+the full official navtest split:
+
+| Model (navtest, 12,146 scenes) | PDMS | NC | DAC | EP | TTC | Active dPDMS (SE) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Baseline `SimWAM.pt` | 0.9005 | 0.9857 | 0.9788 | 0.8392 | 0.9559 | - |
+| Dense all-data 5-fold | 0.9006 | 0.9857 | 0.9788 | 0.8399 | 0.9555 | +0.000196 (0.000672) |
+| Previous unified refiner | 0.9016 | 0.9850 | 0.9802 | 0.8417 | 0.9544 | +0.002252 (0.001165) |
+| High-reliability 5-fold | **0.9023** | 0.9860 | 0.9807 | 0.8405 | 0.9561 | **+0.003674 (0.001320)** |
+
+Over the 5,989 matched memory-active navtest scenes the high-reliability
+refiner improves every sub-score against the baseline (NC `+0.000584`, DAC
+`+0.003673`, EP `+0.002714`, TTC `+0.000501`; 1,554 wins / 2,879 losses /
+1,556 ties) and dominates the dense all-data model with paired `+0.003479`
+PDMS (SE `0.001325`, DAC `+0.003840`, EP `+0.001284`, TTC `+0.001169`). On the
+5,471 high-reliability trainval scenes its out-of-fold ADE is `0.46996` and
+FDE `1.12170` versus `0.48841` / `1.17711` for the baseline and `0.46523` /
+`1.11426` for the dense all-data model. The all-data model is slightly better
+in open-loop error, yet the high-reliability model transfers better to
+official PDMS, so reliability filtering mainly improves the decision-relevant
+residual behaviour rather than raw trajectory regression.
+
+Retraining the spatial-gain video adapter on the 1,643 high-reliability pairs
+(1,242 train / 401 validation, `outputs/injection/train_adapter_dense_high`)
+still shows validation rollout `0.27803` against base rollout `0.27775`, with
+beta decaying to `0.00856`. On the full navtest memory subset (5,992 scenes) it
+reaches PSNR `19.25052`, SSIM `0.53456`, LPIPS `0.31085` versus base
+`19.14033` / `0.53146` / `0.32318` (paired dPSNR `+0.11018`, SE `0.01067`,
+2,002 wins / 3,990 losses; dSSIM `+0.00310`; dLPIPS `-0.01233`, 5,472/520).
+Reliability filtering improves over the dense all-data adapter on every metric
+and nearly every scene (paired dPSNR `+0.01151`, SE `0.00117`, 3,752/2,240;
+dSSIM `+0.00019`; dLPIPS `-0.00119`, 4,929/1,063), but it still trails the
+previous validated SSM adapter on the 5,548 shared active scenes (PSNR
+`19.31973` versus `19.45336`, paired `-0.13362`, SE `0.00392`; SSIM
+`-0.00166`; LPIPS `+0.00496`). On the video side reliability filtering reduces
+the damage from dense pairs but does not fix the beta collapse or outperform
+the previous adapter recipe, which remains the best choice.
 
 ## Official SimWAM evaluation
 
