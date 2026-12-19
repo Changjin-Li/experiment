@@ -1,0 +1,12 @@
+# Warm more hard-scene PDM metric caches and build train/val filters.
+token_map: outputs/dcrm_test/rl_data/token_log_map.json
+out_dir: outputs/dcrm_test/rl_data_expanded
+num_train: 2200
+num_warm: 1800
+max_per_log: 35
+max_logs: 60
+val_logs: 15
+val_per_log: 2
+workers: 8
+timeout: 120.0
+seed: 0

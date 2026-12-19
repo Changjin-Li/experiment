@@ -49,17 +49,22 @@ def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
 
 
-def _configure_env(data_root: str, simwam_root: str, assets_root: str) -> None:
+def _configure_env(
+    data_root: str, simwam_root: str, assets_root: str, split: str = "navtest"
+) -> None:
     os.environ.setdefault("OMP_NUM_THREADS", "8")
     os.environ.setdefault("MKL_NUM_THREADS", "8")
     os.environ.setdefault("NUPLAN_MAP_VERSION", "nuplan-maps-v1.0")
     os.environ.setdefault("NUPLAN_MAPS_ROOT", os.path.join(data_root, "maps"))
     os.environ.setdefault("NAVSIM_DEVKIT_ROOT", os.path.join(simwam_root, "navsim"))
     os.environ.setdefault("OPENSCENE_DATA_ROOT", data_root)
-    os.environ.setdefault("NAVSIM_LOG_PATH", os.path.join(data_root, "navsim_logs", "test"))
+    log_split = "trainval" if split == "navtrain" else "test"
+    os.environ.setdefault(
+        "NAVSIM_LOG_PATH", os.path.join(data_root, "navsim_logs", log_split)
+    )
     os.environ.setdefault(
         "NAVSIM_SENSOR_BLOBS_PATH",
-        os.path.join(data_root, "sensor_blobs", "test"),
+        os.path.join(data_root, "sensor_blobs", log_split),
     )
     os.environ.setdefault(
         "NAVSIM_TEXT_EMBED_CACHE",
@@ -68,7 +73,7 @@ def _configure_env(data_root: str, simwam_root: str, assets_root: str) -> None:
     os.environ.setdefault("DIFFSYNTH_MODEL_BASE_PATH", assets_root)
     os.environ.setdefault("DIFFSYNTH_DOWNLOAD_SOURCE", "modelscope")
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
-    os.environ.setdefault("NAVSIM_SPLIT", "navtest")
+    os.environ["NAVSIM_SPLIT"] = str(split)
     for path in (
         os.path.join(simwam_root, "src"),
         os.path.join(simwam_root, "navsim"),
@@ -87,7 +92,13 @@ def _load_eval_module(simwam_root: str):
     return module
 
 
-def _write_filter(path: str, split_path: str, logs: list[str], tokens: list[str]) -> None:
+def _write_filter(
+    path: str,
+    split_path: str,
+    logs: list[str],
+    tokens: list[str],
+    split_logs_key: str = "test_logs",
+) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         yaml.dump(
@@ -106,7 +117,7 @@ def _write_filter(path: str, split_path: str, logs: list[str], tokens: list[str]
         )
     with open(split_path, "w", encoding="utf-8") as handle:
         yaml.dump(
-            {"test_logs": logs},
+            {split_logs_key: logs},
             handle,
             Dumper=_QuotedDumper,
             sort_keys=False,
@@ -131,6 +142,7 @@ def main() -> None:
     parser.add_argument("--prefetch", type=int, default=16)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--split", default="navtest", choices=("navtest", "navtrain"))
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -156,10 +168,11 @@ def main() -> None:
     log(f"subset tokens={len(selected)} logs={len(logs)}")
     filter_path = os.path.join(args.out, "filters", "navtest_subset.yaml")
     split_path = os.path.join(args.out, "filters", "navtest_logs.yaml")
-    _write_filter(filter_path, split_path, logs, selected)
+    split_logs_key = "train_logs" if args.split == "navtrain" else "test_logs"
+    _write_filter(filter_path, split_path, logs, selected, split_logs_key)
     pred_dir = os.path.join(args.out, "pred_actions")
     os.makedirs(pred_dir, exist_ok=True)
-    _configure_env(args.data_root, args.simwam_root, args.assets)
+    _configure_env(args.data_root, args.simwam_root, args.assets, args.split)
     from hydra import compose, initialize_config_dir
     from hydra.utils import instantiate
 
@@ -174,8 +187,8 @@ def main() -> None:
         f"EVALUATION.output_dir={os.path.join(args.out, 'official_eval')}",
         f"EVALUATION.action_output_dir={pred_dir}",
         f"EVALUATION.navsim_root={args.data_root}",
-        "EVALUATION.split=navtest",
-        "EVALUATION.split_logs_key=test_logs",
+        f"EVALUATION.split={args.split}",
+        f"EVALUATION.split_logs_key={split_logs_key}",
         f"EVALUATION.scene_filter={filter_path}",
         "EVALUATION.save_videos=false",
         "EVALUATION.save_actions=true",

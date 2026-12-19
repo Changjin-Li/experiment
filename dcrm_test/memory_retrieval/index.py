@@ -33,6 +33,7 @@ class RoutePointIndex:
     point_segment: np.ndarray
     cell_size: float
     grid: dict[tuple[int, int], np.ndarray] = field(default_factory=dict)
+    segment_logs: dict[str, set[str]] = field(default_factory=dict)
 
     def points_in_cells(
         self, cells: list[tuple[int, int]]
@@ -145,6 +146,16 @@ def build_route_point_index(
     ends = np.concatenate([boundaries, [order.size]])
     for start, end in zip(starts, ends):
         grid[(int(key_x[start]), int(key_y[start]))] = order[start:end]
+    segment_logs = {}
+    for seg_id in segment_ids:
+        segment = segments[seg_id]
+        logs = {
+            str(visit.get("log"))
+            for visit in (segment.get("source_visits") or [])
+            if isinstance(visit, dict) and visit.get("log")
+        }
+        if logs:
+            segment_logs[seg_id] = logs
     return RoutePointIndex(
         segment_ids=segment_ids,
         point_cells=point_cells,
@@ -156,4 +167,5 @@ def build_route_point_index(
         point_segment=point_segment_array,
         cell_size=float(cell_size),
         grid=grid,
+        segment_logs=segment_logs,
     )

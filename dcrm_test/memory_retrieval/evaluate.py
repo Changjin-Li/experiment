@@ -91,11 +91,17 @@ def _extract_log_targets(task):
     return results
 
 
-def _load_targets(data_root: str, token_log: dict[str, str], horizon: int = 8, workers: int = 8):
+def _load_targets(
+    data_root: str,
+    token_log: dict[str, str],
+    horizon: int = 8,
+    workers: int = 8,
+    split: str = "test",
+):
     by_log: dict[str, list[str]] = {}
     for token, log_name in token_log.items():
         by_log.setdefault(log_name, []).append(token)
-    log_root = os.path.join(data_root, "navsim_logs", "test")
+    log_root = os.path.join(data_root, "navsim_logs", split)
     tasks = []
     for log_name in sorted(by_log):
         path = os.path.join(log_root, f"{log_name}.pkl")

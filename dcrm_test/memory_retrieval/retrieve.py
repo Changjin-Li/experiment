@@ -40,6 +40,7 @@ class EnhancedRetrievalConfig:
     index_cell_size: float = 10.0
     allow_command_relax: bool = True
     command_mismatch_penalty: float = 0.92
+    exclude_query_log: bool = False
     enable_chaining: bool = True
     chain_min_remaining: float = 6.0
     chain_heading_tolerance: float = 0.5
@@ -362,10 +363,17 @@ def retrieve_memory_enhanced(
         if seg_index not in nearest_by_segment:
             nearest_by_segment[seg_index] = distance
     scored_segments = []
+    query_log = str(query.get("log", ""))
     for seg_index, _ in sorted(
         nearest_by_segment.items(), key=lambda item: item[1]
     ):
         seg_key = index.segment_ids[seg_index]
+        if (
+            bool(enhanced.exclude_query_log)
+            and query_log
+            and query_log in getattr(index, "segment_logs", {}).get(seg_key, set())
+        ):
+            continue
         segment = segments.get(seg_key)
         if segment is None:
             continue
