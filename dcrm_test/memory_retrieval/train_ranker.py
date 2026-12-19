@@ -196,7 +196,7 @@ def main() -> None:
         sub_pred = predictions[mask]
         sub_ade = ade[mask]
         threshold_rows = {}
-        for threshold in (0.8, 1.0, 1.2, 1.4, 1.6, 2.0):
+        for threshold in (0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2, 1.4):
             accepted = sub_pred <= threshold
             if accepted.any():
                 threshold_rows[str(threshold)] = {

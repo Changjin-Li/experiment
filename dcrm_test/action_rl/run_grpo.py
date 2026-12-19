@@ -146,6 +146,8 @@ def build_overrides(args) -> list[str]:
         f"grpo.reward.ttc_weight={float(args.reward_ttc_weight)}",
         f"grpo.reward.comfortable_weight={float(args.reward_comfortable_weight)}",
     ]
+    if args.resume:
+        overrides.append(f"resume={args.resume}")
     return overrides
 
 
@@ -177,6 +179,7 @@ def main() -> None:
     parser.add_argument("--reward-comfortable-weight", type=float, default=2.0)
     parser.add_argument("--eval-enabled", type=int, default=0)
     parser.add_argument("--eval-batches", type=int, default=2)
+    parser.add_argument("--resume", default="")
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)

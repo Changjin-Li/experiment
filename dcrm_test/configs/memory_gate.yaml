@@ -1,0 +1,10 @@
+# Ranker-based reliability gating of existing memory-active navtest scenes.
+memory: outputs/memory/trainval_3d_ssm_unified/memory_index.json
+index: outputs/clip_index_test.json
+rows: outputs/evaluation/navtest_action/rows.jsonl
+baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+active_tokens: outputs/evaluation/navtest_action/filters/active_tokens.yaml
+ranker: outputs/dcrm_test/memory_retrieval/ranker_large.npz
+out: outputs/dcrm_test/memory_retrieval/memory_gate_eval.json
+thresholds: "1.0,1.5,2.0,2.5,3.0,4.0,5.0"
+min_retrieval_score: 0.2
