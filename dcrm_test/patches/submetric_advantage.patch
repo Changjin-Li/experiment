@@ -1,0 +1,183 @@
+diff --git a/configs/train_grpo.yaml b/configs/train_grpo.yaml
+index e3caf80..85d6caa 100644
+--- a/configs/train_grpo.yaml
++++ b/configs/train_grpo.yaml
+@@ -62,6 +62,13 @@ grpo:
+       enabled: false
+       delta: 0.0001
+       asymmetric: false
++    submetric_adv:
++      enabled: false
++      nc_weight: 1.5
++      dac_weight: 1.0
++      ep_weight: 0.25
++      ttc_weight: 0.75
++      comfort_weight: 0.25
+   lora:
+     enabled: true
+     r: 16
+diff --git a/src/simwam/trainer_grpo.py b/src/simwam/trainer_grpo.py
+index ef65462..c605321 100644
+--- a/src/simwam/trainer_grpo.py
++++ b/src/simwam/trainer_grpo.py
+@@ -79,6 +79,43 @@ class SimWAMGRPOTrainer:
+         self.kl_gate_enabled = bool(self._kl_gate_cfg.get("enabled", False))
+         self.kl_gate_delta = float(self._kl_gate_cfg.get("delta", 0.0001))
+         self.kl_gate_asymmetric = bool(self._kl_gate_cfg.get("asymmetric", False))
++        sub_cfg = adv_cfg.get("submetric_adv", {}) or {}
++        self.submetric_adv_enabled = bool(sub_cfg.get("enabled", False))
++        sub_names = tuple(getattr(reward, "submetric_columns", ()))
++        if self.submetric_adv_enabled and not hasattr(reward, "last_submetric_matrix"):
++            raise ValueError(
++                "grpo.train.submetric_adv.enabled=true requires a reward exposing `last_submetric_matrix`."
++            )
++        weight_keys = {
++            "no_at_fault_collisions": "nc_weight",
++            "drivable_area_compliance": "dac_weight",
++            "ego_progress": "ep_weight",
++            "time_to_collision_within_bound": "ttc_weight",
++            "comfort": "comfort_weight",
++        }
++        default_names = (
++            "no_at_fault_collisions",
++            "drivable_area_compliance",
++            "ego_progress",
++            "time_to_collision_within_bound",
++            "comfort",
++        )
++        names = sub_names or default_names
++        weights = []
++        for name in names:
++            key = weight_keys.get(name, "")
++            value = float(sub_cfg.get(key, 0.0)) if key else 0.0
++            if value < 0.0:
++                raise ValueError(
++                    f"grpo.train.submetric_adv weights must be >= 0, got {name}={value}"
++                )
++            weights.append(value)
++        self.submetric_adv_weights = torch.tensor(weights, dtype=torch.float32)
++        if self.submetric_adv_enabled:
++            logger.info(
++                "Submetric-aware GRPO advantage enabled: weights=%s",
++                dict(zip(names, weights)),
++            )
+         if self.kl_gate_enabled:
+             if self.kl_gate_delta <= 0.0:
+                 raise ValueError(
+@@ -350,8 +387,8 @@ class SimWAMGRPOTrainer:
+         return ((~tied).unsqueeze(1).expand_as(rewards_mat).reshape(-1).float(), {})
+ 
+     @torch.no_grad()
+-    def _compute_advantages(self, rewards_mat):
+-        """Default scalar-reward normalization; constrained training overrides this hook."""
++    def _compute_advantages(self, rewards_mat, submetrics=None):
++        """Group-relative scalar reward advantage with optional submetric safety terms."""
+         mean_r = rewards_mat.mean(dim=1, keepdim=True)
+         raw_std_r = rewards_mat.std(dim=1, unbiased=False, keepdim=True)
+         if self.adv_global_std:
+@@ -359,13 +396,82 @@ class SimWAMGRPOTrainer:
+             std_r = all_rewards.std(unbiased=False) + self.adv_eps
+         else:
+             std_r = raw_std_r + self.adv_eps
+-        advantages = ((rewards_mat - mean_r) / std_r).reshape(-1)
++        scalar_advantages = ((rewards_mat - mean_r) / std_r).reshape(-1)
++        advantages = scalar_advantages
+         adv_diag = {}
+         zero_std_frac = float(
+             (raw_std_r.reshape(-1) <= self.adv_eps).float().mean().item()
+         )
+-        adv_mask, mask_diag = self._pg_group_mask(raw_std_r, rewards_mat, advantages)
+-        adv_diag.update(mask_diag)
++        use_submetrics = (
++            self.submetric_adv_enabled
++            and submetrics is not None
++            and self.submetric_adv_weights.numel() > 0
++        )
++        if use_submetrics:
++            sub = torch.nan_to_num(
++                submetrics.detach().to(
++                    device=rewards_mat.device, dtype=rewards_mat.dtype
++                ),
++                nan=0.0,
++            )
++            weights = self.submetric_adv_weights.to(
++                device=sub.device, dtype=sub.dtype
++            )
++            if sub.shape[:2] == rewards_mat.shape and sub.shape[-1] == weights.numel():
++                group_mean = sub.mean(dim=1, keepdim=True)
++                if self.adv_global_std:
++                    flat_sub = self.accelerator.gather(
++                        sub.reshape(-1, sub.shape[-1]).detach()
++                    )
++                    std_sub = flat_sub.std(dim=0, unbiased=False).clamp(
++                        min=self.adv_eps
++                    )
++                    sub_adv = (sub - group_mean) / std_sub.view(1, 1, -1)
++                else:
++                    std_sub = sub.std(dim=1, unbiased=False).clamp(
++                        min=self.adv_eps
++                    ).unsqueeze(1)
++                    sub_adv = (sub - group_mean) / std_sub
++                weighted_sub = (sub_adv * weights.view(1, 1, -1)).sum(dim=-1)
++                advantages = scalar_advantages + weighted_sub.reshape(-1)
++                active = weights > 0
++                if bool(active.any()):
++                    variation = (
++                        (sub - group_mean)[..., active]
++                        .abs()
++                        .amax(dim=(1, 2))
++                    )
++                else:
++                    variation = torch.zeros_like(raw_std_r.reshape(-1))
++                raw_group_std = torch.maximum(
++                    raw_std_r.reshape(-1), variation
++                )
++                adv_diag["subadv_enabled"] = 1.0
++                adv_diag["subadv_weighted_abs"] = float(
++                    weighted_sub.abs().mean().item()
++                )
++                if scalar_advantages.numel() > 1:
++                    scalar_np = scalar_advantages.detach().cpu().numpy()
++                    sub_np = weighted_sub.reshape(-1).detach().cpu().numpy()
++                    if scalar_np.std() > 1e-12 and sub_np.std() > 1e-12:
++                        adv_diag["subadv_corr"] = float(
++                            np.corrcoef(scalar_np, sub_np)[0, 1]
++                        )
++            else:
++                raw_group_std = raw_std_r.reshape(-1)
++        else:
++            raw_group_std = raw_std_r.reshape(-1)
++        if self.drop_zero_adv:
++            tied = raw_group_std <= self.adv_eps
++            adv_mask = (
++                (~tied)
++                .unsqueeze(1)
++                .expand_as(rewards_mat)
++                .reshape(-1)
++                .float()
++            )
++        else:
++            adv_mask = torch.ones_like(advantages)
+         if self.adv_q_lo > 0.0 or self.adv_q_hi < 1.0:
+             lo = torch.quantile(advantages, self.adv_q_lo)
+             hi = torch.quantile(advantages, self.adv_q_hi)
+@@ -398,7 +504,18 @@ class SimWAMGRPOTrainer:
+         reward_submetrics = getattr(self.action_reward, "last_submetrics", None)
+         bsz = len(tokens)
+         rewards_mat = rewards.view(bsz, self.group_size)
+-        advantage_info = self._compute_advantages(rewards_mat)
++        submetrics_mat = None
++        if self.submetric_adv_enabled and hasattr(
++            self.action_reward, "last_submetric_matrix"
++        ):
++            matrix = self.action_reward.last_submetric_matrix(
++                device=self.accelerator.device
++            )
++            if matrix.numel() > 0 and matrix.shape[0] == rewards.shape[0]:
++                submetrics_mat = matrix.view(bsz, self.group_size, -1)
++        advantage_info = self._compute_advantages(
++            rewards_mat, submetrics=submetrics_mat
++        )
+         num_unavailable = int(
+             sum((0 if self.action_reward.available(t) else 1 for t in tokens))
+         )

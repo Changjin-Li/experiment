@@ -275,6 +275,25 @@ retrieval. All reported test metrics use the complete `navtest` split
   Ranker gating of the existing active set at predicted ADE `<= 2.0` keeps
   5,427 of 5,992 scenes and raises full-navtest PDMS slightly to 0.90240
   (`outputs/dcrm_test/memory_retrieval/memory_gate_eval.json`).
+- Safety-aware submetric-advantage GRPO adds per-submetric group-relative
+  advantages (`NC 1.0, DAC 0.6, EP 0.25, TTC 0.75, Comfort 0.1`) to the scalar
+  PDM advantage and refines the expanded RL policy for 2,000 steps on the same
+  2,200 hard trainval scenes (`third_party/SimWAM` patch in
+  `dcrm_test/patches/submetric_advantage.patch`). It improves the 30-scene
+  held-out validation split (PDMS 0.89140 -> 0.89424) but full-navtest PDMS
+  drops to **0.90182** (NC 0.97925, DAC 0.97637, EP 0.85838, TTC 0.94484,
+  Comfort 0.99835; `outputs/dcrm_test/rl_eval/safety_subadv_full/summary.json`).
+  The auxiliary terms push progress further (+1.92 EP) while TTC and NC
+  degrade, and the full-split result confirms that the RL progress-safety
+  trade-off is not solved by adding static submetric advantages.
+- Cross-policy memory residual adaptation applies the frozen reliability-gated
+  action refiner to the 5,992 memory-active proposals of the expanded RL policy
+  (`outputs/dcrm_test/memory_on_rl/full_navtest/summary.json`). Full-navtest
+  PDMS is **0.90292** (NC 0.98139, DAC 0.97835, EP 0.84982, TTC 0.95217),
+  `+0.002442` over baseline but `-0.00023` below the RL policy alone (0.90315).
+  The refiner residual learned from IL proposals does not transfer across the
+  RL-induced policy shift; memory injection needs joint policy-memory training
+  or policy-conditioned reliability gating rather than post-hoc residual reuse.
 
 ## Video-side memory injection
 
