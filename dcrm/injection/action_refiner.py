@@ -34,7 +34,8 @@ GRID_DIM = FEATURE_GRID[0] * FEATURE_GRID[1] * FEATURE_GRID[2]
 LATENT_FEATURE_DIM = (
     LATENT_CHANNELS * GRID_DIM * 2 + GRID_DIM + LATENT_FRAMES * 5 + 2
 )
-METADATA_DIM = 5 + 9 + 12 + 8 + BEHAVIOR_FEATURE_DIM
+BASE_METADATA_DIM = 5 + 9 + 12 + 8
+METADATA_DIM = BASE_METADATA_DIM + BEHAVIOR_FEATURE_DIM
 FEATURE_DIM = LATENT_FEATURE_DIM + METADATA_DIM
 
 
@@ -235,25 +236,28 @@ def build_metadata_features(
     entry: Optional[dict] = None,
     sidecar_stats: Optional[dict] = None,
     behavior_features: Optional[Sequence[float]] = None,
+    include_behavior: bool = True,
 ) -> np.ndarray:
     """Return the non-latent metadata features of shape ``[METADATA_DIM]``."""
-    behavior = np.zeros(BEHAVIOR_FEATURE_DIM, dtype=np.float32)
-    if behavior_features is not None:
-        values = np.asarray(behavior_features, dtype=np.float32).reshape(-1)
-        count = min(values.size, BEHAVIOR_FEATURE_DIM)
-        behavior[:count] = np.nan_to_num(values[:count], nan=0.0, posinf=4.0, neginf=-4.0)
-    metadata = np.asarray(
-        [
-            *_sidecar_features(sidecar_stats or {}),
-            *_confidence_features(confidence or {}),
-            *_geometry_summary(geometry or {}),
-            *_entry_features(entry or {}),
-            *behavior.tolist(),
-        ],
-        dtype=np.float32,
-    )
-    if metadata.shape != (METADATA_DIM,):
-        raise ValueError(f"metadata feature size {metadata.shape} != {METADATA_DIM}")
+    values = [
+        *_sidecar_features(sidecar_stats or {}),
+        *_confidence_features(confidence or {}),
+        *_geometry_summary(geometry or {}),
+        *_entry_features(entry or {}),
+    ]
+    if include_behavior:
+        behavior = np.zeros(BEHAVIOR_FEATURE_DIM, dtype=np.float32)
+        if behavior_features is not None:
+            array = np.asarray(behavior_features, dtype=np.float32).reshape(-1)
+            count = min(array.size, BEHAVIOR_FEATURE_DIM)
+            behavior[:count] = np.nan_to_num(
+                array[:count], nan=0.0, posinf=4.0, neginf=-4.0
+            )
+        values.extend(behavior.tolist())
+    metadata = np.asarray(values, dtype=np.float32)
+    expected = METADATA_DIM if include_behavior else BASE_METADATA_DIM
+    if metadata.shape != (expected,):
+        raise ValueError(f"metadata feature size {metadata.shape} != {expected}")
     return metadata
 
 
@@ -295,6 +299,7 @@ def build_refiner_features(
     entry: Optional[dict] = None,
     sidecar_stats: Optional[dict] = None,
     behavior_features: Optional[Sequence[float]] = None,
+    include_behavior: bool = True,
 ) -> torch.Tensor:
     """Build the fixed-size [1, FEATURE_DIM] feature vector for one scene."""
     latent_feature = memory_latent_features(
@@ -306,6 +311,7 @@ def build_refiner_features(
         entry=entry,
         sidecar_stats=sidecar_stats,
         behavior_features=behavior_features,
+        include_behavior=include_behavior,
     )
     metadata_tensor = torch.from_numpy(metadata).reshape(1, -1)
     return torch.cat([latent_feature, metadata_tensor], dim=-1)
@@ -321,6 +327,7 @@ def build_refiner_features_multi(
     entry: Optional[dict] = None,
     sidecar_stats: Optional[dict] = None,
     behavior_features: Optional[Sequence[float]] = None,
+    include_behavior: bool = True,
 ) -> torch.Tensor:
     """Build features from weighted multi-prototype memory clips."""
     latent_feature = aggregate_memory_latent_features(
@@ -332,6 +339,7 @@ def build_refiner_features_multi(
         entry=entry,
         sidecar_stats=sidecar_stats,
         behavior_features=behavior_features,
+        include_behavior=include_behavior,
     )
     metadata_tensor = torch.from_numpy(metadata).reshape(1, -1)
     return torch.cat([latent_feature, metadata_tensor], dim=-1)

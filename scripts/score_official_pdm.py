@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 from dcrm.data.navtest import navtest_log_names, token_to_log
 from dcrm.eval.pdm_pool import PdmPool
@@ -48,6 +49,8 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1, help="score every Nth predicted scene")
+    parser.add_argument("--active-tokens", default="", help="optional yaml token list to score")
+    parser.add_argument("--fallback-rows", default="", help="rows.jsonl reused for unscored scenes")
     args = parser.parse_args()
     out = Path(args.out or args.eval_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -71,11 +74,17 @@ def main() -> None:
     token_log = token_to_log(log_dir, log_names, scene_filter)
     log(f"official {args.split_name} tokens={len(token_log)} ({time.time() - started:.0f}s)")
 
-    tokens = [
+    all_pred_tokens = [
         token
         for token in token_log
         if (pred_dir / f"{token}.npy").exists()
     ]
+    tokens = all_pred_tokens
+    if args.active_tokens:
+        with open(args.active_tokens, "r", encoding="utf-8") as handle:
+            active = set(yaml.safe_load(handle).get("tokens") or [])
+        tokens = [token for token in tokens if token in active]
+        log(f"active-token filter: {len(tokens)}/{len(all_pred_tokens)}")
     if args.stride > 1:
         tokens = tokens[:: args.stride]
     if args.limit:
@@ -129,13 +138,29 @@ def main() -> None:
     handle.close()
 
     rows = [json.loads(line) for line in open(rows_path, encoding="utf-8")]
+    rows_by_token = {str(row.get("token")): row for row in rows}
+    if args.fallback_rows and os.path.isfile(args.fallback_rows):
+        all_pred_set = set(all_pred_tokens)
+        with open(args.fallback_rows, "r", encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                token = str(row.get("token"))
+                if token in all_pred_set and token not in rows_by_token:
+                    rows_by_token[token] = row
+        ordered = [rows_by_token[t] for t in all_pred_tokens if t in rows_by_token]
+        with open(rows_path, "w", encoding="utf-8") as handle:
+            for row in ordered:
+                handle.write(json.dumps(row) + "\n")
+        rows = ordered
     valid = [row for row in rows if not np.isnan(row.get("pdms", float("nan")))]
     summary = {
         "eval_dir": str(args.eval_dir),
         "split": args.split,
         "split_name": args.split_name,
         "official_tokens": len(token_log),
-        "predictions": len(tokens),
+        "predictions": len(all_pred_tokens),
         "scored": len(valid),
         "failed": len(rows) - len(valid),
     }

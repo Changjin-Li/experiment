@@ -29,6 +29,7 @@ if REPO_ROOT not in sys.path:
 from dcrm.experiments.config import apply_defaults
 from dcrm.experiments.provenance import save_json
 from dcrm.injection.action_memory import (
+    BEHAVIOR_FEATURE_DIM,
     average_action_priors,
     behavior_feature_vector,
     load_static_memory_quality,
@@ -235,14 +236,20 @@ def _collect_candidates(args, memory_path: str, index_path: str):
                 beta_floor=args.beta_floor,
             )
             _, effective_side = static_memory_quality(result, sidecar_quality)
+            include_behavior = bool(args.use_behavior_features)
             metadata = build_metadata_features(
                 confidence=result.get("confidence", {}),
                 geometry=result.get("geometry", {}),
                 entry=entry,
                 sidecar_stats=effective_side,
-                behavior_features=behavior_feature_vector(
-                    result, entry, horizon=args.horizon, frame_dt=args.frame_dt
+                behavior_features=(
+                    behavior_feature_vector(
+                        result, entry, horizon=args.horizon, frame_dt=args.frame_dt
+                    )
+                    if include_behavior
+                    else None
                 ),
+                include_behavior=include_behavior,
             )
             token = str(entry.get("token", ""))
             if not token or token in candidates:
@@ -345,9 +352,14 @@ def _extract_cache(args, memory_path: str, index_path: str, cache_path: str) -> 
     if not features:
         raise RuntimeError("no training samples were extracted")
     feature_array = np.stack(features, axis=0)
-    if feature_array.shape[1] != FEATURE_DIM:
+    expected_dim = (
+        FEATURE_DIM
+        if bool(args.use_behavior_features)
+        else FEATURE_DIM - BEHAVIOR_FEATURE_DIM
+    )
+    if feature_array.shape[1] != expected_dim:
         raise RuntimeError(
-            f"feature dimension mismatch: got {feature_array.shape[1]} expected {FEATURE_DIM}"
+            f"feature dimension mismatch: got {feature_array.shape[1]} expected {expected_dim}"
         )
     np.savez(
         cache_path,
@@ -823,6 +835,7 @@ def main() -> None:
     parser.add_argument("--trajectory-modes", type=int, default=0)
     parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
     parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
+    parser.add_argument("--use-behavior-features", type=int, default=0)
     parser.add_argument("--exclude-same-log", type=int, default=1)
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument("--horizon", type=int, default=8)

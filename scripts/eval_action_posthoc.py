@@ -98,6 +98,7 @@ def _write_cached_refinement(
     prior_weights = torch.from_numpy(data["prior_weights"].astype(np.float32))
     quality = data["quality"].astype(np.float32)
     plans = {}
+    pending_saves = []
     delta_abs_means = []
     scale_means = []
     started = time.time()
@@ -134,7 +135,7 @@ def _write_cached_refinement(
                 + float(args.refine_blend) * batch_quality[:, None, None] * deltas
             ).astype(np.float32)
             for offset, token in enumerate(tokens[start:end]):
-                np.save(os.path.join(pred_dir, f"{token}.npy"), corrected[offset])
+                pending_saves.append((str(token), corrected[offset]))
                 scale = float(batch_quality[offset])
                 delta_abs = float(np.mean(np.abs(deltas[offset])))
                 plans[str(token)] = {
@@ -143,6 +144,13 @@ def _write_cached_refinement(
                 }
                 delta_abs_means.append(delta_abs)
                 scale_means.append(scale)
+    if pending_saves:
+        def save_cached(item):
+            item_token, array = item
+            np.save(os.path.join(pred_dir, f"{item_token}.npy"), array)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+            list(pool.map(save_cached, pending_saves))
     linked = _link_baseline(base_actions, pred_dir, base_tokens) if args.link_baseline else 0
     active_tokens = sorted(plans)
     with open(
@@ -195,6 +203,7 @@ def main() -> None:
     parser.add_argument("--trajectory-modes", type=int, default=0)
     parser.add_argument("--trajectory-mode-distance", type=float, default=1.0)
     parser.add_argument("--trajectory-mode-speed-weight", type=float, default=0.5)
+    parser.add_argument("--use-behavior-features", type=int, default=0)
     parser.add_argument("--refine-blend", type=float, default=1.0)
     parser.add_argument("--logvar-gate", type=int, default=0)
     parser.add_argument("--logvar-gate-scale", type=float, default=0.5)
@@ -399,14 +408,20 @@ def main() -> None:
                 retime_frames=memory_config.frames,
             )
             _, effective_side = static_memory_quality(result, sidecar_quality)
+            include_behavior = bool(args.use_behavior_features)
             metadata = build_metadata_features(
                 confidence=result.get("confidence", {}),
                 geometry=result.get("geometry", {}),
                 entry=entry,
                 sidecar_stats=effective_side,
-                behavior_features=behavior_feature_vector(
-                    result, entry, horizon=args.horizon, frame_dt=args.frame_dt
+                behavior_features=(
+                    behavior_feature_vector(
+                        result, entry, horizon=args.horizon, frame_dt=args.frame_dt
+                    )
+                    if include_behavior
+                    else None
                 ),
+                include_behavior=include_behavior,
             )
             features = torch.cat(
                 [

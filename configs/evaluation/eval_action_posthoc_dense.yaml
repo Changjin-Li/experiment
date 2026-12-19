@@ -8,6 +8,7 @@ min_retrieval_score: 0.2
 top_k_prototypes: 3
 max_segment_candidates: 3
 trajectory_modes: 4
+use_behavior_features: 1
 beta_floor: 0.6
 static_reference: 0.5
 uncertainty_tau: 1.5
