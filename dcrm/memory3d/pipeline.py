@@ -646,12 +646,14 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument(
         "--memory",
-        default=os.path.join(OUTPUTS_ROOT, "memory", "trainval", "memory_index.json"),
+        default=os.path.join(
+            OUTPUTS_ROOT, "memory", "trainval_layered", "memory_index.json"
+        ),
     )
     parser.add_argument("--index", default=clip_index_path("trainval"))
     parser.add_argument(
         "--out-root",
-        default=os.path.join(OUTPUTS_ROOT, "memory", "trainval_3d"),
+        default=os.path.join(OUTPUTS_ROOT, "memory", "trainval_3d_ssm_unified"),
     )
     parser.add_argument("--vggt-root", default=VGGT_ROOT)
     parser.add_argument("--vggt-checkpoint", default=VGGT_CHECKPOINT)

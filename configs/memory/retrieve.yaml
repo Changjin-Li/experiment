@@ -1,5 +1,5 @@
 # Evaluate causal memory retrieval on test-split clip-index frames.
-memory: outputs/memory/trainval/memory_index.json
+memory: outputs/memory/trainval_3d_ssm_unified/memory_index.json
 index: outputs/clip_index_test.json
 out: outputs/memory/retrieval_test
 limit: 200

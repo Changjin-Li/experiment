@@ -1,6 +1,6 @@
-# Build the full trainval route-memory index with path-stored visual prototypes.
+# Build the full trainval route-memory bank with behaviour modes.
 index: outputs/clip_index_trainval.json
-out: outputs/memory/trainval
+out: outputs/memory/trainval_layered
 max_logs: 0
 visual_enabled: 1
 visual_storage: paths

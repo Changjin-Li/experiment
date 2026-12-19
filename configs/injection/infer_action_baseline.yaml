@@ -1,7 +1,9 @@
-# Freeze SimWAM action predictions for trainval memory-active scenes.
+# Freeze SimWAM action predictions on full-trainval memory-active scenes.
 cache: outputs/injection/action_refiner/trainval_features.npz
 out: outputs/injection/action_trainval_baseline
 device: cuda
 num_inference_steps: 20
 seed: 0
 limit: 0
+data_workers: 16
+prefetch: 64

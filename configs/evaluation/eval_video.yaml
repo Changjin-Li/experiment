@@ -1,5 +1,5 @@
-# Full navtest video evaluation using the trained spectral memory adapter.
-memory: outputs/memory/trainval/memory_index.json
+# Evaluate the spectral memory adapter on the full official navtest split.
+memory: outputs/memory/trainval_3d_ssm_unified/memory_index.json
 adapter: outputs/injection/train_adapter/adapter.pt
 index: outputs/clip_index_test.json
 base_rows: outputs/baseline/navtest_video/rows.jsonl
@@ -18,6 +18,10 @@ encode_width: 672
 encode_workers: 32
 min_retrieval_score: 0.2
 top_k_prototypes: 1
+max_segment_candidates: 1
+trajectory_modes: 4
+trajectory_mode_distance: 1.0
+trajectory_mode_speed_weight: 0.5
 structure_bands: 4
 structure_weight: 0.9
 structure_band_decay: 1.0

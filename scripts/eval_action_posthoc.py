@@ -216,7 +216,7 @@ def main() -> None:
         args = parser.parse_args()
 
     memory_path = args.memory or os.path.join(
-        OUTPUTS_ROOT, "memory", "trainval_3d_ssm_active", "memory_index.json"
+        OUTPUTS_ROOT, "memory", "trainval_3d_ssm_unified", "memory_index.json"
     )
     index_path = args.index or clip_index_path("test")
     base_actions = args.base_actions or os.path.join(

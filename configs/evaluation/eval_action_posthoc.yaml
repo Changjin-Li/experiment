@@ -1,10 +1,14 @@
-# Post-hoc base-anchored action refinement on the official NAVSIM navtest split.
-memory: outputs/memory/trainval_3d_ssm_active/memory_index.json
+# Evaluate the five-fold action refiner ensemble on the official navtest split.
+memory: outputs/memory/trainval_3d_ssm_unified/memory_index.json
 index: outputs/clip_index_test.json
 base_actions: outputs/official_eval/navtest/pred_actions
 out: outputs/evaluation/navtest_action
-action_refiner: outputs/injection/action_refiner/adapter.pt
+action_refiner: outputs/injection/action_refiner
 min_retrieval_score: 0.2
+top_k_prototypes: 3
+max_segment_candidates: 3
+trajectory_modes: 4
+use_behavior_features: 1
 beta_floor: 0.6
 static_reference: 0.5
 uncertainty_tau: 1.5
@@ -12,4 +16,7 @@ horizon: 8
 frame_dt: 0.5
 speed_mode: uncertainty
 refine_blend: 0.75
+logvar_gate: 1
+logvar_gate_scale: 0.5
 link_baseline: 1
+feature_cache: outputs/evaluation/navtest_action_features.npz

@@ -4,7 +4,7 @@
 ``pred_actions/<token>.npy`` ([8, 3] ego-frame x, y, heading in metres/radians, via
 ``dataset.denormalize_action``) and the per-sample ADE/FDE in
 ``per_sample_results.jsonl``. Its summary has no PDMS, so this script re-scores the
-saved trajectories with the official NAVSIM v1 PDM scorer:
+saved trajectories with the official NAVSIM PDM scorer:
 
 * scene filter ``navtest.yaml`` (num_history=4, num_future=10, interval=1, routes),
   intersected with the split's ``test_logs`` exactly like the dataset does;

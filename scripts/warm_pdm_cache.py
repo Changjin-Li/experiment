@@ -1,4 +1,4 @@
-"""Pre-build the official NAVSIM v1 metric cache for a split.
+"""Pre-build the official NAVSIM metric cache for a split.
 
 PDM scoring needs one ``metric_cache.pkl`` per scene, and building it dominates the
 wall clock (~6-12 s/scene here, mostly map features on the shared filesystem).

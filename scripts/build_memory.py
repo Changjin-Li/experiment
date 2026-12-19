@@ -67,7 +67,7 @@ def main() -> None:
         args = parser.parse_args()
 
     index_path = args.index or clip_index_path("trainval")
-    out_dir = args.out or os.path.join(OUTPUTS_ROOT, "memory", "trainval")
+    out_dir = args.out or os.path.join(OUTPUTS_ROOT, "memory", "trainval_layered")
     os.makedirs(out_dir, exist_ok=True)
     with open(index_path, "r", encoding="utf-8") as handle:
         raw = json.load(handle)

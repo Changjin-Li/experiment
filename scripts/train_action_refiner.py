@@ -868,7 +868,7 @@ def main() -> None:
         args = parser.parse_args()
 
     memory_path = args.memory or os.path.join(
-        REPO_ROOT, "outputs", "memory", "trainval_3d_ssm_active", "memory_index.json"
+        REPO_ROOT, "outputs", "memory", "trainval_3d_ssm_unified", "memory_index.json"
     )
     index_path = args.index or os.path.join(REPO_ROOT, "outputs", "clip_index_trainval.json")
     out_dir = args.out or os.path.join(REPO_ROOT, "outputs", "injection", "action_refiner")
