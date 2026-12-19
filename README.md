@@ -355,6 +355,75 @@ python scripts/eval_memory_injection.py \
   --config configs/evaluation/eval_video_dense.yaml
 ```
 
+### Full-trainval dense results
+
+All dense artifacts are built from the complete trainval split (1,310 logs):
+
+- Behaviour-aware memory bank (`outputs/memory/trainval_layered_v2/memory_index.json`,
+  copied to `trainval_3d_ssm_unified`): 10,563 segments, 52,642 visits and
+  17,846 prototypes; 3,415 segments carry 2-4 trajectory modes (mode count
+  histogram 7,148 / 2,289 / 743 / 383).
+- Dense action cache (`outputs/injection/action_refiner_dense/trainval_features.npz`,
+  stride 5): 20,798 retrieved memory-active training scenes, of which 16,050
+  have frozen baseline actions (4,748 missing baseline), with 7,055-dimensional
+  features including behaviour features.
+- Log-grouped 5-fold out-of-fold action refinement over the 16,050 trainval
+  scenes (validation logs 220 / 219 / 219 / 219 / 219):
+
+| Metric | Baseline OOF | Refiner OOF | Delta |
+| --- | --- | --- | --- |
+| ADE (m) | 0.51766 | 0.49595 | -4.18% |
+| FDE (m) | 1.26225 | 1.20248 | -4.74% |
+| Heading (rad) | 0.01080 | 0.01071 | -0.83% |
+
+- Dense navtest action evaluation with the official PDMS scorer (full 12,146
+  scenes; `outputs/evaluation/navtest_action_dense*`):
+
+| Variant | Active | PDMS | NC | DAC | EP | TTC | Comfort |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Baseline `SimWAM.pt` | - | 0.9005 | 0.9857 | 0.9788 | 0.8392 | 0.9559 | 0.9998 |
+| Previous SSM refiner (`navtest_action`) | 5,957 | 0.9016 | 0.9850 | 0.9802 | 0.8417 | 0.9543 | 0.9998 |
+| Previous unified refiner (`navtest_action_unified`) | 5,957 | 0.9016 | 0.9850 | 0.9802 | 0.8417 | 0.9544 | 0.9998 |
+| Dense 5-fold ensemble + log-var gate | 5,992 | 0.9006 | 0.9857 | 0.9788 | 0.8399 | 0.9555 | 0.9998 |
+| Dense 5-fold ensemble, no gate | 5,992 | 0.9003 | 0.9854 | 0.9786 | 0.8400 | 0.9550 | 0.9998 |
+| Dense fold 1 only | 5,992 | 0.8814 | 0.9853 | 0.9653 | 0.8255 | 0.9414 | 0.9999 |
+
+Paired deltas over the 5,989 active scenes matched between baseline and dense
+predictions:
+
+| Variant | dPDMS (SE) | dNC | dDAC | dEP | dTTC |
+| --- | --- | --- | --- | --- | --- |
+| Ensemble + log-var gate | +0.000196 (0.000672) | 0.000000 | -0.000167 | +0.001430 | -0.000668 |
+| Ensemble, no gate | -0.000428 (0.000759) | -0.000584 | -0.000501 | +0.001754 | -0.001837 |
+| Fold 1 only | -0.038747 (0.002467) | -0.000835 | -0.027551 | -0.027837 | -0.029387 |
+
+- Dense video pairs (`outputs/injection/pairs_trainval_dense.json`): 5,142
+  pairs (4,170 train / 972 validation) with targets under
+  `outputs/injection/targets_trainval_dense/`. The spatial-gain adapter
+  (`outputs/injection/train_adapter_dense/adapter.pt`, 565,590 parameters) was
+  trained for 2 epochs: best validation rollout `0.28891` versus base rollout
+  `0.28895`, while the injection weight beta decayed from `0.06168` to
+  `0.01199` (validation beta `0.02948` -> `0.00134`), i.e. the adapter leaned
+  towards disabling memory injection on the dense pairs.
+- Navtest video evaluation of the dense adapter
+  (`outputs/evaluation/navtest_video_dense`, 12,146 scored, 5,992 memory-active
+  scenes): on the memory subset the base model reaches PSNR `19.14033`, SSIM
+  `0.53146`, LPIPS `0.32318` and the guided model reaches PSNR `19.23901`,
+  SSIM `0.53437`, LPIPS `0.31205` (paired dPSNR `+0.09867`, SE `0.01069`,
+  1,829 wins / 4,163 losses / 0 ties; dSSIM `+0.00291`, SE `0.00025`; dLPIPS
+  `-0.01114`, SE `0.00042`, 5,107/885/0). Over all 12,146 scenes the guided
+  model reaches PSNR `19.11481`, SSIM `0.53309`, LPIPS `0.31850` versus
+  `19.06613` / `0.53165` / `0.32399` for the base model.
+- On the 5,548 memory-active scenes shared with the previous SSM adapter
+  (`outputs/evaluation/navtest_video_3d_ssm_active`), the dense adapter is
+  worse than the validated adapter: guide PSNR `19.31032` versus `19.45336`
+  (paired `-0.14304`, SE `0.00410`, 964 wins / 4,584 losses), SSIM `0.53721`
+  versus `0.53902` (`-0.00181`) and LPIPS `0.30805` versus `0.30196`
+  (`+0.00609`). The dense spatial adapter improves over the base model but
+  does not replace the validated spectral adapter, whose recipe remains the
+  choice; the dense pairs contain many low-reliability memories that explain
+  the beta collapse and the smaller gain.
+
 ## Official SimWAM evaluation
 
 Base-model numbers come from the released SimWAM entry point, never from a
