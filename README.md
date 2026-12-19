@@ -241,6 +241,41 @@ ADE `0.48841 -> 0.46996` (-3.78%), FDE `1.17711 -> 1.12170` (-4.71%) and
 heading `0.01179 -> 0.01172`; full summary in
 `outputs/injection/action_refiner/summary.json`.
 
+## Action RL and learned memory filtering (`dcrm_test`)
+
+`dcrm_test` explores action-expert FlowGRPO LoRA training on hard trainval
+scenes and learned prior-quality filtering for enhanced spatial memory
+retrieval. All reported test metrics use the complete `navtest` split
+(12,146 scenes).
+
+- The robust metric-cache warmer extends the hard-scene RL set from 529 cached
+  scenes to 2,200 train scenes over 236 logs plus 30 held-out validation scenes
+  over 15 logs (`outputs/dcrm_test/rl_data_expanded/`). Continued PDM5 LoRA RL
+  (reward weights 5/5/2, KL `beta=20`, `lr=7.5e-5`, 1,000 + 2,000 steps from
+  the IL checkpoint) reaches full-navtest PDMS **0.90315** (NC 0.98156, DAC
+  0.97868, EP 0.84935, TTC 0.95274, Comfort 1.00000), `+0.002671` (SE
+  `0.001478`) over the baseline 0.90048, with 6,642 wins / 1,598 losses
+  (`outputs/dcrm_test/rl_eval/expanded_full/summary.json`). This exceeds the
+  400-step PDM5 LoRA result (0.90121) and the reliability-stratified action
+  refiner (0.9023), at the cost of lower NC and TTC.
+- A two-layer prior-ADE ranker trained on 3,926 queries from 1,310 trainval
+  logs (20% log-held-out validation, validation correlation 0.39) is evaluated
+  on full navtest (`outputs/dcrm_test/memory_retrieval/ranker_eval_full_large.json`).
+  Original bucket retrieval covers 5,992 scenes (prior ADE 1.2187, prior better
+  than base fraction 0.208); enhanced spatial retrieval adds 653 candidates
+  (prior ADE 1.6026, better fraction 0.167). Filtering at validation quantile
+  threshold 0.8437 accepts 261 new scenes and raises coverage to 51.48% while
+  improving prior quality to ADE 1.1806, median 0.9189 and better fraction
+  0.238.
+- Reusing the frozen action refiner to inject the filtered memory into newly
+  covered scenes does not improve the full split: 251/378 candidates have SSM
+  fused clips, and full-navtest PDMS is 0.90214 (training-consistent normalized
+  base) or 0.90229 (raw-base consistency). The normalized-base drop is dominated
+  by two drivable-area failures; the other 249 scenes average `+0.00027` PDMS.
+  Ranker gating of the existing active set at predicted ADE `<= 2.0` keeps
+  5,427 of 5,992 scenes and raises full-navtest PDMS slightly to 0.90240
+  (`outputs/dcrm_test/memory_retrieval/memory_gate_eval.json`).
+
 ## Video-side memory injection
 
 `dcrm/injection` implements an uncertainty-aware spectral memory adapter:
