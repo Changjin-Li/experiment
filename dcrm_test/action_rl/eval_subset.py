@@ -122,7 +122,7 @@ def main() -> None:
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
     parser.add_argument("--simwam-root", default=SIMWAM_ROOT)
     parser.add_argument("--assets", default=SIMWAM_ASSETS)
-    parser.add_argument("--limit", type=int, default=512)
+    parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--num-inference-steps", type=int, default=20)
@@ -130,6 +130,7 @@ def main() -> None:
     parser.add_argument("--data-workers", type=int, default=8)
     parser.add_argument("--prefetch", type=int, default=16)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--batch-size", type=int, default=1)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -147,8 +148,10 @@ def main() -> None:
     rng.shuffle(shuffled)
     if int(args.stride) > 0:
         selected = sorted(shuffled[:: int(args.stride)])
-    else:
+    elif int(args.limit) > 0:
         selected = sorted(shuffled[: int(args.limit)])
+    else:
+        selected = sorted(tokens)
     logs = sorted({str(rows[token]["log"]) for token in selected})
     log(f"subset tokens={len(selected)} logs={len(logs)}")
     filter_path = os.path.join(args.out, "filters", "navtest_subset.yaml")
@@ -227,47 +230,160 @@ def main() -> None:
 
         started = time.time()
         written = 0
-        for index, sample in iter_samples():
-            token = str(sample["token"])
-            target_path = os.path.join(pred_dir, f"{token}.npy")
-            if os.path.exists(target_path):
-                del sample
-                continue
-            action_horizon = int(sample["action"].shape[0])
-            num_video_frames = int(sample["video"].shape[1])
-            built = eval_module._build_infer_kwargs(
-                model=model,
-                sample=sample,
-                cfg=cfg,
-                action_horizon=action_horizon,
-                num_video_frames=num_video_frames,
-            )
-            kwargs = built["kwargs"]
-            with torch.no_grad():
-                output = infer_action_with_memory(
-                    model,
-                    input_image=kwargs["input_image"],
-                    context=kwargs["context"],
-                    context_mask=kwargs["context_mask"],
-                    proprio=kwargs.get("proprio"),
+        t_build = 0.0
+        t_model = 0.0
+        t_save = 0.0
+        batch_size = max(int(args.batch_size), 1)
+        if batch_size <= 1:
+            for index, sample in iter_samples():
+                token = str(sample["token"])
+                target_path = os.path.join(pred_dir, f"{token}.npy")
+                if os.path.exists(target_path):
+                    del sample
+                    continue
+                action_horizon = int(sample["action"].shape[0])
+                num_video_frames = int(sample["video"].shape[1])
+                mark = time.time()
+                built = eval_module._build_infer_kwargs(
+                    model=model,
+                    sample=sample,
+                    cfg=cfg,
                     action_horizon=action_horizon,
+                    num_video_frames=num_video_frames,
+                )
+                kwargs = built["kwargs"]
+                t_build += time.time() - mark
+                mark = time.time()
+                with torch.no_grad():
+                    output = infer_action_with_memory(
+                        model,
+                        input_image=kwargs["input_image"],
+                        context=kwargs["context"],
+                        context_mask=kwargs["context_mask"],
+                        proprio=kwargs.get("proprio"),
+                        action_horizon=action_horizon,
+                        prior_norm=None,
+                        beta=0.0,
+                        num_inference_steps=int(kwargs["num_inference_steps"]),
+                        seed=int(kwargs["seed"]),
+                        rand_device=str(kwargs["rand_device"]),
+                        tiled=bool(kwargs.get("tiled")),
+                    )
+                t_model += time.time() - mark
+                mark = time.time()
+                denorm = dataset.denormalize_action(output["action"].unsqueeze(0))
+                np.save(target_path, denorm[0].numpy().astype(np.float32))
+                t_save += time.time() - mark
+                written += 1
+                if (index + 1) % 25 == 0 or index == len(dataset) - 1:
+                    elapsed = time.time() - started
+                    log(
+                        f"{index + 1}/{len(dataset)} written={written} "
+                        f"elapsed={elapsed:.0f}s build={t_build:.0f}s "
+                        f"model={t_model:.0f}s save={t_save:.0f}s"
+                    )
+                del sample, output, kwargs
+        else:
+            from dcrm_test.action_rl.batched_infer import infer_action_batch
+
+            pending = []
+
+            def flush_batch():
+                nonlocal written, t_model, t_save
+                if not pending:
+                    return
+                mark = time.time()
+                input_images = torch.cat(
+                    [item["kwargs"]["input_image"] for item in pending], dim=0
+                )
+                context_tensors = []
+                mask_tensors = []
+                for item in pending:
+                    context_value = item["kwargs"]["context"]
+                    mask_value = item["kwargs"]["context_mask"]
+                    if context_value.ndim == 2:
+                        context_value = context_value.unsqueeze(0)
+                    if mask_value.ndim == 1:
+                        mask_value = mask_value.unsqueeze(0)
+                    context_tensors.append(context_value)
+                    mask_tensors.append(mask_value)
+                contexts = torch.cat(context_tensors, dim=0)
+                context_masks = torch.cat(mask_tensors, dim=0)
+                proprios = None
+                if pending[0]["kwargs"].get("proprio") is not None:
+                    proprios = torch.stack(
+                        [item["kwargs"]["proprio"] for item in pending], dim=0
+                    )
+                actions = infer_action_batch(
+                    model,
+                    input_images=input_images,
+                    contexts=contexts,
+                    context_masks=context_masks,
+                    proprios=proprios,
+                    action_horizon=int(pending[0]["action_horizon"]),
                     prior_norm=None,
-                    beta=0.0,
-                    num_inference_steps=int(kwargs["num_inference_steps"]),
-                    seed=int(kwargs["seed"]),
-                    rand_device=str(kwargs["rand_device"]),
-                    tiled=bool(kwargs.get("tiled")),
+                    beta=None,
+                    num_inference_steps=int(
+                        pending[0]["kwargs"]["num_inference_steps"]
+                    ),
+                    seed=int(pending[0]["kwargs"]["seed"]),
+                    rand_device=str(pending[0]["kwargs"]["rand_device"]),
+                    tiled=bool(pending[0]["kwargs"].get("tiled")),
                 )
-            denorm = dataset.denormalize_action(output["action"].unsqueeze(0))
-            np.save(target_path, denorm[0].numpy().astype(np.float32))
-            written += 1
-            if (index + 1) % 25 == 0 or index == len(dataset) - 1:
-                elapsed = time.time() - started
-                log(
-                    f"{index + 1}/{len(dataset)} written={written} "
-                    f"elapsed={elapsed:.0f}s"
+                t_model += time.time() - mark
+                mark = time.time()
+                denorm = dataset.denormalize_action(actions)
+                for offset, item in enumerate(pending):
+                    token = item["token"]
+                    np.save(
+                        os.path.join(pred_dir, f"{token}.npy"),
+                        denorm[offset].numpy().astype(np.float32),
+                    )
+                    written += 1
+                t_save += time.time() - mark
+                pending.clear()
+
+            for index, sample in iter_samples():
+                token = str(sample["token"])
+                target_path = os.path.join(pred_dir, f"{token}.npy")
+                if os.path.exists(target_path):
+                    del sample
+                    continue
+                action_horizon = int(sample["action"].shape[0])
+                num_video_frames = int(sample["video"].shape[1])
+                mark = time.time()
+                built = eval_module._build_infer_kwargs(
+                    model=model,
+                    sample=sample,
+                    cfg=cfg,
+                    action_horizon=action_horizon,
+                    num_video_frames=num_video_frames,
                 )
-            del sample, output, kwargs
+                kwargs = built["kwargs"]
+                t_build += time.time() - mark
+                pending.append(
+                    {
+                        "token": token,
+                        "action_horizon": action_horizon,
+                        "kwargs": kwargs,
+                    }
+                )
+                del sample
+                if len(pending) >= batch_size:
+                    flush_batch()
+                    elapsed = time.time() - started
+                    log(
+                        f"{index + 1}/{len(dataset)} written={written} "
+                        f"elapsed={elapsed:.0f}s build={t_build:.0f}s "
+                        f"model={t_model:.0f}s save={t_save:.0f}s"
+                    )
+            flush_batch()
+            elapsed = time.time() - started
+            log(
+                f"{len(dataset)}/{len(dataset)} written={written} "
+                f"elapsed={elapsed:.0f}s build={t_build:.0f}s "
+                f"model={t_model:.0f}s save={t_save:.0f}s"
+            )
     # score written predictions against metric caches
     token_log = {token: str(rows[token]["log"]) for token in selected}
     pending = []
