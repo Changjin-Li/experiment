@@ -23,6 +23,9 @@ dcrm/                      # installable package
   memory/                  # route-memory build, retrieval, encoding and structure
   memory3d/                # VGGT reconstruction, 3D consensus and multi-visit fusion
   injection/               # video spectral adapter, rollout and action-memory prior
+  rl/                      # current-best action-expert FlowGRPO LoRA RL pipeline
+    configs/               # hard-scene preparation, cache warming, RL presets
+    patches/               # optional SimWAM trainer patch for ablation runs
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points
 configs/                   # YAML presets
@@ -74,6 +77,10 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
   - video evaluation: `outputs/evaluation/navtest_video`
   - baseline reference rows: `outputs/baseline/navtest_video/rows.jsonl` and
     `outputs/baseline/navtest_action/rows.jsonl`
+  - action RL artifacts (legacy `dcrm_test` prefix retained): hard-scene data /
+    filters under `outputs/dcrm_test/rl_data_expanded`, training runs under
+    `outputs/dcrm_test/rl_runs`, full-split evaluations under
+    `outputs/dcrm_test/rl_eval`
 - Smoke / validation runs write to `/tmp/<name>/` on the server and are deleted
   once the numbers are read.
 
@@ -241,12 +248,13 @@ ADE `0.48841 -> 0.46996` (-3.78%), FDE `1.17711 -> 1.12170` (-4.71%) and
 heading `0.01179 -> 0.01172`; full summary in
 `outputs/injection/action_refiner/summary.json`.
 
-## Action RL and learned memory filtering (`dcrm_test`)
+## Action RL (`dcrm/rl`) and learned memory filtering (`dcrm_test`)
 
-`dcrm_test` explores action-expert FlowGRPO LoRA training on hard trainval
-scenes and learned prior-quality filtering for enhanced spatial memory
-retrieval. All reported test metrics use the complete `navtest` split
-(12,146 scenes).
+The current best policy is the expanded hard-scene action-expert FlowGRPO LoRA
+pipeline implemented in `dcrm/rl` (presets in `dcrm/rl/configs`); learned
+prior-quality filtering and cross-policy memory experiments remain in
+`dcrm_test/memory_retrieval`. All reported test metrics use the complete
+`navtest` split (12,146 scenes).
 
 - The robust metric-cache warmer extends the hard-scene RL set from 529 cached
   scenes to 2,200 train scenes over 236 logs plus 30 held-out validation scenes
@@ -279,7 +287,7 @@ retrieval. All reported test metrics use the complete `navtest` split
   advantages (`NC 1.0, DAC 0.6, EP 0.25, TTC 0.75, Comfort 0.1`) to the scalar
   PDM advantage and refines the expanded RL policy for 2,000 steps on the same
   2,200 hard trainval scenes (`third_party/SimWAM` patch in
-  `dcrm_test/patches/submetric_advantage.patch`). It improves the 30-scene
+  `dcrm/rl/patches/submetric_advantage.patch`). It improves the 30-scene
   held-out validation split (PDMS 0.89140 -> 0.89424) but full-navtest PDMS
   drops to **0.90182** (NC 0.97925, DAC 0.97637, EP 0.85838, TTC 0.94484,
   Comfort 0.99835; `outputs/dcrm_test/rl_eval/safety_subadv_full/summary.json`).
@@ -429,4 +437,18 @@ Push sync is local to server: same-name files are overwritten.
 ```bash
 pip install -e .
 pytest tests -q
+```
+
+Current-best expanded RL pipeline (full-navtest PDMS 0.90315):
+
+```bash
+python -m dcrm.rl.prepare_scenes --config dcrm/rl/configs/rl_prepare.yaml
+python -m dcrm.rl.prepare_scenes --config dcrm/rl/configs/rl_prepare_large.yaml
+python -m dcrm.rl.warm_cache --config dcrm/rl/configs/rl_warm_expand.yaml
+python -m dcrm.rl.run_grpo --config dcrm/rl/configs/rl_grpo_expanded.yaml
+python -m dcrm.rl.run_grpo --config dcrm/rl/configs/rl_grpo_expanded_cont.yaml
+python -m dcrm.rl.eval_subset \
+  --checkpoint outputs/dcrm_test/rl_runs/expanded_pdm5_cont/checkpoints/weights/step_002000.pt \
+  --out outputs/dcrm_test/rl_eval/expanded_full \
+  --limit 0 --batch-size 8 --workers 10 --num-inference-steps 20
 ```

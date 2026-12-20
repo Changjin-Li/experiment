@@ -2,7 +2,7 @@
 
 This module wraps the official ``simwam.runtime_grpo`` entry point so the
 environment, checkpoint, hard-scene subset filter and PDM metric cache are
-configured from dcrm_test presets instead of shell exports.
+configured from dcrm.rl presets instead of shell exports.
 """
 
 from __future__ import annotations

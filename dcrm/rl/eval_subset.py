@@ -297,7 +297,7 @@ def main() -> None:
                     )
                 del sample, output, kwargs
         else:
-            from dcrm_test.action_rl.batched_infer import infer_action_batch
+            from dcrm.rl.batched_infer import infer_action_batch
 
             pending = []
 
