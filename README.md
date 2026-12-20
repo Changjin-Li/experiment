@@ -259,7 +259,9 @@ FlowGRPO LoRA pipeline implemented in `memwam/rl` (presets in
 `memwam/rl/configs`), warm-started from the expanded hard-scene RL checkpoint;
 learned prior-quality filtering and policy-conditioned memory experiments
 remain in `memwam_test/memory_retrieval` and `memwam_test/memory_policy_gate`.
-All reported test metrics use the complete `navtest` split (12,146 scenes).
+Guarded A2-adapted memory refinement on memory-active scenes reaches 0.91128
+full-navtest PDMS versus 0.91118 for A2 alone. All reported test metrics use
+the complete `navtest` split (12,146 scenes).
 
 - The robust metric-cache warmer extends the hard-scene RL set from 529 cached
   scenes to 2,200 train scenes over 236 logs plus 30 held-out validation scenes
@@ -366,6 +368,30 @@ All reported test metrics use the complete `navtest` split (12,146 scenes).
   `outputs/memwam_test/memory_policy_gate/navtest_a2_relearn_gated/summary.json`).
   The risk-gated RL policy already resolves most TTC-risk behavior, leaving no
   headroom for frozen memory residual injection.
+- A2-adapted memory refinement plus a geometric safety guard
+  (`memwam_test/memory_policy_gate`): retraining the five-fold refiner on the
+  7,052 A2 trainval proposals reduces OOF ADE from 0.90594 to 0.49820 (FDE
+  1.45771 -> 1.15063, heading 0.02093 -> 0.01242) and ensemble mean delta ADE
+  is `-0.384` (90.5% improved). On 3,665 paired official-PDM trainval tokens
+  the unguarded refined trajectories still lower PDMS (`0.90883 -> 0.90517`,
+  -0.00366; DAC -0.0049, EP -0.0048, TTC +0.0022), because a few gate failures
+  dominate many small EP gains. A gate regressing delta PDMS on the 135
+  features has validation correlation `-0.018`, so selection is instead based
+  on a geometric safety guard: inject only when mean `|delta y| <= 0.075 m`
+  (bounded lateral correction) and refined path length `>= base path - 0.1 m`
+  (progress preservation). On trainval this selects 826/3,665 tokens with
+  mean delta PDMS `+0.00387` (664 wins / 2 losses; all five log folds
+  positive); on full navtest it selects 1,767/5,992 active tokens and reaches
+  PDMS **0.91128** (NC 0.98349, DAC 0.98337, EP 0.85574, TTC 0.95908,
+  Comfort 1.00000; `outputs/memwam_test/memory_policy_gate/navtest_a2_refiner_guarded/summary.json`),
+  `+0.000102` over A2 alone (SE `0.000343`, 1,175 wins / 194 losses; EP
+  `+0.000970` SE `0.000335`, DAC `+0.000412`, TTC `-0.000906`, NC `-0.000165`).
+  A progress/lateral-regularized safe refiner (`train_safe_refiner.py`,
+  preset `memwam_test/configs/memory_policy_gate_safe_refiner.yaml`) raises
+  guard coverage (2,690/5,992 on navtest) but full-navtest PDMS drops to
+  0.91031 (`-0.000874`), mainly from TTC losses (`-0.00255`); trainval
+  estimates are optimistic because the refinement ensemble saw those trainval
+  targets during cross-validation, while full navtest is the honest measure.
 
 ```bash
 # policy-conditioned memory gate pipeline on the expanded RL policy

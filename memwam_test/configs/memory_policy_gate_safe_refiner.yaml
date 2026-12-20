@@ -1,0 +1,19 @@
+# Train a safety-constrained memory refiner on A2 trainval proposals.
+cache: outputs/memwam_test/memory_policy_gate/a2_refiner/trainval_features_high.npz
+baseline_actions: outputs/memwam_test/memory_policy_gate/a2_trainval_rl_eval/pred_actions
+out_dir: outputs/memwam_test/memory_policy_gate/a2_safe_refiner
+cv_folds: 5
+epochs: 30
+hidden: 256
+dropout: 0.05
+batch_size: 512
+lr: 0.001
+weight_decay: 0.0001
+seed: 0
+device: cuda
+horizon: 8
+progress_weight: 0.5
+progress_slack: 0.05
+lateral_weight: 0.5
+lateral_tolerance: 0.075
+log_every: 5

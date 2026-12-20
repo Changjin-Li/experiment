@@ -98,6 +98,11 @@ def main() -> None:
         "--out-dir", default="outputs/memwam_test/memory_policy_gate/navtest_gated"
     )
     parser.add_argument("--threshold", type=float, default=None)
+    parser.add_argument("--direction", default="")
+    parser.add_argument("--skip-gate", type=int, default=0)
+    parser.add_argument("--max-abs-dy", type=float, default=-1.0)
+    parser.add_argument("--min-path-delta", type=float, default=None)
+    parser.add_argument("--max-dmax-y", type=float, default=None)
     parser.add_argument("--blend", type=float, default=0.75)
     parser.add_argument("--logvar-gate", type=int, default=1)
     parser.add_argument("--logvar-gate-scale", type=float, default=0.5)
@@ -115,6 +120,14 @@ def main() -> None:
         if args.threshold is not None
         else float(model["threshold"][0])
     )
+    if args.direction:
+        direction = str(args.direction)
+    elif "direction" in model:
+        direction = str(model["direction"][0])
+    else:
+        direction = "le"
+    if direction not in ("le", "ge"):
+        raise ValueError(f"unknown gate direction: {direction}")
     data = np.load(args.features, allow_pickle=True)
     tokens = data["tokens"].astype(str)
     memory_features = data["features"].astype(np.float32)
@@ -136,6 +149,9 @@ def main() -> None:
 
     gate_features = []
     refined_actions = []
+    abs_dy_list = []
+    path_delta_list = []
+    dmax_y_list = []
     preds = []
     keep_tokens = []
     for start in range(0, len(valid), 256):
@@ -169,11 +185,38 @@ def main() -> None:
                 )
             )
             refined_actions.append(corrected[offset])
+            base = base_phys[offset]
+            corr = corrected[offset]
+            abs_dy_list.append(
+                float(np.mean(np.abs(corr[:, 1] - base[:, 1])))
+            )
+            base_path = float(
+                np.linalg.norm(np.diff(base[:, :2], axis=0), axis=-1).sum()
+            )
+            corr_path = float(
+                np.linalg.norm(np.diff(corr[:, :2], axis=0), axis=-1).sum()
+            )
+            path_delta_list.append(corr_path - base_path)
+            dmax_y_list.append(
+                float(np.abs(corr[:, 1]).max() - np.abs(base[:, 1]).max())
+            )
             keep_tokens.append(tokens[idx])
         log(f"prepared {min(start + 256, len(valid))}/{len(valid)}")
     gate_features = np.stack(gate_features, axis=0)
     preds = _gate_predict(model, gate_features)
-    selected_mask = preds <= threshold
+    if bool(args.skip_gate):
+        selected_mask = np.ones(len(keep_tokens), dtype=bool)
+    else:
+        selected_mask = preds >= threshold if direction == "ge" else preds <= threshold
+    abs_dy = np.asarray(abs_dy_list, dtype=np.float32)
+    path_delta = np.asarray(path_delta_list, dtype=np.float32)
+    dmax_y = np.asarray(dmax_y_list, dtype=np.float32)
+    if float(args.max_abs_dy) >= 0.0:
+        selected_mask = selected_mask & (abs_dy <= float(args.max_abs_dy))
+    if args.min_path_delta is not None:
+        selected_mask = selected_mask & (path_delta >= float(args.min_path_delta))
+    if args.max_dmax_y is not None:
+        selected_mask = selected_mask & (dmax_y <= float(args.max_dmax_y))
     selected = [
         token for token, use in zip(keep_tokens, selected_mask.tolist()) if use
     ]
@@ -239,6 +282,17 @@ def main() -> None:
     ]
     summary = {
         "threshold": threshold,
+        "direction": direction,
+        "skip_gate": bool(args.skip_gate),
+        "max_abs_dy": float(args.max_abs_dy),
+        "min_path_delta": args.min_path_delta,
+        "max_dmax_y": args.max_dmax_y,
+        "guard_selected_abs_dy_mean": float(abs_dy[selected_mask].mean())
+        if selected_mask.any()
+        else 0.0,
+        "guard_selected_path_delta_mean": float(path_delta[selected_mask].mean())
+        if selected_mask.any()
+        else 0.0,
         "active_tokens": len(tokens),
         "rl_actions": len(valid),
         "selected_tokens": len(selected),
