@@ -7,7 +7,7 @@ import os
 
 import numpy as np
 
-from dcrm_test.memory_retrieval.features import FEATURE_NAMES
+from memwam_test.memory_retrieval.features import FEATURE_NAMES
 
 
 def _gelu(x: np.ndarray) -> np.ndarray:

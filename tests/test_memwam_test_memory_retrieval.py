@@ -1,12 +1,12 @@
-"""Tests for the dcrm_test dense spatial route retrieval."""
+"""Tests for the memwam_test dense spatial route retrieval."""
 
 from __future__ import annotations
 
 import numpy as np
 
 from memwam.memory import MemoryConfig, retrieve_memory
-from dcrm_test.memory_retrieval.index import build_route_point_index
-from dcrm_test.memory_retrieval.retrieve import (
+from memwam_test.memory_retrieval.index import build_route_point_index
+from memwam_test.memory_retrieval.retrieve import (
     EnhancedRetrievalConfig,
     retrieve_memory_enhanced,
 )

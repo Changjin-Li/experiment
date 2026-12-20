@@ -27,6 +27,9 @@ memwam/                      # installable package
   rl/                      # current-best action-expert FlowGRPO LoRA RL pipeline
     configs/               # hard-scene preparation, cache warming, RL presets
     patches/               # optional SimWAM trainer patch for ablation runs
+memwam_test/               # experimental prototypes; promote to memwam after full-split validation
+  configs/                 # prototype experiment presets
+  memory_retrieval/        # dense spatial retrieval, ranker filtering and policy residual tools
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points
 configs/                   # YAML presets
@@ -78,7 +81,7 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
   - video evaluation: `outputs/evaluation/navtest_video`
   - baseline reference rows: `outputs/baseline/navtest_video/rows.jsonl` and
     `outputs/baseline/navtest_action/rows.jsonl`
-  - action RL artifacts (legacy `dcrm_test` prefix retained): hard-scene data /
+  - action RL artifacts (legacy `memwam_test` prefix retained): hard-scene data /
     filters under `outputs/dcrm_test/rl_data_expanded`, training runs under
     `outputs/dcrm_test/rl_runs`, full-split evaluations under
     `outputs/dcrm_test/rl_eval`
@@ -249,12 +252,12 @@ ADE `0.48841 -> 0.46996` (-3.78%), FDE `1.17711 -> 1.12170` (-4.71%) and
 heading `0.01179 -> 0.01172`; full summary in
 `outputs/injection/action_refiner/summary.json`.
 
-## Action RL (`memwam/rl`) and learned memory filtering (`dcrm_test`)
+## Action RL (`memwam/rl`) and learned memory filtering (`memwam_test`)
 
 The current best policy is the expanded hard-scene action-expert FlowGRPO LoRA
 pipeline implemented in `memwam/rl` (presets in `memwam/rl/configs`); learned
 prior-quality filtering and cross-policy memory experiments remain in
-`dcrm_test/memory_retrieval`. All reported test metrics use the complete
+`memwam_test/memory_retrieval`. All reported test metrics use the complete
 `navtest` split (12,146 scenes).
 
 - The robust metric-cache warmer extends the hard-scene RL set from 529 cached

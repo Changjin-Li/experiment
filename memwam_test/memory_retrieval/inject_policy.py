@@ -38,10 +38,10 @@ from memwam.injection.action_memory import (
 from memwam.memory import MemoryConfig, load_memory, retrieve_memory
 from memwam.paths import NAVSIM_DATA_ROOT
 
-from dcrm_test.memory_retrieval.features import extract_features
-from dcrm_test.memory_retrieval.index import build_route_point_index
-from dcrm_test.memory_retrieval.ranker import PriorAdeRanker
-from dcrm_test.memory_retrieval.retrieve import (
+from memwam_test.memory_retrieval.features import extract_features
+from memwam_test.memory_retrieval.index import build_route_point_index
+from memwam_test.memory_retrieval.ranker import PriorAdeRanker
+from memwam_test.memory_retrieval.retrieve import (
     EnhancedRetrievalConfig,
     retrieve_memory_enhanced,
 )

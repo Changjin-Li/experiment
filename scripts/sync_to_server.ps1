@@ -30,7 +30,7 @@ if (-not $LocalRoot) {
 }
 $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
-$CodeDirs = @("memwam", "data", "scripts", "tests", "configs")
+$CodeDirs = @("memwam", "memwam_test", "data", "scripts", "tests", "configs")
 $CodeFiles = @("README.md", "pyproject.toml")
 if ($IncludeThirdParty) {
     $CodeDirs += "third_party"

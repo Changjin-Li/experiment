@@ -25,9 +25,9 @@ from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
 from memwam.memory import MemoryConfig, load_memory, retrieve_memory
 
-from dcrm_test.memory_retrieval.features import extract_features
-from dcrm_test.memory_retrieval.index import build_route_point_index
-from dcrm_test.memory_retrieval.ranker import PriorAdeRanker
+from memwam_test.memory_retrieval.features import extract_features
+from memwam_test.memory_retrieval.index import build_route_point_index
+from memwam_test.memory_retrieval.ranker import PriorAdeRanker
 
 METRIC_KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
 
