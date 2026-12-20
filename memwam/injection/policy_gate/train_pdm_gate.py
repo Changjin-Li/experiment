@@ -21,7 +21,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from memwam.experiments.config import apply_defaults
-from memwam_test.memory_policy_gate.train_gate import _predict, _train_mlp, log
+from memwam.injection.policy_gate.train_gate import _predict, _train_mlp, log
 
 
 def _load_jsonl(path: str) -> dict[str, dict]:

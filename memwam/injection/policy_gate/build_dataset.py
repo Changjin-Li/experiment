@@ -17,13 +17,13 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from memwam.experiments.config import apply_defaults
-from memwam_test.memory_policy_gate.common import (
+from memwam.injection.policy_gate.common import (
     compute_refinement,
     load_refiners,
     target_physical,
     trajectory_ade,
 )
-from memwam_test.memory_policy_gate.features import extract_gate_features
+from memwam.injection.policy_gate.features import extract_gate_features
 
 
 def log(message: str) -> None:

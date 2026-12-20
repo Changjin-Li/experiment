@@ -23,7 +23,9 @@ memwam/                      # installable package
   host/                    # frozen SimWAM host wrapper
   memory/                  # route-memory build, retrieval, encoding and structure
   memory3d/                # VGGT reconstruction, 3D consensus and multi-visit fusion
-  injection/               # video spectral adapter, rollout and action-memory prior
+  injection/               # action-memory prior/refiner and policy-gate refinement
+    policy_gate/           # A2-adapted memory refinement, gating and geometric guard
+      configs/             # policy-gate presets (build, train, apply, safe refiner)
   rl/                      # current-best action-expert FlowGRPO LoRA RL pipeline
     configs/               # hard-scene preparation, cache warming, RL presets
     patches/               # optional SimWAM trainer patch for ablation runs
@@ -85,6 +87,8 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
     filters under `outputs/dcrm_test/rl_data_expanded`, training runs under
     `outputs/dcrm_test/rl_runs`, full-split evaluations under
     `outputs/dcrm_test/rl_eval`
+  - policy-gate artifacts (module `memwam.injection.policy_gate`, legacy
+    `memwam_test` prefix retained): `outputs/memwam_test/memory_policy_gate`
 - Smoke / validation runs write to `/tmp/<name>/` on the server and are deleted
   once the numbers are read.
 
@@ -256,12 +260,15 @@ heading `0.01179 -> 0.01172`; full summary in
 
 The current best policy is the risk-sensitive multiplicative safety-gated
 FlowGRPO LoRA pipeline implemented in `memwam/rl` (presets in
-`memwam/rl/configs`), warm-started from the expanded hard-scene RL checkpoint;
-learned prior-quality filtering and policy-conditioned memory experiments
-remain in `memwam_test/memory_retrieval` and `memwam_test/memory_policy_gate`.
-Guarded A2-adapted memory refinement on memory-active scenes reaches 0.91128
-full-navtest PDMS versus 0.91118 for A2 alone. All reported test metrics use
-the complete `navtest` split (12,146 scenes).
+`memwam/rl/configs`, including `rl_grpo_safety_riskgate.yaml`), warm-started
+from the expanded hard-scene RL checkpoint; the A2-adapted memory refinement
+and geometric-gated inference pipeline lives in `memwam/injection/policy_gate`
+(presets in `memwam/injection/policy_gate/configs`). Learned prior-quality
+filtering and earlier memory-retrieval prototypes remain in
+`memwam_test/memory_retrieval`. Guarded A2-adapted memory refinement on
+memory-active scenes reaches 0.91128 full-navtest PDMS versus 0.91118 for A2
+alone. All reported test metrics use the complete `navtest` split (12,146
+scenes).
 
 - The robust metric-cache warmer extends the hard-scene RL set from 529 cached
   scenes to 2,200 train scenes over 236 logs plus 30 held-out validation scenes
@@ -337,7 +344,7 @@ the complete `navtest` split (12,146 scenes).
   `outputs/memwam_test/rl_eval/safety_lagrangian_full/summary.json`),
   `-0.01934` below the RL policy. Large additive negative cost offsets distort
   group-relative advantages even when the cost constraint is satisfied.
-- Policy-conditioned memory residual gating (`memwam_test/memory_policy_gate`)
+- Policy-conditioned memory residual gating (`memwam/injection/policy_gate`)
   re-learns the gate on the RL policy's own proposals. On 3,665 memory-active
   trainval tokens over 861 logs from the expanded RL checkpoint, the frozen
   five-fold refiner improves ADE (0.68797 -> 0.66583, mean delta -0.02214,
@@ -369,7 +376,7 @@ the complete `navtest` split (12,146 scenes).
   The risk-gated RL policy already resolves most TTC-risk behavior, leaving no
   headroom for frozen memory residual injection.
 - A2-adapted memory refinement plus a geometric safety guard
-  (`memwam_test/memory_policy_gate`): retraining the five-fold refiner on the
+  (`memwam/injection/policy_gate`): retraining the five-fold refiner on the
   7,052 A2 trainval proposals reduces OOF ADE from 0.90594 to 0.49820 (FDE
   1.45771 -> 1.15063, heading 0.02093 -> 0.01242) and ensemble mean delta ADE
   is `-0.384` (90.5% improved). On 3,665 paired official-PDM trainval tokens
@@ -387,7 +394,7 @@ the complete `navtest` split (12,146 scenes).
   `+0.000102` over A2 alone (SE `0.000343`, 1,175 wins / 194 losses; EP
   `+0.000970` SE `0.000335`, DAC `+0.000412`, TTC `-0.000906`, NC `-0.000165`).
   A progress/lateral-regularized safe refiner (`train_safe_refiner.py`,
-  preset `memwam_test/configs/memory_policy_gate_safe_refiner.yaml`) raises
+  preset `memwam/injection/policy_gate/configs/memory_policy_gate_safe_refiner.yaml`) raises
   guard coverage (2,690/5,992 on navtest) but full-navtest PDMS drops to
   0.91031 (`-0.000874`), mainly from TTC losses (`-0.00255`); trainval
   estimates are optimistic because the refinement ensemble saw those trainval
@@ -399,12 +406,21 @@ python -m memwam.rl.eval_subset --rows outputs/memwam_test/memory_policy_gate/tr
   --split navtrain --out outputs/memwam_test/memory_policy_gate/trainval_rl_eval \
   --checkpoint outputs/dcrm_test/rl_runs/expanded_pdm5_cont/checkpoints/weights/step_002000.pt \
   --skip-score 1 --batch-size 8 --workers 10
-python -m memwam_test.memory_policy_gate.build_dataset --config memwam_test/configs/memory_policy_gate_build.yaml
-python -m memwam_test.memory_policy_gate.train_gate --config memwam_test/configs/memory_policy_gate_train.yaml
-python -m memwam_test.memory_policy_gate.score_predictions \
+python -m memwam.injection.policy_gate.build_dataset --config memwam/injection/policy_gate/configs/memory_policy_gate_build.yaml
+python -m memwam.injection.policy_gate.train_gate --config memwam/injection/policy_gate/configs/memory_policy_gate_train.yaml
+python -m memwam.injection.policy_gate.score_predictions \
   --pred-dir outputs/dcrm_test/rl_eval/expanded_full/pred_actions \
   --out-dir outputs/memwam_test/memory_policy_gate/navtest_rl_rows --workers 10
-python -m memwam_test.memory_policy_gate.apply_gate --config memwam_test/configs/memory_policy_gate_apply.yaml
+python -m memwam.injection.policy_gate.apply_gate --config memwam/injection/policy_gate/configs/memory_policy_gate_apply.yaml
+# current best: A2 proposal refinement with geometric safety guard
+python -m memwam.injection.policy_gate.apply_gate \
+  --config memwam/injection/policy_gate/configs/memory_policy_gate_apply.yaml \
+  --gate-model outputs/memwam_test/memory_policy_gate/a2_refiner/gate_model.npz \
+  --refiner-dir outputs/memwam_test/memory_policy_gate/a2_refiner \
+  --rl-actions-dir outputs/memwam_test/rl_eval/safety_risk_gate_full/pred_actions \
+  --rl-rows outputs/memwam_test/rl_eval/safety_risk_gate_full/rows.jsonl \
+  --out-dir outputs/memwam_test/memory_policy_gate/navtest_a2_refiner_guarded \
+  --skip-gate 1 --max-abs-dy 0.075 --min-path-delta -0.1 --workers 10
 ```
 
 ## Video-side memory injection

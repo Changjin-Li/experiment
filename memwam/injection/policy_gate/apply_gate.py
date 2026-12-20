@@ -19,8 +19,8 @@ if REPO_ROOT not in sys.path:
 from memwam.eval.pdm_pool import PdmPool
 from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
-from memwam_test.memory_policy_gate.common import compute_refinement, load_refiners
-from memwam_test.memory_policy_gate.features import extract_gate_features
+from memwam.injection.policy_gate.common import compute_refinement, load_refiners
+from memwam.injection.policy_gate.features import extract_gate_features
 
 METRIC_KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
 
