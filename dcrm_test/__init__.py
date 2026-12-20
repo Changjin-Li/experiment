@@ -1,1 +1,1 @@
-"""Experimental extensions built on the final DCRM route-memory framework."""
+"""Experimental extensions built on the MemWAM route-memory framework."""

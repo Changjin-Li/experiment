@@ -1,4 +1,4 @@
-# DCRM Route Memory and SimWAM Evaluation
+# MemWAM: Memory-Augmented World-Action Model
 
 This repository contains the route-memory construction and injection framework
 built on a frozen SimWAM model and the NAVSIM dataset utilities:
@@ -9,12 +9,13 @@ built on a frozen SimWAM model and the NAVSIM dataset utilities:
   across single- and multi-visit traversals with visibility consensus;
 - reliability-stratified cross-modal action refinement with a five-fold
   log-grouped ensemble evaluated by the official NAVSIM PDMS scorer;
-- uncertainty-aware spectral memory injection for video generation.
+- uncertainty-aware spectral memory injection for video generation;
+- action-expert FlowGRPO LoRA reinforcement learning on hard trainval scenes.
 
 ## Repository layout
 
 ```text
-dcrm/                      # installable package
+memwam/                      # installable package
   paths.py                 # every path, env-overridable
   data/                    # NAVSIM dataset interface (official SceneLoader)
   eval/                    # ADE / FDE, video metrics and PDM scoring pool
@@ -35,7 +36,7 @@ outputs/                   # local artifacts, git-ignored
 
 ## Paths
 
-All scripts resolve paths through `dcrm/paths.py`; paths can be overridden with
+All scripts resolve paths through `memwam/paths.py`; paths can be overridden with
 environment variables so the same code runs on the lab AMAX server, another
 machine, or a local checkout.
 
@@ -86,10 +87,10 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
 
 ## Reproducibility
 
-- Result files written through `dcrm.experiments.provenance.save_json` carry a
+- Result files written through `memwam.experiments.provenance.save_json` carry a
   `meta` block with the git commit (and dirty flag), python/torch/CUDA versions,
   the full config and the split size.
-- `dcrm.experiments.config` merges a YAML preset into an argparse parser, so a
+- `memwam.experiments.config` merges a YAML preset into an argparse parser, so a
   script can accept `--config path/to/preset.yaml` and explicit CLI flags still
   override YAML values.
 
@@ -118,7 +119,7 @@ layout per process because both expose the top-level `navsim` package.
 
 ## Route memory and static-scene SSM construction
 
-`dcrm/memory` builds the layered route-memory bank: geometry and motion are
+`memwam/memory` builds the layered route-memory bank: geometry and motion are
 robustly fused across visits, visual appearance stays as medoid prototypes, and
 each segment stores deterministic lane/speed trajectory modes
 (`trajectory_modes`, `trajectory_mode_distance`,
@@ -128,32 +129,32 @@ trainval split (`configs/memory/build.yaml`) the bank contains 1,310 logs,
 10,563 segments (52,642 visits, 17,846 prototypes), with 3,415 segments carrying
 2-4 trajectory modes.
 
-`dcrm/memory3d` extracts static-scene memory from trainval route segments and
+`memwam/memory3d` extracts static-scene memory from trainval route segments and
 removes dynamic-scene distractors before injection:
 
-- `dcrm.memory3d.reconstruction` runs frozen VGGT on sampled frames of each
+- `memwam.memory3d.reconstruction` runs frozen VGGT on sampled frames of each
   visit, aligns predicted cameras/depth to the known ego trajectory with a
   similarity transform, and builds metric point clouds in the canonical
   segment frame;
-- `dcrm.memory3d.visibility` z-buffers each visit's point cloud into per-camera
+- `memwam.memory3d.visibility` z-buffers each visit's point cloud into per-camera
   depth maps, projects occupied voxels into all visits' depth maps to separate
   surface support, free-space conflict, occlusion and unknown observations, and
   outputs per-point static weights plus visibility-consensus diagnostics;
-- `dcrm.memory3d.surfel` aggregates only static-weighted points into
+- `memwam.memory3d.surfel` aggregates only static-weighted points into
   latent-cell surfels with confidence-weighted positions, spatial plus
   measurement variance, quality and latent features, clusters surfels on the
   canonical voxel grid, fuses them across visits with inverse-variance
   appearance weights and robust Mahalanobis reweighting, and renders the fused
   static surface into the prototype camera view, aligning residual lateral/yaw
   offsets between visits;
-- `dcrm.memory3d.static_memory` composes the SSM clip: geometrically supported
+- `memwam.memory3d.static_memory` composes the SSM clip: geometrically supported
   cells take the full-spectrum static rendered latent, unsupported cells fall
   back to the prototype latent, and a per-cell static reliability map is stored
   with the fused clip;
 - single-visit segments are handled by the same pipeline
   (`min_valid_visits=1`, `single_visit_3d=1`): the reconstructed VGGT frames of
   one visit are treated as intra-visit pseudo-views
-  (`dcrm.memory3d.alignment.slot_camera_frames`), the same depth-map
+  (`memwam.memory3d.alignment.slot_camera_frames`), the same depth-map
   visibility/free-space consensus runs within the visit
   (`evidence_mode=intra_visit`), and the resulting static reliability is scaled
   by `single_visit_static_reliability_scale=0.5`. Multi-visit segments keep
@@ -171,7 +172,7 @@ next to `fused_clips/` and `sidecar/`, so retrieval works unchanged.
 python scripts/build_memory.py --config configs/memory/build.yaml
 python scripts/retrieve_memory.py --config configs/memory/retrieve.yaml
 # unified static-scene SSM memory (VGGT reconstruction, visibility and fusion)
-python -m dcrm.memory3d.pipeline --config configs/memory/build_3d.yaml
+python -m memwam.memory3d.pipeline --config configs/memory/build_3d.yaml
 ```
 
 ## Action-side memory injection
@@ -180,14 +181,14 @@ The action framework keeps the frozen SimWAM action proposal as a base-anchored
 predictor and learns a lightweight cross-modal residual refiner from retrieved
 SSM memory:
 
-- `dcrm.injection.action_memory` builds the uncertainty-aware geometric prior
+- `memwam.injection.action_memory` builds the uncertainty-aware geometric prior
   from retrieved canonical route geometry (`x_mean/z_mean/yaw_mean`, speed
   quantiles, geometry standard deviations and consistency), multi-modal priors
   from trajectory modes and segment candidates (`memory_action_prior_modes`),
   behavior features (`behavior_feature_vector`), and the cross-modal SSM scene
   quality (`mean_reliability`, `latent_coverage`, geometry consistency and
   retrieval/progress confidence);
-- `dcrm.injection.action_refiner` converts the retimed, reliability-weighted
+- `memwam.injection.action_refiner` converts the retimed, reliability-weighted
   SSM fused memory latent (`latents [48,3,24,42]` + `reliability [3,24,42]`)
   into features aggregated over the top-K retrieved prototypes plus metadata and
   20 behaviour features (7,055-D in total);
@@ -248,10 +249,10 @@ ADE `0.48841 -> 0.46996` (-3.78%), FDE `1.17711 -> 1.12170` (-4.71%) and
 heading `0.01179 -> 0.01172`; full summary in
 `outputs/injection/action_refiner/summary.json`.
 
-## Action RL (`dcrm/rl`) and learned memory filtering (`dcrm_test`)
+## Action RL (`memwam/rl`) and learned memory filtering (`dcrm_test`)
 
 The current best policy is the expanded hard-scene action-expert FlowGRPO LoRA
-pipeline implemented in `dcrm/rl` (presets in `dcrm/rl/configs`); learned
+pipeline implemented in `memwam/rl` (presets in `memwam/rl/configs`); learned
 prior-quality filtering and cross-policy memory experiments remain in
 `dcrm_test/memory_retrieval`. All reported test metrics use the complete
 `navtest` split (12,146 scenes).
@@ -287,7 +288,7 @@ prior-quality filtering and cross-policy memory experiments remain in
   advantages (`NC 1.0, DAC 0.6, EP 0.25, TTC 0.75, Comfort 0.1`) to the scalar
   PDM advantage and refines the expanded RL policy for 2,000 steps on the same
   2,200 hard trainval scenes (`third_party/SimWAM` patch in
-  `dcrm/rl/patches/submetric_advantage.patch`). It improves the 30-scene
+  `memwam/rl/patches/submetric_advantage.patch`). It improves the 30-scene
   held-out validation split (PDMS 0.89140 -> 0.89424) but full-navtest PDMS
   drops to **0.90182** (NC 0.97925, DAC 0.97637, EP 0.85838, TTC 0.94484,
   Comfort 0.99835; `outputs/dcrm_test/rl_eval/safety_subadv_full/summary.json`).
@@ -305,7 +306,7 @@ prior-quality filtering and cross-policy memory experiments remain in
 
 ## Video-side memory injection
 
-`dcrm/injection` implements an uncertainty-aware spectral memory adapter:
+`memwam/injection` implements an uncertainty-aware spectral memory adapter:
 retrieved visual prototypes are anchored on the current frame latent, optionally
 retimed along retrieved progress, corrected by a low-rank residual, and split
 into radial spatial-frequency bands. Learned per-band/per-frame gains implement
@@ -442,12 +443,12 @@ pytest tests -q
 Current-best expanded RL pipeline (full-navtest PDMS 0.90315):
 
 ```bash
-python -m dcrm.rl.prepare_scenes --config dcrm/rl/configs/rl_prepare.yaml
-python -m dcrm.rl.prepare_scenes --config dcrm/rl/configs/rl_prepare_large.yaml
-python -m dcrm.rl.warm_cache --config dcrm/rl/configs/rl_warm_expand.yaml
-python -m dcrm.rl.run_grpo --config dcrm/rl/configs/rl_grpo_expanded.yaml
-python -m dcrm.rl.run_grpo --config dcrm/rl/configs/rl_grpo_expanded_cont.yaml
-python -m dcrm.rl.eval_subset \
+python -m memwam.rl.prepare_scenes --config memwam/rl/configs/rl_prepare.yaml
+python -m memwam.rl.prepare_scenes --config memwam/rl/configs/rl_prepare_large.yaml
+python -m memwam.rl.warm_cache --config memwam/rl/configs/rl_warm_expand.yaml
+python -m memwam.rl.run_grpo --config memwam/rl/configs/rl_grpo_expanded.yaml
+python -m memwam.rl.run_grpo --config memwam/rl/configs/rl_grpo_expanded_cont.yaml
+python -m memwam.rl.eval_subset \
   --checkpoint outputs/dcrm_test/rl_runs/expanded_pdm5_cont/checkpoints/weights/step_002000.pt \
   --out outputs/dcrm_test/rl_eval/expanded_full \
   --limit 0 --batch-size 8 --workers 10 --num-inference-steps 20

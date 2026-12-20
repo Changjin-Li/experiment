@@ -24,9 +24,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.injection.action_memory import infer_action_with_memory
-from dcrm.paths import (
+from memwam.experiments.config import apply_defaults
+from memwam.injection.action_memory import infer_action_with_memory
+from memwam.paths import (
     NAVSIM_DATA_ROOT,
     OUTPUTS_ROOT,
     SIMWAM_ASSETS,

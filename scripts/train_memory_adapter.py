@@ -24,12 +24,12 @@ import time
 import numpy as np
 import torch
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.injection import SpectralMemoryAdapter
-from dcrm.injection.rollout import denoise_from_state, memory_conditioned_rollout
-from dcrm.injection.spectral import band_relative_mse, radial_band_masks
-from dcrm.paths import SIMWAM_CHECKPOINT
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.injection import SpectralMemoryAdapter
+from memwam.injection.rollout import denoise_from_state, memory_conditioned_rollout
+from memwam.injection.spectral import band_relative_mse, radial_band_masks
+from memwam.paths import SIMWAM_CHECKPOINT
 
 
 def log(message: str) -> None:
@@ -330,7 +330,7 @@ def main() -> None:
     model = None
     text_context = text_mask = None
     if args.mode == "rollout":
-        from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig
+        from memwam.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig
 
         host = SimWAMHost(
             SimWAMHostConfig(

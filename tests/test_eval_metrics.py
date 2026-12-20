@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from dcrm.eval.metrics import ade, ade_fde, fde
+from memwam.eval.metrics import ade, ade_fde, fde
 
 
 def test_ade_and_fde_single_trajectory():

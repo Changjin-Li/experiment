@@ -23,10 +23,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.injection.action_memory import BEHAVIOR_FEATURE_DIM
-from dcrm.injection.action_refiner import BASE_METADATA_DIM, LATENT_FEATURE_DIM
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.injection.action_memory import BEHAVIOR_FEATURE_DIM
+from memwam.injection.action_refiner import BASE_METADATA_DIM, LATENT_FEATURE_DIM
 
 SIDECAR_DIM = 5
 CONFIDENCE_DIM = 9

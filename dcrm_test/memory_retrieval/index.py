@@ -16,7 +16,7 @@ from typing import Optional
 
 import numpy as np
 
-from dcrm.memory.segments import local_to_global, wrap_angle
+from memwam.memory.segments import local_to_global, wrap_angle
 
 
 @dataclass

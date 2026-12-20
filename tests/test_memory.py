@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from dcrm.memory import MemoryConfig, build_memory, load_memory, retrieve_memory, save_memory
-from dcrm.memory.segments import candidate_keys, extract_visit, segment_key
+from memwam.memory import MemoryConfig, build_memory, load_memory, retrieve_memory, save_memory
+from memwam.memory.segments import candidate_keys, extract_visit, segment_key
 
 
 def _entries(log_name: str, count: int = 20, speed: float = 6.0, offset: float = 0.0) -> list[dict]:
@@ -193,7 +193,7 @@ def test_path_storage_prototypes_cluster_and_rank_appearance(tmp_path):
 
     entry = raw["log_a"][3]
     query = {"pose": entry["pose"], "ego": entry["ego"], "cmd": entry["cmd"]}
-    from dcrm.memory.appearance import image_descriptor
+    from memwam.memory.appearance import image_descriptor
 
     query_signature = image_descriptor(entry["path"], size=config.appearance_pool)
     result = retrieve_memory(memory, query, config, query_signature=query_signature)
@@ -204,7 +204,7 @@ def test_path_storage_prototypes_cluster_and_rank_appearance(tmp_path):
 
 
 def test_structure_visits_and_low_frequency_fusion(tmp_path):
-    from dcrm.memory.structure import (
+    from memwam.memory.structure import (
         fuse_prototype_from_visits,
         fuse_structure_with_confidence,
         low_frequency_part,
@@ -252,7 +252,7 @@ def test_structure_visits_and_low_frequency_fusion(tmp_path):
 
 
 def test_action_memory_prior_and_normalization_roundtrip():
-    from dcrm.injection.action_memory import (
+    from memwam.injection.action_memory import (
         denormalize_action_poses,
         memory_action_prior,
         normalize_action_poses,

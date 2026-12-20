@@ -1,7 +1,7 @@
 """Download NAVSIM v1 / v2 datasets from Hugging Face.
 
 The script mirrors the official NAVSIM download helpers but writes directly
-into the directory layout expected by ``dcrm.paths``::
+into the directory layout expected by ``memwam.paths``::
 
     <dest>/navsim_logs/<split>/*.pkl
     <dest>/sensor_blobs/<split>/<log>/CAM_*/
@@ -324,7 +324,7 @@ def assemble(
     cameras: Sequence[str] | None = None,
     extract_jobs: int = 4,
 ) -> None:
-    """Move extracted archives into the layout expected by dcrm.paths."""
+    """Move extracted archives into the layout expected by memwam.paths."""
     tmp_root = os.path.join(dest, ".navsim_download_tmp")
     tmp = os.path.join(tmp_root, f"{split}-{os.getpid()}")
     os.makedirs(tmp, exist_ok=True)

@@ -21,18 +21,18 @@ import cv2
 import numpy as np
 import torch
 
-from dcrm.eval.video_metrics import LpipsMetric, psnr, ssim
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
-from dcrm.injection import SpectralMemoryAdapter, context_vector, memory_conditioned_rollout
-from dcrm.injection.config import AdapterConfig
-from dcrm.injection.rollout import denoise_from_state
-from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
-from dcrm.memory.appearance import image_descriptor
-from dcrm.memory.encoding import encode_clips_batch, fusion_cache_name
-from dcrm.memory.structure import fuse_prototype_from_visits
-from dcrm.paths import OUTPUTS_ROOT, SIMWAM_CHECKPOINT, clip_index_path
+from memwam.eval.video_metrics import LpipsMetric, psnr, ssim
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
+from memwam.injection import SpectralMemoryAdapter, context_vector, memory_conditioned_rollout
+from memwam.injection.config import AdapterConfig
+from memwam.injection.rollout import denoise_from_state
+from memwam.memory import MemoryConfig, load_memory, retrieve_memory
+from memwam.memory.appearance import image_descriptor
+from memwam.memory.encoding import encode_clips_batch, fusion_cache_name
+from memwam.memory.structure import fuse_prototype_from_visits
+from memwam.paths import OUTPUTS_ROOT, SIMWAM_CHECKPOINT, clip_index_path
 
 FRAME_SIZE = (672, 384)  # cv2 (width, height)
 FUTURE_FRAMES = tuple(range(1, 9))

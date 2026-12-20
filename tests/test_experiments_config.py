@@ -7,9 +7,9 @@ import json
 
 import pytest
 
-from dcrm import paths
-from dcrm.experiments.config import apply_defaults, load_config
-from dcrm.experiments.provenance import dataset_summary, git_state, save_json
+from memwam import paths
+from memwam.experiments.config import apply_defaults, load_config
+from memwam.experiments.provenance import dataset_summary, git_state, save_json
 
 
 def _parser() -> argparse.ArgumentParser:

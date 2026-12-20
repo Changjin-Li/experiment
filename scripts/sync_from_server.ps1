@@ -33,7 +33,7 @@ if (-not $LocalRoot) {
 }
 $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
-$CodeDirs = @("dcrm", "data", "scripts", "tests", "configs")
+$CodeDirs = @("memwam", "data", "scripts", "tests", "configs")
 $CodeFiles = @("README.md", "pyproject.toml")
 $ResultDirs = @(
     "outputs/official_eval",
@@ -112,7 +112,7 @@ function Show-Summary {
 }
 
 function Remove-LocalPycache {
-    foreach ($dir in @("dcrm", "data", "scripts", "tests", "configs")) {
+    foreach ($dir in @("memwam", "data", "scripts", "tests", "configs")) {
         $target = Join-Path $LocalRoot $dir
         if (Test-Path $target) {
             Get-ChildItem $target -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |

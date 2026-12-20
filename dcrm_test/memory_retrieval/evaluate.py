@@ -16,14 +16,14 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.injection.action_memory import (
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.injection.action_memory import (
     average_action_priors,
     memory_action_prior_modes,
 )
-from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
-from dcrm.paths import NAVSIM_DATA_ROOT
+from memwam.memory import MemoryConfig, load_memory, retrieve_memory
+from memwam.paths import NAVSIM_DATA_ROOT
 
 from dcrm_test.memory_retrieval.index import build_route_point_index
 from dcrm_test.memory_retrieval.retrieve import (

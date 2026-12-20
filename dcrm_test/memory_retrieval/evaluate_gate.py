@@ -21,9 +21,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.memory import MemoryConfig, load_memory, retrieve_memory
 
 from dcrm_test.memory_retrieval.features import extract_features
 from dcrm_test.memory_retrieval.index import build_route_point_index

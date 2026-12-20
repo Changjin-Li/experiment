@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from dcrm.memory import MemoryConfig, retrieve_memory
+from memwam.memory import MemoryConfig, retrieve_memory
 from dcrm_test.memory_retrieval.index import build_route_point_index
 from dcrm_test.memory_retrieval.retrieve import (
     EnhancedRetrievalConfig,

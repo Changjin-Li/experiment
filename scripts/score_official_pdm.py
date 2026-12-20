@@ -26,10 +26,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from dcrm.data.navtest import navtest_log_names, token_to_log
-from dcrm.eval.pdm_pool import PdmPool
-from dcrm.paths import NAVSIM_DATA_ROOT, SIMWAM_ROOT
-from dcrm.experiments.provenance import save_json
+from memwam.data.navtest import navtest_log_names, token_to_log
+from memwam.eval.pdm_pool import PdmPool
+from memwam.paths import NAVSIM_DATA_ROOT, SIMWAM_ROOT
+from memwam.experiments.provenance import save_json
 
 KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
 

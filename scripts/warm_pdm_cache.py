@@ -14,8 +14,8 @@ import os
 import time
 from pathlib import Path
 
-from dcrm.data.navtest import navtest_log_names, token_to_log
-from dcrm.paths import NAVSIM_DATA_ROOT, NAVSIM_METRIC_CACHE, NAVSIM_V1_ROOT
+from memwam.data.navtest import navtest_log_names, token_to_log
+from memwam.paths import NAVSIM_DATA_ROOT, NAVSIM_METRIC_CACHE, NAVSIM_V1_ROOT
 
 _PROCESSOR = None
 _META = None
@@ -30,7 +30,7 @@ def _init_worker(meta: str, maps: str, cache: str) -> None:
     global _PROCESSOR, _META, _MAPS
     os.environ.setdefault("NUPLAN_MAPS_ROOT", maps)
     os.environ.setdefault("NUPLAN_MAP_VERSION", "nuplan-maps-v1.0")
-    from dcrm.data import devkit
+    from memwam.data import devkit
 
     devkit.load_devkit("v1")
     from navsim.planning.metric_caching.metric_cache_processor import MetricCacheProcessor

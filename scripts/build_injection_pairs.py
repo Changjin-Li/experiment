@@ -9,10 +9,10 @@ import time
 
 import numpy as np
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
-from dcrm.injection.config import CONTEXT_FEATURES, context_vector
-from dcrm.paths import OUTPUTS_ROOT, clip_index_path
+from memwam.experiments.config import apply_defaults
+from memwam.memory import MemoryConfig, load_memory, retrieve_memory
+from memwam.injection.config import CONTEXT_FEATURES, context_vector
+from memwam.paths import OUTPUTS_ROOT, clip_index_path
 
 
 def log(message: str) -> None:
@@ -95,15 +95,15 @@ def main() -> None:
 
     import torch
 
-    from dcrm.memory.appearance import image_descriptor
-    from dcrm.memory.encoding import (
+    from memwam.memory.appearance import image_descriptor
+    from memwam.memory.encoding import (
         appearance_vector,
         build_vae,
         encode_clips_batch,
         encode_clip,
         fusion_cache_name,
     )
-    from dcrm.memory.structure import fuse_prototype_from_visits
+    from memwam.memory.structure import fuse_prototype_from_visits
 
     torch.set_num_threads(1)
     size = (args.encode_height, args.encode_width)

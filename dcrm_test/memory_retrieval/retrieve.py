@@ -1,6 +1,6 @@
 """Enhanced causal retrieval over a dense spatial route index.
 
-Compared with the bucket-key retriever in :mod:`dcrm.memory.retrieval`, this
+Compared with the bucket-key retriever in :mod:`memwam.memory.retrieval`, this
 module
 
 * searches all route geometry points within a continuous radius/heading
@@ -21,9 +21,9 @@ from typing import Optional
 
 import numpy as np
 
-from dcrm.memory.config import MemoryConfig
-from dcrm.memory.retrieval import _rank_prototypes, _score_segment
-from dcrm.memory.segments import (
+from memwam.memory.config import MemoryConfig
+from memwam.memory.retrieval import _rank_prototypes, _score_segment
+from memwam.memory.segments import (
     command_key,
     global_to_local,
     local_to_global,

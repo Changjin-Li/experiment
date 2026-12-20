@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from dcrm.memory3d.alignment import latent_progress_positions
-from dcrm.memory3d.fusion import appearance_weights_from_descriptors
-from dcrm.memory3d.geometry import (
+from memwam.memory3d.alignment import latent_progress_positions
+from memwam.memory3d.fusion import appearance_weights_from_descriptors
+from memwam.memory3d.geometry import (
     align_similarity,
     camera_intrinsics,
     camera_rotation,
@@ -15,14 +15,14 @@ from dcrm.memory3d.geometry import (
     map_to_local,
     posterior_latent_bins,
 )
-from dcrm.memory3d.reconstruction import VisitReconstruction, choose_sampled_slots
-from dcrm.memory3d.static_memory import compose_static_memory
-from dcrm.memory3d.surfel import (
+from memwam.memory3d.reconstruction import VisitReconstruction, choose_sampled_slots
+from memwam.memory3d.static_memory import compose_static_memory
+from memwam.memory3d.surfel import (
     build_segment_surfels,
     build_visit_surfels,
     fuse_surfels_for_prototype,
 )
-from dcrm.memory3d.visibility import build_visibility_consensus
+from memwam.memory3d.visibility import build_visibility_consensus
 
 
 def test_local_map_conversion_round_trip():
@@ -104,8 +104,8 @@ def test_appearance_weights_prefer_similar_visit():
 
 
 def test_resolve_segment_visits_expands_source_visits():
-    from dcrm.memory import MemoryConfig
-    from dcrm.memory3d.pipeline import _resolve_segment_visits
+    from memwam.memory import MemoryConfig
+    from memwam.memory3d.pipeline import _resolve_segment_visits
 
     def entries(log_name, offset):
         rows = []

@@ -12,9 +12,9 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
-from dcrm import paths
-from dcrm.data import devkit, navsim
-from dcrm.data.metric_cache import CacheLayout, MetricCacheIndex, detect_layout
+from memwam import paths
+from memwam.data import devkit, navsim
+from memwam.data.metric_cache import CacheLayout, MetricCacheIndex, detect_layout
 
 
 @dataclass

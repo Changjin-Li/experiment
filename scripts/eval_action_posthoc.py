@@ -22,9 +22,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.injection.action_memory import (
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.injection.action_memory import (
     average_action_priors,
     behavior_feature_vector,
     load_static_memory_quality,
@@ -35,8 +35,8 @@ from dcrm.injection.action_memory import (
     scene_injection_gate,
     static_memory_quality,
 )
-from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
-from dcrm.paths import OUTPUTS_ROOT, clip_index_path
+from memwam.memory import MemoryConfig, load_memory, retrieve_memory
+from memwam.paths import OUTPUTS_ROOT, clip_index_path
 
 
 def log(message: str) -> None:
@@ -233,7 +233,7 @@ def main() -> None:
     import torch
 
     torch.set_num_threads(1)
-    from dcrm.injection.action_refiner import (
+    from memwam.injection.action_refiner import (
         aggregate_memory_latent_features,
         build_metadata_features,
         collect_prototype_clips,

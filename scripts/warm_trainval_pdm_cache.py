@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 
-from dcrm.eval.pdm_pool import PdmPool
+from memwam.eval.pdm_pool import PdmPool
 
 
 def log(message: str) -> None:

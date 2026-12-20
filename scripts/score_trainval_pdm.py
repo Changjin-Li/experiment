@@ -15,9 +15,9 @@ import time
 
 import numpy as np
 
-from dcrm.eval.pdm_pool import PdmPool
-from dcrm.experiments.provenance import save_json
-from dcrm.paths import NAVSIM_DATA_ROOT
+from memwam.eval.pdm_pool import PdmPool
+from memwam.experiments.provenance import save_json
+from memwam.paths import NAVSIM_DATA_ROOT
 
 KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
 

@@ -22,11 +22,11 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from dcrm.eval.pdm_pool import PdmPool
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.injection.action_memory import normalize_action_poses
-from dcrm.injection.action_refiner import load_action_refiner
+from memwam.eval.pdm_pool import PdmPool
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.injection.action_memory import normalize_action_poses
+from memwam.injection.action_refiner import load_action_refiner
 
 METRIC_KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
 

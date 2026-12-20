@@ -9,7 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from dcrm.injection import (
+from memwam.injection import (
     SpectralMemoryAdapter,
     apply_band_filter,
     band_relative_mse,
@@ -17,7 +17,7 @@ from dcrm.injection import (
     radial_band_masks,
     retime_latent,
 )
-from dcrm.injection.action_memory import (
+from memwam.injection.action_memory import (
     load_static_memory_quality,
     memory_action_prior_uncertainty,
     scene_injection_gate,
@@ -366,7 +366,7 @@ def test_memory_conditioned_rollout_pins_frame_zero_and_trains_beta():
 
 
 def test_refiner_feature_construction_and_shapes():
-    from dcrm.injection.action_refiner import (
+    from memwam.injection.action_refiner import (
         FEATURE_DIM,
         METADATA_DIM,
         build_metadata_features,
@@ -437,7 +437,7 @@ def test_refiner_feature_construction_and_shapes():
 
 
 def test_action_refiner_forward_loss_and_checkpoint(tmp_path):
-    from dcrm.injection.action_refiner import (
+    from memwam.injection.action_refiner import (
         FEATURE_DIM,
         BaseAnchoredActionRefiner,
         action_refiner_loss,
@@ -527,7 +527,7 @@ def _stratify_args(**overrides):
 
 
 def test_stratify_action_and_pair_masks(tmp_path):
-    from dcrm.injection.action_refiner import (
+    from memwam.injection.action_refiner import (
         BASE_METADATA_DIM,
         LATENT_FEATURE_DIM,
         METADATA_DIM,

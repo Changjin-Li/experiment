@@ -7,10 +7,10 @@ import json
 import os
 import time
 
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.memory import MemoryConfig, build_memory, save_memory
-from dcrm.paths import OUTPUTS_ROOT, clip_index_path
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.memory import MemoryConfig, build_memory, save_memory
+from memwam.paths import OUTPUTS_ROOT, clip_index_path
 
 
 def log(message: str) -> None:
@@ -83,7 +83,7 @@ def main() -> None:
     if args.visual_enabled and args.visual_storage == "latent":
         import torch
 
-        from dcrm.memory.encoding import build_vae, encode_clip
+        from memwam.memory.encoding import build_vae, encode_clip
 
         torch.set_num_threads(1)
         vae = build_vae(args.device)

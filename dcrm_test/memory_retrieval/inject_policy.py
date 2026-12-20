@@ -23,10 +23,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from dcrm.eval.pdm_pool import PdmPool
-from dcrm.experiments.config import apply_defaults
-from dcrm.experiments.provenance import save_json
-from dcrm.injection.action_memory import (
+from memwam.eval.pdm_pool import PdmPool
+from memwam.experiments.config import apply_defaults
+from memwam.experiments.provenance import save_json
+from memwam.injection.action_memory import (
     average_action_priors,
     behavior_feature_vector,
     load_static_memory_quality,
@@ -35,8 +35,8 @@ from dcrm.injection.action_memory import (
     scene_injection_gate,
     static_memory_quality,
 )
-from dcrm.memory import MemoryConfig, load_memory, retrieve_memory
-from dcrm.paths import NAVSIM_DATA_ROOT
+from memwam.memory import MemoryConfig, load_memory, retrieve_memory
+from memwam.paths import NAVSIM_DATA_ROOT
 
 from dcrm_test.memory_retrieval.features import extract_features
 from dcrm_test.memory_retrieval.index import build_route_point_index
@@ -89,7 +89,7 @@ def _paired_delta(rows_a: list[dict], rows_b: list[dict]) -> dict:
 
 
 def _load_refiners(paths: list[str]):
-    from dcrm.injection.action_refiner import load_action_refiner
+    from memwam.injection.action_refiner import load_action_refiner
 
     loaded = [load_action_refiner(path, device="cpu") for path in paths]
     refiners = [item[0] for item in loaded]
@@ -161,7 +161,7 @@ def main() -> None:
     import torch
 
     torch.set_num_threads(1)
-    from dcrm.injection.action_refiner import (
+    from memwam.injection.action_refiner import (
         aggregate_memory_latent_features,
         build_metadata_features,
         collect_prototype_clips,
