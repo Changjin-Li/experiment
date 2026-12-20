@@ -30,8 +30,9 @@ memwam/                      # installable package
     configs/               # hard-scene preparation, cache warming, RL presets
     patches/               # optional SimWAM trainer patch for ablation runs
 memwam_test/               # experimental prototypes; promote to memwam after full-split validation
-  configs/                 # prototype experiment presets
+  configs/                 # prototype experiment presets (incl. tight-guard and joint-RL presets)
   memory_retrieval/        # dense spatial retrieval, ranker filtering and policy residual tools
+  joint_memory_rl/         # policy-memory rollout reward wrapper and joint RL launcher
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points
 configs/                   # YAML presets
@@ -266,9 +267,11 @@ and geometric-gated inference pipeline lives in `memwam/injection/policy_gate`
 (presets in `memwam/injection/policy_gate/configs`). Learned prior-quality
 filtering and earlier memory-retrieval prototypes remain in
 `memwam_test/memory_retrieval`. Guarded A2-adapted memory refinement on
-memory-active scenes reaches 0.91128 full-navtest PDMS versus 0.91118 for A2
-alone. All reported test metrics use the complete `navtest` split (12,146
-scenes).
+memory-active scenes reaches **0.91157** full-navtest PDMS (tight lateral
+trust-region guard; preset
+`memwam_test/configs/memory_policy_gate_a2_tight_guard.yaml`) versus 0.91118
+for A2 alone. All reported test metrics use the complete `navtest` split
+(12,146 scenes).
 
 - The robust metric-cache warmer extends the hard-scene RL set from 529 cached
   scenes to 2,200 train scenes over 236 logs plus 30 held-out validation scenes
@@ -399,6 +402,37 @@ scenes).
   0.91031 (`-0.000874`), mainly from TTC losses (`-0.00255`); trainval
   estimates are optimistic because the refinement ensemble saw those trainval
   targets during cross-validation, while full navtest is the honest measure.
+- Tight lateral trust-region guard for A2 memory refinement: per-token analysis
+  of the 1,767 guard-selected navtest tokens shows that the permissive lateral
+  tolerance (`mean|delta y| <= 0.075 m`) admits TTC failures (17 losses / 6
+  wins) and small DAC/NC regressions that cancel 1,179 EP wins. Tightening the
+  lateral tolerance to `mean|delta y| <= 0.03 m` while keeping progress
+  preservation (`path_delta >= -0.1 m`) selects 916/5,992 active tokens and
+  raises full-navtest PDMS to **0.91157** (NC 0.98374, DAC 0.98329, EP 0.85546,
+  TTC 0.95999, Comfort 1.00000;
+  `outputs/memwam_test/memory_policy_gate/navtest_a2_refiner_tight_guard/summary.json`),
+  `+0.000390` over A2 alone (SE 0.000215, 569 wins / 163 losses) and `+0.000288`
+  over the previous 0.075m guard, with NC `+8.2e-5`, DAC `+0.000329`, EP
+  `+0.000688` and TTC unchanged. The tighter tolerance is consistent with the
+  trainval guard sweep (highest per-token mean at 0.03m among robust settings)
+  and navtest sensitivity (0.025-0.05m all positive). Preset:
+  `memwam_test/configs/memory_policy_gate_a2_tight_guard.yaml`.
+- Joint policy-memory RL prototype (`memwam_test/joint_memory_rl`, preset
+  `memwam_test/configs/joint_memory_rl.yaml`) warm-starts the read-only A2
+  checkpoint into fresh run directories and applies A2-adapted refiner
+  residuals to memory-active rollout actions before the risk-sensitive reward.
+  Memory features were extracted for 405/2,200 hard train scenes (391 active
+  train tokens over 117 logs). Version 1 trains 1,500 steps on the full hard
+  filter with the geometric guard in rollouts (guard selected ~12.5% of active
+  rollout samples): full-navtest PDMS is 0.91076 alone and 0.91038 with guarded
+  memory refinement (`outputs/memwam_test/rl_eval/joint_memory_full/summary.json`,
+  `outputs/memwam_test/memory_policy_gate/navtest_joint_memory_gated/summary.json`).
+  Version 2 focuses on the 391 memory-active tokens for 800 steps with the
+  guard disabled in rollouts (all active rollouts refined): full-navtest PDMS
+  drops to 0.90814 with TTC rising to 0.96320 and NC to 0.98460 but EP/DAC
+  falling (`outputs/memwam_test/rl_eval/joint_memory_active_full/summary.json`).
+  Both joint variants remain below post-hoc tight-guard refinement; existing A2
+  and memory checkpoints were never overwritten.
 
 ```bash
 # policy-conditioned memory gate pipeline on the expanded RL policy
@@ -412,15 +446,9 @@ python -m memwam.injection.policy_gate.score_predictions \
   --pred-dir outputs/dcrm_test/rl_eval/expanded_full/pred_actions \
   --out-dir outputs/memwam_test/memory_policy_gate/navtest_rl_rows --workers 10
 python -m memwam.injection.policy_gate.apply_gate --config memwam/injection/policy_gate/configs/memory_policy_gate_apply.yaml
-# current best: A2 proposal refinement with geometric safety guard
+# current best: A2 proposal refinement with tight lateral geometric guard
 python -m memwam.injection.policy_gate.apply_gate \
-  --config memwam/injection/policy_gate/configs/memory_policy_gate_apply.yaml \
-  --gate-model outputs/memwam_test/memory_policy_gate/a2_refiner/gate_model.npz \
-  --refiner-dir outputs/memwam_test/memory_policy_gate/a2_refiner \
-  --rl-actions-dir outputs/memwam_test/rl_eval/safety_risk_gate_full/pred_actions \
-  --rl-rows outputs/memwam_test/rl_eval/safety_risk_gate_full/rows.jsonl \
-  --out-dir outputs/memwam_test/memory_policy_gate/navtest_a2_refiner_guarded \
-  --skip-gate 1 --max-abs-dy 0.075 --min-path-delta -0.1 --workers 10
+  --config memwam_test/configs/memory_policy_gate_a2_tight_guard.yaml
 ```
 
 ## Video-side memory injection

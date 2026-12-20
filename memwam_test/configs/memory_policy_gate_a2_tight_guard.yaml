@@ -1,0 +1,15 @@
+# A2 memory refinement with tight lateral trust-region guard (full navtest).
+gate_model: outputs/memwam_test/memory_policy_gate/a2_refiner/gate_model.npz
+features: outputs/evaluation/navtest_action_features.npz
+refiner_dir: outputs/memwam_test/memory_policy_gate/a2_refiner
+rl_actions_dir: outputs/memwam_test/rl_eval/safety_risk_gate_full/pred_actions
+rl_rows: outputs/memwam_test/rl_eval/safety_risk_gate_full/rows.jsonl
+rows: outputs/baseline/navtest_action/rows.jsonl
+out_dir: outputs/memwam_test/memory_policy_gate/navtest_a2_refiner_tight_guard
+skip_gate: 1
+max_abs_dy: 0.03
+min_path_delta: -0.1
+blend: 0.75
+logvar_gate: 1
+logvar_gate_scale: 0.5
+workers: 10
