@@ -13,7 +13,7 @@ if REPO_ROOT not in sys.path:
 from memwam.experiments.config import apply_defaults
 from memwam.paths import NAVSIM_DATA_ROOT, NAVSIM_METRIC_CACHE, SIMWAM_ASSETS, SIMWAM_CHECKPOINT, SIMWAM_ROOT
 from memwam.rl.run_grpo import build_overrides, configure_environment, ensure_metric_cache_index, log
-from memwam_test.rl_safety.reward import SafetyConstrainedPDMReward
+from memwam.rl.safety_reward import SafetyConstrainedPDMReward
 
 
 def main() -> None:

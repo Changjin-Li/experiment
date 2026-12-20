@@ -254,11 +254,12 @@ heading `0.01179 -> 0.01172`; full summary in
 
 ## Action RL (`memwam/rl`) and learned memory filtering (`memwam_test`)
 
-The current best policy is the expanded hard-scene action-expert FlowGRPO LoRA
-pipeline implemented in `memwam/rl` (presets in `memwam/rl/configs`); learned
-prior-quality filtering and cross-policy memory experiments remain in
-`memwam_test/memory_retrieval`. All reported test metrics use the complete
-`navtest` split (12,146 scenes).
+The current best policy is the risk-sensitive multiplicative safety-gated
+FlowGRPO LoRA pipeline implemented in `memwam/rl` (presets in
+`memwam/rl/configs`), warm-started from the expanded hard-scene RL checkpoint;
+learned prior-quality filtering and policy-conditioned memory experiments
+remain in `memwam_test/memory_retrieval` and `memwam_test/memory_policy_gate`.
+All reported test metrics use the complete `navtest` split (12,146 scenes).
 
 - The robust metric-cache warmer extends the hard-scene RL set from 529 cached
   scenes to 2,200 train scenes over 236 logs plus 30 held-out validation scenes
@@ -306,8 +307,25 @@ prior-quality filtering and cross-policy memory experiments remain in
   The refiner residual learned from IL proposals does not transfer across the
   RL-induced policy shift; memory injection needs joint policy-memory training
   or policy-conditioned reliability gating rather than post-hoc residual reuse.
-- Risk-sensitive Lagrangian safety constraint (`memwam_test/rl_safety`, preset
-  `memwam_test/configs/rl_safety_lagrangian.yaml`) wraps the PDM reward as
+- Risk-sensitive multiplicative safety-gate GRPO (`memwam/rl/safety_reward.py`
+  and `memwam/rl/run_grpo_safety.py`, preset
+  `memwam/rl/configs/rl_grpo_safety_riskgate.yaml`) shapes the PDM reward as
+  `raw * exp(-lambda * cost)` with the same risk cost and online dual ascent
+  (`lambda` 0..1.5, lr 0.25, budget 85% of initial rollout cost). Continuing
+  the expanded RL policy for 1,500 steps (lr 3e-5, KL beta 20, seed 46)
+  saturates `lambda` at 1.5 with `cost_ema` 0.259 near the 0.251 budget.
+  Full-navtest PDMS rises to **0.91118** (NC 0.98366, DAC 0.98296, EP 0.85477,
+  TTC 0.95999, Comfort 1.00000;
+  `outputs/memwam_test/rl_eval/safety_risk_gate_full/summary.json`), `+0.00803`
+  over the expanded RL policy (SE 0.00106, 4,926 wins / 2,737 losses) and
+  `+0.01070` over baseline (SE 0.00124, 6,785 wins / 1,413 losses), with NC,
+  DAC, EP and TTC all improving. Because the multiplicative tilt keeps rewards
+  in `[0, raw]`, it suppresses risky high-reward trajectories (mostly TTC
+  failures) without the large negative offsets that destabilized the additive
+  variant. This is the current best action policy; its checkpoint is
+  `outputs/memwam_test/rl_runs/safety_risk_gate/checkpoints/weights/step_001500.pt`.
+- Risk-sensitive Lagrangian safety constraint (`memwam/rl/safety_reward.py`
+  additive mode, preset `memwam/rl/configs/rl_grpo_safety_lagrangian.yaml`) wraps the PDM reward as
   `raw - lambda * cost` with `cost = (1 - NC) + (1 - DAC) + (1 - TTC)`, a
   budget equal to 85% of the initial rollout cost and dual ascent on `lambda`
   (0..3, lr 0.5). Refining the expanded RL policy for 2,000 steps (lr 5e-5, KL
@@ -332,6 +350,13 @@ prior-quality filtering and cross-policy memory experiments remain in
   `+0.000132` over the RL policy (paired 334 wins / 51 losses, SE 8.1e-5) and
   `+0.002803` over baseline. Policy-conditioned reliability gating transfers
   memory residuals to the RL policy, though the full-split gain is small.
+  A threshold diagnostic confirms the coverage trade-off: `-0.08` (862 tokens)
+  also reaches 0.90328 (`+0.000135`) with EP/TTC gains, whereas `-0.04` (1,624
+  tokens) drops to 0.90309 (`-0.000056`) with NC/DAC/TTC losses.
+  Reusing this gate (trained on expanded RL proposals) on the newer
+  risk-gated policy does not transfer: full-navtest PDMS drops from 0.91118 to
+  0.91105 (`-0.000133`, SE `0.000109`; `outputs/memwam_test/memory_policy_gate/navtest_a2_gated/summary.json`),
+  again showing that memory gating must follow the current policy distribution.
 
 ```bash
 # policy-conditioned memory gate pipeline on the expanded RL policy
