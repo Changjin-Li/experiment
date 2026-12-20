@@ -143,6 +143,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--split", default="navtest", choices=("navtest", "navtrain"))
+    parser.add_argument("--skip-score", type=int, default=0)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -397,6 +398,9 @@ def main() -> None:
                 f"elapsed={elapsed:.0f}s build={t_build:.0f}s "
                 f"model={t_model:.0f}s save={t_save:.0f}s"
             )
+    if bool(args.skip_score):
+        log(f"skip scoring; predictions written to {pred_dir}")
+        return
     # score written predictions against metric caches
     token_log = {token: str(rows[token]["log"]) for token in selected}
 

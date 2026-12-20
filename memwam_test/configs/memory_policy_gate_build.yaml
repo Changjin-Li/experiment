@@ -1,0 +1,8 @@
+# Build trainval policy-conditioned gate data from RL proposals and memory residuals.
+features: outputs/injection/action_refiner/trainval_features_high.npz
+refiner_dir: outputs/injection/action_refiner
+rl_actions_dir: outputs/memwam_test/memory_policy_gate/trainval_rl_eval/pred_actions
+out_dir: outputs/memwam_test/memory_policy_gate
+blend: 0.75
+logvar_gate: 1
+logvar_gate_scale: 0.5

@@ -1,0 +1,12 @@
+# Apply the learned policy-conditioned memory gate on the complete navtest split.
+gate_model: outputs/memwam_test/memory_policy_gate/gate_model.npz
+features: outputs/evaluation/navtest_action_features.npz
+refiner_dir: outputs/injection/action_refiner
+rl_actions_dir: outputs/dcrm_test/rl_eval/expanded_full/pred_actions
+rl_rows: outputs/memwam_test/memory_policy_gate/navtest_rl_rows/rows.jsonl
+rows: outputs/baseline/navtest_action/rows.jsonl
+out_dir: outputs/memwam_test/memory_policy_gate/navtest_gated
+blend: 0.75
+logvar_gate: 1
+logvar_gate_scale: 0.5
+workers: 10

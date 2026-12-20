@@ -306,6 +306,46 @@ prior-quality filtering and cross-policy memory experiments remain in
   The refiner residual learned from IL proposals does not transfer across the
   RL-induced policy shift; memory injection needs joint policy-memory training
   or policy-conditioned reliability gating rather than post-hoc residual reuse.
+- Risk-sensitive Lagrangian safety constraint (`memwam_test/rl_safety`, preset
+  `memwam_test/configs/rl_safety_lagrangian.yaml`) wraps the PDM reward as
+  `raw - lambda * cost` with `cost = (1 - NC) + (1 - DAC) + (1 - TTC)`, a
+  budget equal to 85% of the initial rollout cost and dual ascent on `lambda`
+  (0..3, lr 0.5). Refining the expanded RL policy for 2,000 steps (lr 5e-5, KL
+  beta 20) gives `lambda` ~1.27 and `cost_ema` 0.231 below the 0.249 budget,
+  but full-navtest PDMS drops to **0.88381** (NC 0.98045, DAC 0.95768, EP
+  0.83217, TTC 0.95340, Comfort 0.99918;
+  `outputs/memwam_test/rl_eval/safety_lagrangian_full/summary.json`),
+  `-0.01934` below the RL policy. Large additive negative cost offsets distort
+  group-relative advantages even when the cost constraint is satisfied.
+- Policy-conditioned memory residual gating (`memwam_test/memory_policy_gate`)
+  re-learns the gate on the RL policy's own proposals. On 3,665 memory-active
+  trainval tokens over 861 logs from the expanded RL checkpoint, the frozen
+  five-fold refiner improves ADE (0.68797 -> 0.66583, mean delta -0.02214,
+  54.2% improved). A 135-dim MLP predicts per-token delta ADE from prior
+  quality/weights, RL-vs-prior trajectory divergence, refiner delta and
+  uncertainty `log_var`, reaching 0.451 log-held-out validation correlation;
+  validation selects threshold `-0.12` at 5.91% coverage (mean delta ADE
+  -0.1448, 77.3% improved). Applied to the expanded RL navtest proposals, 505
+  of 5,992 memory-active tokens are residual-refined and full-navtest PDMS is
+  **0.90328** (NC 0.98160, DAC 0.97868, EP 0.84954, TTC 0.95282, Comfort
+  1.00000; `outputs/memwam_test/memory_policy_gate/navtest_gated/summary.json`),
+  `+0.000132` over the RL policy (paired 334 wins / 51 losses, SE 8.1e-5) and
+  `+0.002803` over baseline. Policy-conditioned reliability gating transfers
+  memory residuals to the RL policy, though the full-split gain is small.
+
+```bash
+# policy-conditioned memory gate pipeline on the expanded RL policy
+python -m memwam.rl.eval_subset --rows outputs/memwam_test/memory_policy_gate/trainval_rows_subset.jsonl \
+  --split navtrain --out outputs/memwam_test/memory_policy_gate/trainval_rl_eval \
+  --checkpoint outputs/dcrm_test/rl_runs/expanded_pdm5_cont/checkpoints/weights/step_002000.pt \
+  --skip-score 1 --batch-size 8 --workers 10
+python -m memwam_test.memory_policy_gate.build_dataset --config memwam_test/configs/memory_policy_gate_build.yaml
+python -m memwam_test.memory_policy_gate.train_gate --config memwam_test/configs/memory_policy_gate_train.yaml
+python -m memwam_test.memory_policy_gate.score_predictions \
+  --pred-dir outputs/dcrm_test/rl_eval/expanded_full/pred_actions \
+  --out-dir outputs/memwam_test/memory_policy_gate/navtest_rl_rows --workers 10
+python -m memwam_test.memory_policy_gate.apply_gate --config memwam_test/configs/memory_policy_gate_apply.yaml
+```
 
 ## Video-side memory injection
 
