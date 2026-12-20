@@ -357,6 +357,15 @@ All reported test metrics use the complete `navtest` split (12,146 scenes).
   risk-gated policy does not transfer: full-navtest PDMS drops from 0.91118 to
   0.91105 (`-0.000133`, SE `0.000109`; `outputs/memwam_test/memory_policy_gate/navtest_a2_gated/summary.json`),
   again showing that memory gating must follow the current policy distribution.
+  Retraining the gate on 3,665 A2 trainval proposals removes the negative
+  transfer but adds no gain: the frozen refiner degrades average ADE on A2
+  proposals (0.90550 -> 0.91475, 45.4% improved), the relearned gate selects
+  367/5,992 navtest tokens (validation corr 0.739, threshold `-0.12`, 5.38%
+  coverage, mean delta ADE `-0.195`), and full-navtest PDMS is 0.91117
+  (`-9e-6` vs A2 alone, SE `1.1e-4`;
+  `outputs/memwam_test/memory_policy_gate/navtest_a2_relearn_gated/summary.json`).
+  The risk-gated RL policy already resolves most TTC-risk behavior, leaving no
+  headroom for frozen memory residual injection.
 
 ```bash
 # policy-conditioned memory gate pipeline on the expanded RL policy
