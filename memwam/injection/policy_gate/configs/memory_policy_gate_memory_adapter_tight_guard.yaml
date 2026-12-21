@@ -1,0 +1,15 @@
+# Memory-token-adapter policy with A2-adapted refiner and tight lateral guard.
+gate_model: outputs/memwam/memory_policy_gate/a2_refiner/gate_model.npz
+features: outputs/evaluation/navtest_action_features.npz
+refiner_dir: outputs/memwam/memory_policy_gate/a2_refiner
+rl_actions_dir: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large/pred_actions
+rl_rows: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large/rows.jsonl
+rows: outputs/baseline/navtest_action/rows.jsonl
+out_dir: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large/refiner_tight_guard
+skip_gate: 1
+max_abs_dy: 0.03
+min_path_delta: -0.1
+blend: 0.75
+logvar_gate: 1
+logvar_gate_scale: 0.5
+workers: 10

@@ -1,4 +1,4 @@
-"""Memory token adapter prototype for action-expert FlowGRPO."""
+"""Memory token adapter for action-expert FlowGRPO."""
 
 from .adapter import (
     MemoryAdapterRuntime,

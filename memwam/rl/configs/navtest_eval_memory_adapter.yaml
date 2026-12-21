@@ -1,6 +1,6 @@
-# Full navtest evaluation for the memory-token-adapter policy.
-checkpoint: outputs/memwam/memory_token_adapter/rl_runs/joint_adapter/checkpoints/weights/step_001500.pt
-out: outputs/memwam/memory_token_adapter/navtest_eval
+# Full navtest evaluation for the adapter-only frozen-LoRA memory policy.
+checkpoint: outputs/memwam/memory_token_adapter/rl_runs/frozen_lora_memory_prior_large/checkpoints/weights/step_001500.pt
+out: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large
 rows: outputs/baseline/navtest_action/rows.jsonl
 features: outputs/evaluation/navtest_action_features.npz
 data_root: /opt/data/private/navsim_workspace/dataset
@@ -18,7 +18,11 @@ batch_size: 8
 split: navtest
 skip_score: 0
 adapter_feature_dim: 7055
-adapter_tokens: 4
-adapter_bottleneck: 256
-adapter_attn_heads: 8
+adapter_tokens: 16
+adapter_prior_horizon: 8
+adapter_encoder_hidden: 1024
+adapter_encoder_blocks: 3
+adapter_token_blocks: 3
+adapter_attn_heads: 16
 adapter_attn_head_dim: 64
+adapter_max_residual: 0.0005

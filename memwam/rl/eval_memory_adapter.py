@@ -32,7 +32,7 @@ from memwam.rl.eval_subset import (
     _write_filter,
     log,
 )
-from memwam_test.memory_token_adapter.adapter import (
+from memwam.injection.memory_token_adapter.adapter import (
     MemoryTokenAdapter,
     attach_memory_adapter,
     load_memory_bank,
@@ -43,7 +43,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
-    parser.add_argument("--out", default="outputs/memwam/memory_token_adapter/navtest_eval")
+    parser.add_argument("--out", default="outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large")
     parser.add_argument("--rows", default="outputs/baseline/navtest_action/rows.jsonl")
     parser.add_argument(
         "--features", default="outputs/evaluation/navtest_action_features.npz"
@@ -63,10 +63,15 @@ def main() -> None:
     parser.add_argument("--split", default="navtest", choices=("navtest", "navtrain"))
     parser.add_argument("--skip-score", type=int, default=0)
     parser.add_argument("--adapter-feature-dim", type=int, default=7055)
-    parser.add_argument("--adapter-tokens", type=int, default=4)
-    parser.add_argument("--adapter-bottleneck", type=int, default=256)
-    parser.add_argument("--adapter-attn-heads", type=int, default=8)
+    parser.add_argument("--adapter-tokens", type=int, default=16)
+    parser.add_argument("--adapter-prior-horizon", type=int, default=8)
+    parser.add_argument("--adapter-encoder-hidden", type=int, default=1024)
+    parser.add_argument("--adapter-encoder-blocks", type=int, default=3)
+    parser.add_argument("--adapter-token-blocks", type=int, default=3)
+    parser.add_argument("--adapter-attn-heads", type=int, default=16)
     parser.add_argument("--adapter-attn-head-dim", type=int, default=64)
+    parser.add_argument("--adapter-max-residual", type=float, default=0.0005)
+    parser.add_argument("--residual-bound-override", type=float, default=-1.0)
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -148,10 +153,14 @@ def main() -> None:
             num_layers=len(model.action_expert.blocks),
             feature_dim=int(args.adapter_feature_dim),
             num_tokens=int(args.adapter_tokens),
-            bottleneck=int(args.adapter_bottleneck),
+            prior_max_horizon=int(args.adapter_prior_horizon),
+            encoder_hidden=int(args.adapter_encoder_hidden),
+            encoder_blocks=int(args.adapter_encoder_blocks),
+            token_blocks=int(args.adapter_token_blocks),
             attn_heads=int(args.adapter_attn_heads),
             attn_head_dim=int(args.adapter_attn_head_dim),
-        ).to(device=model_device, dtype=model_dtype)
+            max_residual=float(args.adapter_max_residual),
+        ).to(device=model_device)
         adapter.feature_mean.data = adapter.feature_mean.data.float()
         adapter.feature_std.data = adapter.feature_std.data.float()
         runtime = attach_memory_adapter(
@@ -164,9 +173,17 @@ def main() -> None:
         eval_module._load_model_checkpoint(model, str(cfg.ckpt))
         model = model.to(model_device).eval()
         adapter.eval()
+        if float(args.residual_bound_override) > 0.0:
+            adapter.max_residual = float(args.residual_bound_override)
         log(
-            "adapter loaded lora_o_absmax=%.6g"
-            % float(adapter.lora_o.weight.float().abs().max().item())
+            "adapter loaded layer_o_absmax=%.6g residual_bound=%.6g"
+            % (
+                max(
+                    float(layer.o_proj.weight.float().abs().max().item())
+                    for layer in adapter.layers
+                ),
+                float(adapter.max_residual),
+            )
         )
         dataset = eval_module._build_eval_dataset(cfg)
         log(

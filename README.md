@@ -12,13 +12,18 @@ built on a frozen SimWAM model and the NAVSIM dataset utilities:
 - uncertainty-aware spectral memory injection for video generation;
 - action-expert FlowGRPO LoRA reinforcement learning on hard trainval scenes,
   including the risk-sensitive multiplicative safety-gate reward (`A2`);
+- action-expert memory-token adapter with frozen LoRA, bounded per-layer
+  cross-attention and horizon memory-prior tokens, trained on memory-active
+  scenes;
 - policy-conditioned memory refinement and a tight lateral trust-region guard
-  used on top of the A2 policy.
+  used on top of the action policy.
 
-The current optimal framework lives in `memwam/`. Action RL and policy-gate
-artifacts use the unified latest `outputs/memwam` namespace; legacy experiment
-directories and the failed joint policy-memory RL prototype were removed during
-cleanup.
+The current optimal framework lives in `memwam/`. The full-navtest best pipeline
+is the frozen-LoRA memory-token adapter followed by A2-adapted memory
+refinement with the tight lateral guard (PDMS **0.91173**). Action RL,
+memory-token-adapter and policy-gate artifacts use the unified latest
+`outputs/memwam` namespace; legacy experiment directories and the failed joint
+policy-memory RL prototype were removed during cleanup.
 
 ## Repository layout
 
@@ -31,16 +36,20 @@ memwam/                      # installable package (current optimal framework)
   host/                    # frozen SimWAM host wrapper
   memory/                  # route-memory build, retrieval, encoding and structure
   memory3d/                # VGGT reconstruction, 3D consensus and multi-visit fusion
-  injection/               # action-memory prior/refiner and policy-gate refinement
+  injection/               # action-memory prior/refiner, memory-token adapter and policy gate
+    memory_token_adapter/  # bounded action-expert memory-token adapter and GRPO trainer hooks
     policy_gate/           # A2-adapted memory refinement, gating and geometric guard
       configs/             # policy-gate presets (build, train, apply, tight guard)
   rl/                      # action-expert FlowGRPO LoRA RL pipeline
-    configs/               # hard-scene preparation, cache warming, RL presets
+    run_grpo_safety.py     # risk-sensitive A2 safety-gate launcher
+    run_grpo_memory_adapter.py  # frozen-LoRA memory-token-adapter launcher
+    eval_subset.py         # base/action checkpoint full-navtest evaluator
+    eval_memory_adapter.py # memory-token-adapter full-navtest evaluator
+    configs/               # hard-scene preparation, cache warming, RL and adapter/eval presets
     patches/               # optional SimWAM trainer patch for ablation runs
-memwam_test/               # experimental prototypes (not current best)
-  configs/                 # legacy presets and memory-token-adapter RL/eval configs
+memwam_test/               # retained legacy retrieval prototypes (not current best)
+  configs/                 # legacy prototype presets
   memory_retrieval/        # dense spatial retrieval, ranker filtering and policy residual tools
-  memory_token_adapter/    # action-expert memory-token adapter hooks, trainer and evaluation
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points
 configs/                   # YAML presets
@@ -79,14 +88,17 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
 
 - `outputs/` is git-ignored; indexes and evaluation outputs belong there or on
   the data disk, not in the repository.
-- Action RL and policy-gate artifacts use the latest `outputs/memwam` namespace
-  (`rl_data_expanded`, `rl_runs`, `rl_eval`, `memory_policy_gate`); legacy
-  experiment prefixes were removed. Retained artifacts correspond to the
-  current-best pipeline: expanded-RL warm-start checkpoint and hard-scene
-  filter, A2 run, A2-adapted refiner, A2 navtest proposals and the tight-guard
-  summary.
+- Action RL, memory-token-adapter and policy-gate artifacts use the latest
+  `outputs/memwam` namespace (`rl_data_expanded`, `rl_runs`, `rl_eval`,
+  `memory_policy_gate`, `memory_token_adapter`); legacy experiment prefixes
+  were removed. Retained artifacts correspond to the current-best pipeline:
+  expanded-RL warm-start checkpoint and hard-scene filter, A2 run,
+  A2-adapted refiner, memory-token-adapter data/checkpoint/eval and the
+  tight-guard result.
 - Canonical locations:
   - action RL data/runs/eval and policy-gate artifacts: `outputs/memwam/`
+  - current-best memory-token-adapter data/run/eval/guard artifacts:
+    `outputs/memwam/memory_token_adapter/`
   - behavior-aware route-memory bank: `outputs/memory/trainval_layered`
   - unified static-scene SSM memory root:
     `outputs/memory/trainval_3d_ssm_unified`
@@ -216,12 +228,18 @@ python scripts/score_official_pdm.py \
 
 ## Current-best action RL and memory refinement
 
-The current optimal pipeline is the `A2` risk-sensitive multiplicative
-safety-gate FlowGRPO LoRA policy (`memwam/rl/safety_reward.py`,
+The consolidated optimal pipeline starts from the `A2` risk-sensitive
+multiplicative safety-gate FlowGRPO LoRA checkpoint (`memwam/rl/safety_reward.py`,
 `memwam/rl/run_grpo_safety.py`, preset
-`memwam/rl/configs/rl_grpo_safety_riskgate.yaml`) followed by A2-adapted memory
-refinement with a tight lateral trust-region guard
-(`memwam/injection/policy_gate/configs/memory_policy_gate_a2_tight_guard.yaml`).
+`memwam/rl/configs/rl_grpo_safety_riskgate.yaml`), trains a frozen-LoRA bounded
+prior-aware action-expert memory-token adapter on memory-active scenes
+(`memwam/injection/memory_token_adapter/adapter.py`,
+`memwam/rl/run_grpo_memory_adapter.py`, preset
+`memwam/rl/configs/rl_grpo_memory_adapter.yaml`), and applies A2-adapted memory
+refinement with the tight lateral trust-region guard
+(`memwam/injection/policy_gate/configs/memory_policy_gate_memory_adapter_tight_guard.yaml`).
+This reaches the current full-navtest best PDMS **0.91173** on all 12,146
+scenes; `A2 + A2-adapted refiner tight guard` remains the fallback at `0.91157`.
 
 - `A2` shapes the PDM reward as `raw * exp(-lambda * cost)` with
   `cost = (1 - NC) + (1 - DAC) + (1 - TTC)` and an online dual-ascent metric
@@ -241,39 +259,47 @@ refinement with a tight lateral trust-region guard
 | Reliability-stratified five-fold refiner | 0.9023 | - | - | - | - | - |
 | Expanded hard-scene RL | 0.90315 | 0.98156 | 0.97868 | 0.84935 | 0.95274 | 1.00000 |
 | A2 risk-sensitive safety-gate RL | 0.91118 | 0.98366 | 0.98296 | 0.85477 | 0.95999 | 1.00000 |
-| A2 + tight-lateral-guard memory refinement | **0.91157** | 0.98374 | 0.98329 | 0.85546 | 0.95999 | 1.00000 |
+| A2 + tight-lateral-guard memory refinement | 0.91157 | 0.98374 | 0.98329 | 0.85546 | 0.95999 | 1.00000 |
+| Frozen-LoRA bounded prior-aware memory-token adapter | 0.91142 | 0.98374 | 0.98329 | 0.85510 | 0.95982 | 1.00000 |
+| Memory-token adapter + tight-lateral-guard memory refinement | **0.91173** | 0.98382 | 0.98345 | 0.85568 | 0.95990 | 1.00000 |
 
 ```bash
-# risk-sensitive A2 action RL
+# risk-sensitive A2 action RL (prerequisite checkpoint)
 python -m memwam.rl.run_grpo_safety \
   --config memwam/rl/configs/rl_grpo_safety_riskgate.yaml
-# full navtest evaluation of an action checkpoint
-python -m memwam.rl.eval_subset \
-  --checkpoint <checkpoint.pt> \
-  --out outputs/evaluation/rl_navtest \
-  --limit 0 --batch-size 8 --workers 10 --num-inference-steps 20
+# frozen-LoRA memory-token adapter training on memory-active scenes
+python -m memwam.rl.run_grpo_memory_adapter \
+  --config memwam/rl/configs/rl_grpo_memory_adapter.yaml
+# full navtest evaluation of the memory-token-adapter checkpoint
+python -m memwam.rl.eval_memory_adapter \
+  --config memwam/rl/configs/navtest_eval_memory_adapter.yaml
 # current-best memory refinement with tight lateral trust-region guard
 python -m memwam.injection.policy_gate.apply_gate \
-  --config memwam/injection/policy_gate/configs/memory_policy_gate_a2_tight_guard.yaml
+  --config memwam/injection/policy_gate/configs/memory_policy_gate_memory_adapter_tight_guard.yaml
 ```
 
-### Experimental action-expert memory-token adapter (negative)
+### Action-expert memory-token adapter
 
-`memwam_test/memory_token_adapter` prototypes a more tightly coupled memory
-injection: a memory feature encoder produces four memory tokens that enter
-every action DiT block through a residual side cross-attention branch
-(zero-initialized output projection for exact identity at start), and the
-adapter is optimized jointly with action LoRA by the A2 safety-gate FlowGRPO
-objective. On a 3,542-token filter (2,200 hard scenes plus 1,443 memory-active
-tokens from the same logs), training from the A2 checkpoint for 1,500 steps
-gave full-navtest PDMS **0.87185** vs A2 **0.91118** (delta `-0.03933`,
-SE `0.00196`). Memory-inactive scenes were unchanged/slightly better
-(`0.91504` vs `0.91341`), while memory-active scenes dropped to `0.82748`
-(`-0.08140` vs A2), with damage increasing with memory quality. The
-unconstrained side residual accumulates over 30 action blocks and overfits the
-limited memory-active rollout scenes; this prototype is not merged and the
-current best remains `0.91157`. Artifacts are under
-`outputs/memwam/memory_token_adapter`.
+`memwam/injection/memory_token_adapter` implements the consolidated
+memory-token adapter: global scene memory features and horizon-aligned memory
+action prior tokens are encoded into contextual tokens and enter every action
+DiT block through a per-layer bounded residual cross-attention branch. An
+initial shared-layer unbounded adapter degraded memory-active scenes severely
+(`0.87185` full-navtest PDMS vs A2 `0.91118`). The consolidated adapter keeps
+its 181.7M parameters in float32 so tiny FlowGRPO updates are not rounded away,
+uses 16 global plus 8 horizon tokens, three encoder/token blocks, 16-head
+per-layer cross-attention, and `max_residual=0.0005`. Frozen-LoRA training on
+2,955 valid memory-active scenes for 1,500 steps reaches full-navtest PDMS
+**0.91142** vs A2 **0.91118** (`+0.000239`, SE `0.000251`; memory-inactive
+scenes exactly equal A2, memory-active `+0.000484`, SE `0.000509`). Joint
+LoRA + adapter training reaches only `0.91094`; a larger residual bound also
+degrades results. Combining this adapter with the validated A2-adapted refiner
+and tight lateral guard (917 selected tokens) reaches PDMS **0.91173**, which
+is `+0.000165` (SE `0.000260`) above the previous `0.91157` best point. A
+follow-up quality-polynomial gate plus action-space-aligned prior residual
+reduced full-navtest PDMS to `0.91111`, so that branch was discarded; the
+consolidated code/configs implement the `0.91173` best adapter. Artifacts are
+under `outputs/memwam/memory_token_adapter`.
 
 ## Video-side memory injection
 

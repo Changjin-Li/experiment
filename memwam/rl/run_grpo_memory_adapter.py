@@ -30,7 +30,7 @@ from memwam.rl.run_grpo import (
     log,
 )
 from memwam.rl.safety_reward import SafetyConstrainedPDMReward
-from memwam_test.memory_token_adapter.adapter import (
+from memwam.injection.memory_token_adapter.adapter import (
     MemoryTokenAdapter,
     attach_memory_adapter,
     load_memory_bank,
@@ -43,14 +43,17 @@ def build_adapter(args, model) -> MemoryTokenAdapter:
         num_layers=len(model.action_expert.blocks),
         feature_dim=int(args.adapter_feature_dim),
         num_tokens=int(args.adapter_tokens),
-        bottleneck=int(args.adapter_bottleneck),
+        prior_max_horizon=int(args.adapter_prior_horizon),
+        encoder_hidden=int(args.adapter_encoder_hidden),
+        encoder_blocks=int(args.adapter_encoder_blocks),
+        token_blocks=int(args.adapter_token_blocks),
         attn_heads=int(args.adapter_attn_heads),
         attn_head_dim=int(args.adapter_attn_head_dim),
         dropout=float(args.adapter_dropout),
+        max_residual=float(args.adapter_max_residual),
     )
     device = next(model.action_expert.parameters()).device
-    dtype = model.torch_dtype
-    adapter = adapter.to(device=device, dtype=dtype)
+    adapter = adapter.to(device=device)
     if args.refiner_stats and os.path.isfile(args.refiner_stats):
         payload = torch.load(args.refiner_stats, map_location="cpu")
         state = payload.get("state_dict", payload) if isinstance(payload, dict) else {}
@@ -80,11 +83,17 @@ def main() -> None:
     parser.add_argument("--memory-features", default="")
     parser.add_argument("--refiner-stats", default="")
     parser.add_argument("--adapter-feature-dim", type=int, default=7055)
-    parser.add_argument("--adapter-tokens", type=int, default=4)
-    parser.add_argument("--adapter-bottleneck", type=int, default=256)
-    parser.add_argument("--adapter-attn-heads", type=int, default=8)
+    parser.add_argument("--adapter-tokens", type=int, default=16)
+    parser.add_argument("--adapter-prior-horizon", type=int, default=8)
+    parser.add_argument("--adapter-encoder-hidden", type=int, default=1024)
+    parser.add_argument("--adapter-encoder-blocks", type=int, default=3)
+    parser.add_argument("--adapter-token-blocks", type=int, default=3)
+    parser.add_argument("--adapter-attn-heads", type=int, default=16)
     parser.add_argument("--adapter-attn-head-dim", type=int, default=64)
     parser.add_argument("--adapter-dropout", type=float, default=0.0)
+    parser.add_argument("--adapter-max-residual", type=float, default=0.0005)
+    parser.add_argument("--memory-residual-penalty-weight", type=float, default=1.0)
+    parser.add_argument("--freeze-lora-adapter-only", type=int, default=1)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--seed", type=int, default=42)
@@ -159,7 +168,7 @@ def main() -> None:
     import simwam.runtime_grpo as runtime_grpo
     from simwam.models.wan22.simwam_grpo import SimWAMGRPO
     from simwam.utils.config_resolvers import register_default_resolvers
-    from memwam_test.memory_token_adapter.trainer import MemoryAdapterGRPOTrainer
+    from memwam.injection.memory_token_adapter.trainer import MemoryAdapterGRPOTrainer
 
     register_default_resolvers()
     os.makedirs(args.out, exist_ok=True)
@@ -182,6 +191,8 @@ def main() -> None:
 
     def configure_grpo_with_memory(self, grpo_cfg):
         original_configure(self, grpo_cfg)
+        self._memory_freeze_lora_only = bool(args.freeze_lora_adapter_only)
+        self._memory_residual_penalty_weight = float(args.memory_residual_penalty_weight)
         adapter = build_adapter(args, self)
         runtime = attach_memory_adapter(
             self,
@@ -190,7 +201,7 @@ def main() -> None:
             enable_training_hooks=True,
             enable_eval_hooks=False,
         )
-        trainable_lora = sum(
+        lora_params = sum(
             parameter.numel()
             for name, parameter in self.action_expert.named_parameters()
             if parameter.requires_grad and "lora_memory_adapter" not in name
@@ -198,7 +209,11 @@ def main() -> None:
         adapter_params = sum(parameter.numel() for parameter in adapter.parameters())
         log(
             "memory adapter attached: "
-            f"adapter_params={adapter_params} lora_params={trainable_lora} "
+            f"adapter_params={adapter_params} lora_params={lora_params} "
+            f"adapter_dtype={next(adapter.parameters()).dtype} "
+            f"freeze_lora={bool(args.freeze_lora_adapter_only)} "
+            f"residual_bound={float(args.adapter_max_residual)} "
+            f"residual_penalty_weight={float(args.memory_residual_penalty_weight)} "
             f"bank_tokens={len(runtime.memory_bank['tokens'])}"
         )
 
