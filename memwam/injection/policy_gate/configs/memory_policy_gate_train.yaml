@@ -1,6 +1,6 @@
 # Train the policy-conditioned memory residual gate with log-held-out validation.
-dataset: outputs/memwam_test/memory_policy_gate/gate_dataset.npz
-out_dir: outputs/memwam_test/memory_policy_gate
+dataset: outputs/memwam/memory_policy_gate/gate_dataset.npz
+out_dir: outputs/memwam/memory_policy_gate
 val_fraction: 0.2
 min_coverage: 0.05
 seed: 0

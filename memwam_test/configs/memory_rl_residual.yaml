@@ -1,10 +1,10 @@
 # Cross-policy memory residual adaptation of the expanded RL policy on full navtest.
 features: outputs/evaluation/navtest_action_features.npz
 action_refiner: outputs/injection/action_refiner
-policy_actions: outputs/dcrm_test/rl_eval/expanded_full/pred_actions
+policy_actions: outputs/memwam/rl_eval/expanded_full/pred_actions
 rows: outputs/baseline/navtest_action/rows.jsonl
-policy_summary: outputs/dcrm_test/rl_eval/expanded_full/summary.json
-out: outputs/dcrm_test/memory_on_rl/full_navtest
+policy_summary: outputs/memwam/rl_eval/expanded_full/summary.json
+out: outputs/memwam/memory_on_rl/full_navtest
 workers: 10
 limit: 0
 blend: 0.75

@@ -1,7 +1,7 @@
 # Train a safety-constrained memory refiner on A2 trainval proposals.
-cache: outputs/memwam_test/memory_policy_gate/a2_refiner/trainval_features_high.npz
-baseline_actions: outputs/memwam_test/memory_policy_gate/a2_trainval_rl_eval/pred_actions
-out_dir: outputs/memwam_test/memory_policy_gate/a2_safe_refiner
+cache: outputs/memwam/memory_policy_gate/a2_refiner/trainval_features_high.npz
+baseline_actions: outputs/memwam/memory_policy_gate/a2_trainval_rl_eval/pred_actions
+out_dir: outputs/memwam/memory_policy_gate/a2_safe_refiner
 cv_folds: 5
 epochs: 30
 hidden: 256

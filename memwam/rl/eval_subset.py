@@ -128,7 +128,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
-    parser.add_argument("--out", default="outputs/dcrm_test/rl_eval/base_subset")
+    parser.add_argument("--out", default="outputs/memwam/rl_eval/base_subset")
     parser.add_argument("--rows", default="outputs/baseline/navtest_action/rows.jsonl")
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
     parser.add_argument("--simwam-root", default=SIMWAM_ROOT)

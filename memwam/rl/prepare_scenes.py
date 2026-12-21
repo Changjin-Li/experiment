@@ -210,7 +210,7 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
     parser.add_argument("--hard-filter", default=HARD_FILTER_DEFAULT)
-    parser.add_argument("--out-dir", default="outputs/dcrm_test/rl_data")
+    parser.add_argument("--out-dir", default="outputs/memwam/rl_data")
     parser.add_argument("--num-scenes", type=int, default=128)
     parser.add_argument("--max-per-log", type=int, default=4)
     parser.add_argument("--max-logs", type=int, default=0)

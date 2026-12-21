@@ -275,9 +275,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
     parser.add_argument(
-        "--token-map", default="outputs/dcrm_test/rl_data/token_log_map.json"
+        "--token-map", default="outputs/memwam/rl_data/token_log_map.json"
     )
-    parser.add_argument("--out-dir", default="outputs/dcrm_test/rl_data_expanded")
+    parser.add_argument("--out-dir", default="outputs/memwam/rl_data_expanded")
     parser.add_argument("--num-train", type=int, default=2200)
     parser.add_argument("--num-warm", type=int, default=1800)
     parser.add_argument("--max-per-log", type=int, default=35)

@@ -63,17 +63,17 @@ def main() -> None:
     )
     parser.add_argument(
         "--policy-actions",
-        default="outputs/dcrm_test/rl_eval/expanded_full/pred_actions",
+        default="outputs/memwam/rl_eval/expanded_full/pred_actions",
     )
     parser.add_argument(
         "--rows", default="outputs/baseline/navtest_action/rows.jsonl"
     )
     parser.add_argument(
         "--policy-summary",
-        default="outputs/dcrm_test/rl_eval/expanded_full/summary.json",
+        default="outputs/memwam/rl_eval/expanded_full/summary.json",
     )
     parser.add_argument(
-        "--out", default="outputs/dcrm_test/memory_on_rl/full_navtest"
+        "--out", default="outputs/memwam/memory_on_rl/full_navtest"
     )
     parser.add_argument("--data-root", default="/opt/data/private/navsim_workspace/dataset")
     parser.add_argument("--workers", type=int, default=10)

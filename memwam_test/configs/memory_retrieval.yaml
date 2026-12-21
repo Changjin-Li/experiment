@@ -3,7 +3,7 @@ memory: outputs/memory/trainval_3d_ssm_unified/memory_index.json
 index: outputs/clip_index_test.json
 rows: outputs/baseline/navtest_action/rows.jsonl
 base_actions_dir: outputs/official_eval/navtest/pred_actions
-out: outputs/dcrm_test/memory_retrieval_eval.json
+out: outputs/memwam/memory_retrieval_eval.json
 limit: 0
 stride: 1
 workers: 8

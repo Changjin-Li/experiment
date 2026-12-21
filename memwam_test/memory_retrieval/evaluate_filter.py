@@ -59,12 +59,12 @@ def main() -> None:
         "--base-actions-dir", default="outputs/official_eval/navtest/pred_actions"
     )
     parser.add_argument(
-        "--ranker", default="outputs/dcrm_test/memory_retrieval/ranker.npz"
+        "--ranker", default="outputs/memwam/memory_retrieval/ranker.npz"
     )
     parser.add_argument("--threshold", type=float, default=1.2)
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
     parser.add_argument(
-        "--out", default="outputs/dcrm_test/memory_retrieval/ranker_eval_full.json"
+        "--out", default="outputs/memwam/memory_retrieval/ranker_eval_full.json"
     )
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0)

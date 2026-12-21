@@ -75,7 +75,7 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument(
         "--gate-model",
-        default="outputs/memwam_test/memory_policy_gate/gate_model.npz",
+        default="outputs/memwam/memory_policy_gate/gate_model.npz",
     )
     parser.add_argument(
         "--features", default="outputs/evaluation/navtest_action_features.npz"
@@ -85,17 +85,17 @@ def main() -> None:
     )
     parser.add_argument(
         "--rl-actions-dir",
-        default="outputs/dcrm_test/rl_eval/expanded_full/pred_actions",
+        default="outputs/memwam/rl_eval/expanded_full/pred_actions",
     )
     parser.add_argument(
         "--rl-rows",
-        default="outputs/memwam_test/memory_policy_gate/navtest_rl_rows/rows.jsonl",
+        default="outputs/memwam/memory_policy_gate/navtest_rl_rows/rows.jsonl",
     )
     parser.add_argument(
         "--rows", default="outputs/baseline/navtest_action/rows.jsonl"
     )
     parser.add_argument(
-        "--out-dir", default="outputs/memwam_test/memory_policy_gate/navtest_gated"
+        "--out-dir", default="outputs/memwam/memory_policy_gate/navtest_gated"
     )
     parser.add_argument("--threshold", type=float, default=None)
     parser.add_argument("--direction", default="")

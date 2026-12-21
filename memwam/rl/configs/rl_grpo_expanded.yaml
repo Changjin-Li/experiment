@@ -4,8 +4,8 @@ simwam_root: third_party/SimWAM
 assets: /opt/data/private/navsim_workspace/rfwm_cache/simwam_assets
 metric_cache: /opt/data/private/navsim_workspace/metric_cache
 checkpoint: /opt/data/private/navsim_workspace/rfwm_cache/simwam_ckpt/SimWAM.pt
-filter: outputs/dcrm_test/rl_data_expanded/train_filter.yaml
-out: outputs/dcrm_test/rl_runs/expanded_pdm5
+filter: outputs/memwam/rl_data_expanded/train_filter.yaml
+out: outputs/memwam/rl_runs/expanded_pdm5
 batch_size: 1
 num_workers: 2
 seed: 42

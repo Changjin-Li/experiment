@@ -42,9 +42,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--rl-actions-dir",
-        default="outputs/memwam_test/memory_policy_gate/trainval_rl_eval/pred_actions",
+        default="outputs/memwam/memory_policy_gate/trainval_rl_eval/pred_actions",
     )
-    parser.add_argument("--out-dir", default="outputs/memwam_test/memory_policy_gate")
+    parser.add_argument("--out-dir", default="outputs/memwam/memory_policy_gate")
     parser.add_argument("--blend", type=float, default=0.75)
     parser.add_argument("--logvar-gate", type=int, default=1)
     parser.add_argument("--logvar-gate-scale", type=float, default=0.5)

@@ -15,9 +15,10 @@ built on a frozen SimWAM model and the NAVSIM dataset utilities:
 - policy-conditioned memory refinement and a tight lateral trust-region guard
   used on top of the A2 policy.
 
-The current optimal framework lives in `memwam/`. Experimental artifacts under
-`outputs/memwam_test` and `outputs/dcrm_test` and the joint policy-memory RL
-prototype were removed during cleanup; regenerate them with the commands below.
+The current optimal framework lives in `memwam/`. Action RL and policy-gate
+artifacts use the unified latest `outputs/memwam` namespace; legacy experiment
+directories and the failed joint policy-memory RL prototype were removed during
+cleanup.
 
 ## Repository layout
 
@@ -77,10 +78,14 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
 
 - `outputs/` is git-ignored; indexes and evaluation outputs belong there or on
   the data disk, not in the repository.
-- `outputs/memwam_test` and `outputs/dcrm_test` were cleaned together with the
-  failed joint policy-memory RL prototype; rerun the presets to regenerate RL
-  runs, checkpoints, policy-gate data and evaluation summaries.
-- Remaining canonical locations:
+- Action RL and policy-gate artifacts use the latest `outputs/memwam` namespace
+  (`rl_data_expanded`, `rl_runs`, `rl_eval`, `memory_policy_gate`); legacy
+  experiment prefixes were removed. Retained artifacts correspond to the
+  current-best pipeline: expanded-RL warm-start checkpoint and hard-scene
+  filter, A2 run, A2-adapted refiner, A2 navtest proposals and the tight-guard
+  summary.
+- Canonical locations:
+  - action RL data/runs/eval and policy-gate artifacts: `outputs/memwam/`
   - behavior-aware route-memory bank: `outputs/memory/trainval_layered`
   - unified static-scene SSM memory root:
     `outputs/memory/trainval_3d_ssm_unified`

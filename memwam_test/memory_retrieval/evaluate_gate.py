@@ -72,10 +72,10 @@ def main() -> None:
         default="outputs/evaluation/navtest_action/filters/active_tokens.yaml",
     )
     parser.add_argument(
-        "--ranker", default="outputs/dcrm_test/memory_retrieval/ranker_large.npz"
+        "--ranker", default="outputs/memwam/memory_retrieval/ranker_large.npz"
     )
     parser.add_argument(
-        "--out", default="outputs/dcrm_test/memory_retrieval/memory_gate_eval.json"
+        "--out", default="outputs/memwam/memory_retrieval/memory_gate_eval.json"
     )
     parser.add_argument(
         "--thresholds", default="1.0,1.5,2.0,2.5,3.0,4.0,5.0"

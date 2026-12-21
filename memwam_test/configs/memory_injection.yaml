@@ -6,8 +6,8 @@ baseline_rows: outputs/baseline/navtest_action/rows.jsonl
 base_actions_dir: outputs/official_eval/navtest/pred_actions
 final_actions_dir: outputs/evaluation/navtest_action/pred_actions
 action_refiner: outputs/injection/action_refiner
-ranker: outputs/dcrm_test/memory_retrieval/ranker.npz
-out: outputs/dcrm_test/memory_injection/full_navtest
+ranker: outputs/memwam/memory_retrieval/ranker.npz
+out: outputs/memwam/memory_injection/full_navtest
 workers: 8
 limit: 0
 threshold: 1.0966

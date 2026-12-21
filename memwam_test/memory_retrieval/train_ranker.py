@@ -52,8 +52,8 @@ def main() -> None:
         default="outputs/memory/trainval_3d_ssm_unified/memory_index.json",
     )
     parser.add_argument("--index", default="outputs/clip_index_trainval.json")
-    parser.add_argument("--output", default="outputs/dcrm_test/memory_retrieval/ranker.npz")
-    parser.add_argument("--out", default="outputs/dcrm_test/memory_retrieval/ranker_train.json")
+    parser.add_argument("--output", default="outputs/memwam/memory_retrieval/ranker.npz")
+    parser.add_argument("--out", default="outputs/memwam/memory_retrieval/ranker_train.json")
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
     parser.add_argument("--queries-per-log", type=int, default=4)
     parser.add_argument("--max-queries", type=int, default=5000)

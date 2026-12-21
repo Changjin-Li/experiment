@@ -1,8 +1,8 @@
 # Train the learned route-memory prior-ADE ranker on a larger trainval query sample.
 memory: outputs/memory/trainval_3d_ssm_unified/memory_index.json
 index: outputs/clip_index_trainval.json
-output: outputs/dcrm_test/memory_retrieval/ranker_large.npz
-out: outputs/dcrm_test/memory_retrieval/ranker_train_large.json
+output: outputs/memwam/memory_retrieval/ranker_large.npz
+out: outputs/memwam/memory_retrieval/ranker_train_large.json
 queries_per_log: 10
 max_queries: 12000
 workers: 3

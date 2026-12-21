@@ -185,7 +185,7 @@ def main() -> None:
         "--base-actions-dir", default="outputs/official_eval/navtest/pred_actions"
     )
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
-    parser.add_argument("--out", default="outputs/dcrm_test/memory_retrieval_eval.json")
+    parser.add_argument("--out", default="outputs/memwam/memory_retrieval_eval.json")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--workers", type=int, default=8)

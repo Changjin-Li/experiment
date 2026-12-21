@@ -38,13 +38,13 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
     parser.add_argument(
-        "--dataset", default="outputs/memwam_test/memory_policy_gate/a2/gate_dataset.npz"
+        "--dataset", default="outputs/memwam/memory_policy_gate/a2/gate_dataset.npz"
     )
     parser.add_argument(
         "--pdm-rows",
-        default="outputs/memwam_test/memory_policy_gate/a2/trainval_pdm_rows/rows.jsonl",
+        default="outputs/memwam/memory_policy_gate/a2/trainval_pdm_rows/rows.jsonl",
     )
-    parser.add_argument("--out-dir", default="outputs/memwam_test/memory_policy_gate/a2")
+    parser.add_argument("--out-dir", default="outputs/memwam/memory_policy_gate/a2")
     parser.add_argument("--val-fraction", type=float, default=0.2)
     parser.add_argument("--min-coverage", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=0)

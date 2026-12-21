@@ -17,7 +17,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--out",
-        default="outputs/memwam_test/memory_policy_gate/trainval_rows.jsonl",
+        default="outputs/memwam/memory_policy_gate/trainval_rows.jsonl",
     )
     parser.add_argument("--per-log", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)

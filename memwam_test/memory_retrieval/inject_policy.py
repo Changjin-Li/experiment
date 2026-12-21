@@ -123,10 +123,10 @@ def main() -> None:
         default="outputs/injection/action_refiner",
     )
     parser.add_argument(
-        "--ranker", default="outputs/dcrm_test/memory_retrieval/ranker.npz"
+        "--ranker", default="outputs/memwam/memory_retrieval/ranker.npz"
     )
     parser.add_argument(
-        "--out", default="outputs/dcrm_test/memory_injection/full_navtest"
+        "--out", default="outputs/memwam/memory_injection/full_navtest"
     )
     parser.add_argument("--data-root", default=NAVSIM_DATA_ROOT)
     parser.add_argument("--workers", type=int, default=8)
