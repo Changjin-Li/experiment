@@ -37,9 +37,10 @@ memwam/                      # installable package (current optimal framework)
   rl/                      # action-expert FlowGRPO LoRA RL pipeline
     configs/               # hard-scene preparation, cache warming, RL presets
     patches/               # optional SimWAM trainer patch for ablation runs
-memwam_test/               # retained legacy retrieval prototypes (not current best)
-  configs/                 # legacy prototype presets
+memwam_test/               # experimental prototypes (not current best)
+  configs/                 # legacy presets and memory-token-adapter RL/eval configs
   memory_retrieval/        # dense spatial retrieval, ranker filtering and policy residual tools
+  memory_token_adapter/    # action-expert memory-token adapter hooks, trainer and evaluation
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points
 configs/                   # YAML presets
@@ -255,6 +256,24 @@ python -m memwam.rl.eval_subset \
 python -m memwam.injection.policy_gate.apply_gate \
   --config memwam/injection/policy_gate/configs/memory_policy_gate_a2_tight_guard.yaml
 ```
+
+### Experimental action-expert memory-token adapter (negative)
+
+`memwam_test/memory_token_adapter` prototypes a more tightly coupled memory
+injection: a memory feature encoder produces four memory tokens that enter
+every action DiT block through a residual side cross-attention branch
+(zero-initialized output projection for exact identity at start), and the
+adapter is optimized jointly with action LoRA by the A2 safety-gate FlowGRPO
+objective. On a 3,542-token filter (2,200 hard scenes plus 1,443 memory-active
+tokens from the same logs), training from the A2 checkpoint for 1,500 steps
+gave full-navtest PDMS **0.87185** vs A2 **0.91118** (delta `-0.03933`,
+SE `0.00196`). Memory-inactive scenes were unchanged/slightly better
+(`0.91504` vs `0.91341`), while memory-active scenes dropped to `0.82748`
+(`-0.08140` vs A2), with damage increasing with memory quality. The
+unconstrained side residual accumulates over 30 action blocks and overfits the
+limited memory-active rollout scenes; this prototype is not merged and the
+current best remains `0.91157`. Artifacts are under
+`outputs/memwam/memory_token_adapter`.
 
 ## Video-side memory injection
 

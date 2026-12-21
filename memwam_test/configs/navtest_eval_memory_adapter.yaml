@@ -1,0 +1,24 @@
+# Full navtest evaluation for the memory-token-adapter policy.
+checkpoint: outputs/memwam/memory_token_adapter/rl_runs/joint_adapter/checkpoints/weights/step_001500.pt
+out: outputs/memwam/memory_token_adapter/navtest_eval
+rows: outputs/baseline/navtest_action/rows.jsonl
+features: outputs/evaluation/navtest_action_features.npz
+data_root: /opt/data/private/navsim_workspace/dataset
+simwam_root: third_party/SimWAM
+assets: /opt/data/private/navsim_workspace/rfwm_cache/simwam_assets
+limit: 0
+stride: 0
+seed: 0
+num_inference_steps: 20
+eval_seed: 0
+data_workers: 8
+prefetch: 16
+workers: 10
+batch_size: 8
+split: navtest
+skip_score: 0
+adapter_feature_dim: 7055
+adapter_tokens: 4
+adapter_bottleneck: 256
+adapter_attn_heads: 8
+adapter_attn_head_dim: 64
