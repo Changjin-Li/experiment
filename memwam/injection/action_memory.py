@@ -226,9 +226,7 @@ def _memory_action_prior_uncertainty_geometry(
     else:
         accel_long = 0.0
     accel_long = float(np.clip(accel_long, -4.0, 3.0))
-    speed_ratio = float(
-        np.clip(float(confidence.get("speed_ratio", 1.0)), 0.5, 2.0)
-    )
+    speed_ratio = float(np.clip(float(confidence.get("speed_ratio", 1.0)), 0.5, 2.0))
     start = point_on_geometry(geometry, progress)
     if start is None:
         return None, None, {}
@@ -286,11 +284,18 @@ def _memory_action_prior_uncertainty_geometry(
         confidence_weight *= 0.5 + 0.5 * float(np.clip(consistency, 0.0, 1.0))
         weights.append(float(np.clip(confidence_weight, 0.1, 1.0)))
     diagnostics = {
-        "mean_speed": float(np.mean([math.hypot(p[0], p[1]) for p in poses]) / max(float(frame_dt) * int(horizon), 1e-6)),
+        "mean_speed": float(
+            np.mean([math.hypot(p[0], p[1]) for p in poses])
+            / max(float(frame_dt) * int(horizon), 1e-6)
+        ),
         "mean_step_weight": float(np.mean(weights)),
         "mean_speed_variance": float(np.mean(speed_variances)),
     }
-    return np.asarray(poses, dtype=np.float32), np.asarray(weights, dtype=np.float32), diagnostics
+    return (
+        np.asarray(poses, dtype=np.float32),
+        np.asarray(weights, dtype=np.float32),
+        diagnostics,
+    )
 
 
 def memory_action_prior_modes(
@@ -307,7 +312,9 @@ def memory_action_prior_modes(
         candidates = [
             {
                 "segment_key": result.get("segment_key"),
-                "score": float(result.get("confidence", {}).get("retrieval_score", 1.0)),
+                "score": float(
+                    result.get("confidence", {}).get("retrieval_score", 1.0)
+                ),
                 "geometry": result.get("geometry", {}),
                 "canonical_frame": result.get("canonical_frame"),
                 "current_progress": float(result.get("current_progress", 0.0)),
@@ -323,9 +330,15 @@ def memory_action_prior_modes(
         if not geometry.get("progress"):
             continue
         confidence = dict(result.get("confidence", {}))
-        confidence["speed_ratio"] = candidate.get("speed_ratio", confidence.get("speed_ratio", 1.0))
-        canonical_frame = candidate.get("canonical_frame") or result.get("canonical_frame")
-        progress = float(candidate.get("current_progress", result.get("current_progress", 0.0)))
+        confidence["speed_ratio"] = candidate.get(
+            "speed_ratio", confidence.get("speed_ratio", 1.0)
+        )
+        canonical_frame = candidate.get("canonical_frame") or result.get(
+            "canonical_frame"
+        )
+        progress = float(
+            candidate.get("current_progress", result.get("current_progress", 0.0))
+        )
         score_weight = (
             max(float(candidate.get("score", 0.0)), 1e-6) / max(score_total, 1e-6)
             if score_values
@@ -336,12 +349,15 @@ def memory_action_prior_modes(
             modes = [
                 {
                     "weight": 1.0,
-                    "n_visits": int(candidate.get("visit_count", result.get("visit_count", 0))),
+                    "n_visits": int(
+                        candidate.get("visit_count", result.get("visit_count", 0))
+                    ),
                     "mean_consistency": geometry.get("mean_consistency"),
                 }
             ]
         mode_weights = np.asarray(
-            [max(float(mode.get("weight", 0.0)), 0.0) for mode in modes], dtype=np.float64
+            [max(float(mode.get("weight", 0.0)), 0.0) for mode in modes],
+            dtype=np.float64,
         )
         mode_total = float(mode_weights.sum())
         if mode_total <= 1e-12:
@@ -382,7 +398,9 @@ def memory_action_prior_modes(
                 {
                     "poses": poses,
                     "weights": weights,
-                    "weight": float(score_weight * float(mode_weight) / max(mode_total, 1e-12)),
+                    "weight": float(
+                        score_weight * float(mode_weight) / max(mode_total, 1e-12)
+                    ),
                     "segment_key": candidate.get("segment_key"),
                     "candidate_index": int(candidate_index),
                     "mode_index": int(mode_index),
@@ -435,9 +453,7 @@ def average_action_priors(
         if index == 0:
             diagnostics["mode_weight_top1"] = float(weight)
     diagnostics["mean_step_weight"] = float(np.mean(weights))
-    diagnostics["mean_speed"] = float(
-        np.mean(np.hypot(poses[:, 0], poses[:, 1]))
-    )
+    diagnostics["mean_speed"] = float(np.mean(np.hypot(poses[:, 0], poses[:, 1])))
     return poses.astype(np.float32), weights.astype(np.float32), diagnostics
 
 
@@ -521,7 +537,9 @@ def behavior_feature_vector(
         if finite.size:
             mean_speeds.append(float(finite.mean()))
     speed_spread = (
-        float(max(mean_speeds) - min(mean_speeds)) / 5.0 if len(mean_speeds) > 1 else 0.0
+        float(max(mean_speeds) - min(mean_speeds)) / 5.0
+        if len(mean_speeds) > 1
+        else 0.0
     )
     weighted_speed = (
         float(np.average(mean_speeds, weights=weights[: len(mean_speeds)]))
@@ -540,18 +558,14 @@ def behavior_feature_vector(
     curvature = _as_float_array(geometry.get("curvature_mean", []))
     finite_curvature = curvature[np.isfinite(curvature)]
     curvature_abs = (
-        float(np.abs(finite_curvature).max()) * 10.0
-        if finite_curvature.size
-        else 0.0
+        float(np.abs(finite_curvature).max()) * 10.0 if finite_curvature.size else 0.0
     )
     consistency_values = [
         float(mode.get("mean_consistency"))
         for mode in modes
         if mode.get("mean_consistency") is not None
     ]
-    consistency_mean = (
-        float(np.mean(consistency_values)) if consistency_values else 0.0
-    )
+    consistency_mean = float(np.mean(consistency_values)) if consistency_values else 0.0
     score_gap = 0.0
     if len(candidates) >= 2:
         scores = sorted(
@@ -665,9 +679,7 @@ def scene_injection_gate(
     )
     quality_geom = 0.5 + 0.5 * consistency * (0.5 + 0.5 * progress_confidence)
     quality_retrieval = 0.5 + 0.5 * math.sqrt(retrieval_score)
-    quality = float(
-        np.clip(quality_vis * quality_geom * quality_retrieval, 0.0, 1.0)
-    )
+    quality = float(np.clip(quality_vis * quality_geom * quality_retrieval, 0.0, 1.0))
     gate = float(beta_floor) + (1.0 - float(beta_floor)) * quality
     return gate, {
         "quality_vis": quality_vis,
@@ -750,7 +762,9 @@ def infer_action_with_memory(
         input_image = input_image.unsqueeze(0)
     _, _, height, width = input_image.shape
     if height % 16 != 0 or width % 16 != 0:
-        raise ValueError(f"input image size must be divisible by 16, got {height}x{width}")
+        raise ValueError(
+            f"input image size must be divisible by 16, got {height}x{width}"
+        )
     if proprio is not None:
         if proprio.ndim == 1:
             proprio = proprio.unsqueeze(0)
@@ -776,15 +790,21 @@ def infer_action_with_memory(
     first_frame_latents = model._encode_input_image_latents_tensor(
         input_image=input_image, tiled=bool(tiled)
     )
-    fuse_flag = bool(getattr(model.video_expert, "fuse_vae_embedding_in_latents", False))
+    fuse_flag = bool(
+        getattr(model.video_expert, "fuse_vae_embedding_in_latents", False)
+    )
     if context is None or context_mask is None:
         raise ValueError("context and context_mask are required")
     if context.ndim == 2:
         context = context.unsqueeze(0)
     if context_mask.ndim == 1:
         context_mask = context_mask.unsqueeze(0)
-    context = context.to(device=model.device, dtype=model.torch_dtype, non_blocking=True)
-    context_mask = context_mask.to(device=model.device, dtype=torch.bool, non_blocking=True)
+    context = context.to(
+        device=model.device, dtype=model.torch_dtype, non_blocking=True
+    )
+    context_mask = context_mask.to(
+        device=model.device, dtype=torch.bool, non_blocking=True
+    )
     if proprio is not None:
         context, context_mask = model._append_proprio_to_context(
             context=context, context_mask=context_mask, proprio=proprio
@@ -857,7 +877,9 @@ def infer_action_with_memory(
         if guidance_weight > 0.0 and prior_tensor is not None:
             sigma_next = float(sigma_after[step_index].float().mean().item())
             if sigma_next > float(guidance_stop_sigma):
-                target = (1.0 - sigma_next) * prior_tensor + sigma_next * noise.float().to(model.device)
+                target = (
+                    1.0 - sigma_next
+                ) * prior_tensor + sigma_next * noise.float().to(model.device)
                 difference = target - latents_action.float()
                 if weight_tensor is not None:
                     difference = difference * weight_tensor

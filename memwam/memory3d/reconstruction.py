@@ -124,7 +124,9 @@ def choose_sampled_slots(
     while the VGGT input uses unique source frames.
     """
     count = max(int(n_vggt_frames), 2)
-    positions = np.linspace(0, int(total_frames) - 1, count).round().astype(int).tolist()
+    positions = (
+        np.linspace(0, int(total_frames) - 1, count).round().astype(int).tolist()
+    )
     sampled_positions = []
     window_indices = []
     paths = []
@@ -140,7 +142,9 @@ def choose_sampled_slots(
         paths.append(str(window_entries[window_index]["path"]))
     if len(window_indices) < 2:
         first = int(visit_frame_indices[0])
-        last = int(visit_frame_indices[min(len(visit_frame_indices) - 1, total_frames - 1)])
+        last = int(
+            visit_frame_indices[min(len(visit_frame_indices) - 1, total_frames - 1)]
+        )
         if first == last:
             return [0], [first], [str(window_entries[first]["path"])]
         return (
@@ -257,10 +261,7 @@ def reconstruct_visit(
     elif unprojection in ("vggt", "hybrid"):
         vggt_centers, vggt_rotations = camera_poses_from_extrinsic(extrinsic)
         known_rotations = np.stack(
-            [
-                camera_rotation(float(track[int(index), 2]))
-                for index in window_indices
-            ],
+            [camera_rotation(float(track[int(index), 2])) for index in window_indices],
             axis=0,
         )
         known_centers = np.stack(

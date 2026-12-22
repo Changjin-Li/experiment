@@ -18,12 +18,18 @@ PROJECT_ROOT = os.environ.get(
     "EXPERIMENT_PROJECT_ROOT", str(Path(__file__).resolve().parents[1])
 )
 
-SIMWAM_ROOT = os.environ.get("SIMWAM_ROOT", os.path.join(PROJECT_ROOT, "third_party", "SimWAM"))
+SIMWAM_ROOT = os.environ.get(
+    "SIMWAM_ROOT", os.path.join(PROJECT_ROOT, "third_party", "SimWAM")
+)
 SIMWAM_SRC = os.path.join(SIMWAM_ROOT, "src")
 NAVSIM_V1_ROOT = os.environ.get("NAVSIM_V1_ROOT", os.path.join(SIMWAM_ROOT, "navsim"))
-NAVSIM_V2_ROOT = os.environ.get("NAVSIM_V2_ROOT", os.path.join(SIMWAM_ROOT, "navsim_v2"))
+NAVSIM_V2_ROOT = os.environ.get(
+    "NAVSIM_V2_ROOT", os.path.join(SIMWAM_ROOT, "navsim_v2")
+)
 
-OUTPUTS_ROOT = os.environ.get("EXPERIMENT_OUTPUTS_ROOT", os.path.join(PROJECT_ROOT, "outputs"))
+OUTPUTS_ROOT = os.environ.get(
+    "EXPERIMENT_OUTPUTS_ROOT", os.path.join(PROJECT_ROOT, "outputs")
+)
 
 # NAVSIM dataset root; the workspace parent holds metric cache / eval / caches.
 NAVSIM_DATA_ROOT = os.environ.get(
@@ -40,8 +46,12 @@ NAVSIM_V2_METRIC_CACHE = os.environ.get(
 )
 
 # Heavy checkpoints and assets live on the data disk, not in the code checkout.
-CACHE_ROOT = os.environ.get("SIMWAM_CACHE_ROOT", os.path.join(_NAVSIM_WORKSPACE, "rfwm_cache"))
-SIMWAM_ASSETS = os.environ.get("SIMWAM_ASSETS", os.path.join(CACHE_ROOT, "simwam_assets"))
+CACHE_ROOT = os.environ.get(
+    "SIMWAM_CACHE_ROOT", os.path.join(_NAVSIM_WORKSPACE, "rfwm_cache")
+)
+SIMWAM_ASSETS = os.environ.get(
+    "SIMWAM_ASSETS", os.path.join(CACHE_ROOT, "simwam_assets")
+)
 SIMWAM_CHECKPOINT = os.environ.get(
     "SIMWAM_CHECKPOINT", os.path.join(CACHE_ROOT, "simwam_ckpt", "SimWAM.pt")
 )
@@ -83,19 +93,25 @@ def default_version(split: str) -> str:
 
 
 def navsim_data_root(version: str | None = None) -> str:
-    return NAVSIM_V2_DATA_ROOT if normalize_version(version) == "v2" else NAVSIM_DATA_ROOT
+    return (
+        NAVSIM_V2_DATA_ROOT if normalize_version(version) == "v2" else NAVSIM_DATA_ROOT
+    )
 
 
 def navsim_data_split(split: str, version: str | None = None) -> str:
     """Map a logical split name to the on-disk ``data_split`` directory."""
-    resolved = normalize_version(version) if version is not None else default_version(split)
+    resolved = (
+        normalize_version(version) if version is not None else default_version(split)
+    )
     table = _V2_DATA_SPLITS if resolved == "v2" else _V1_DATA_SPLITS
     return table.get(split, split)
 
 
 def navsim_split_dirs(split: str, version: str | None = None) -> tuple[str, str]:
     """Return ``(metadata_dir, sensor_blob_dir)`` for a NAVSIM v1/v2 split."""
-    resolved = normalize_version(version) if version is not None else default_version(split)
+    resolved = (
+        normalize_version(version) if version is not None else default_version(split)
+    )
     root = navsim_data_root(resolved)
     data_split = navsim_data_split(split, resolved)
     return (
@@ -115,11 +131,17 @@ def navsim_synthetic_dirs(version: str | None = None) -> tuple[str, str]:
 
 
 def navsim_metric_cache(version: str | None = None) -> str:
-    return NAVSIM_V2_METRIC_CACHE if normalize_version(version) == "v2" else NAVSIM_METRIC_CACHE
+    return (
+        NAVSIM_V2_METRIC_CACHE
+        if normalize_version(version) == "v2"
+        else NAVSIM_METRIC_CACHE
+    )
 
 
 def _index_name(prefix: str, split: str, version: str | None) -> str:
-    resolved = normalize_version(version) if version is not None else default_version(split)
+    resolved = (
+        normalize_version(version) if version is not None else default_version(split)
+    )
     if resolved == "v1":
         if split == "mini":
             return f"{prefix}.json"

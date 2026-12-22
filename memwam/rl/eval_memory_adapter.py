@@ -11,9 +11,7 @@ import time
 
 import numpy as np
 
-REPO_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
@@ -43,7 +41,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
-    parser.add_argument("--out", default="outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large")
+    parser.add_argument(
+        "--out",
+        default="outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large",
+    )
     parser.add_argument("--rows", default="outputs/baseline/navtest_action/rows.jsonl")
     parser.add_argument(
         "--features", default="outputs/evaluation/navtest_action_features.npz"
@@ -145,9 +146,7 @@ def main() -> None:
         model_dtype = eval_module._mixed_precision_to_model_dtype(
             cfg.get("mixed_precision", "bf16")
         )
-        model = instantiate(
-            cfg.model, model_dtype=model_dtype, device=model_device
-        )
+        model = instantiate(cfg.model, model_dtype=model_dtype, device=model_device)
         adapter = MemoryTokenAdapter(
             hidden_dim=int(model.action_expert.hidden_dim),
             num_layers=len(model.action_expert.blocks),
@@ -186,9 +185,7 @@ def main() -> None:
             )
         )
         dataset = eval_module._build_eval_dataset(cfg)
-        log(
-            f"dataset tokens={len(dataset)} memory_bank={len(memory_bank['tokens'])}"
-        )
+        log(f"dataset tokens={len(dataset)} memory_bank={len(memory_bank['tokens'])}")
         import torch
 
         from memwam.injection.action_memory import infer_action_with_memory
@@ -413,12 +410,18 @@ def main() -> None:
                 row = {"token": token, "log": token_log[token], **scored[token]}
                 handle.write(json.dumps(row) + "\n")
     keys = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
-    summary = {"tokens": len(selected), "scored": len(scored), "checkpoint": args.checkpoint}
+    summary = {
+        "tokens": len(selected),
+        "scored": len(scored),
+        "checkpoint": args.checkpoint,
+    }
     new_rows = [scored[token] for token in selected if token in scored]
     base_rows = [rows[token] for token in selected if token in scored]
     for key in keys:
         summary[key] = round(float(np.mean([row[key] for row in new_rows])), 5)
-        summary[f"base_{key}"] = round(float(np.mean([row[key] for row in base_rows])), 5)
+        summary[f"base_{key}"] = round(
+            float(np.mean([row[key] for row in base_rows])), 5
+        )
         diff = np.asarray(
             [row[key] - base[key] for row, base in zip(new_rows, base_rows)],
             dtype=np.float64,

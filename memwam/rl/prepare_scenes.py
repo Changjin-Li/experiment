@@ -83,7 +83,9 @@ def map_tokens_to_logs(
     data_root: str, tokens: set[str], workers: int = 8
 ) -> dict[str, str]:
     log_root = os.path.join(data_root, "navsim_logs", "trainval")
-    log_names = sorted(name[:-4] for name in os.listdir(log_root) if name.endswith(".pkl"))
+    log_names = sorted(
+        name[:-4] for name in os.listdir(log_root) if name.endswith(".pkl")
+    )
     log(f"scanning trainval logs={len(log_names)} tokens={len(tokens)}")
     worker_count = max(int(workers), 1)
     chunks = [log_names[i::worker_count] for i in range(worker_count)]
@@ -276,7 +278,9 @@ def main() -> None:
             args.metric_cache,
             workers=int(args.workers),
         )
-    save_json(os.path.join(args.out_dir, "prepare_summary.json"), summary, config=vars(args))
+    save_json(
+        os.path.join(args.out_dir, "prepare_summary.json"), summary, config=vars(args)
+    )
     log("done")
 
 

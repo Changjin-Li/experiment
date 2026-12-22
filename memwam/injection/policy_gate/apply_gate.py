@@ -80,9 +80,7 @@ def main() -> None:
     parser.add_argument(
         "--features", default="outputs/evaluation/navtest_action_features.npz"
     )
-    parser.add_argument(
-        "--refiner-dir", default="outputs/injection/action_refiner"
-    )
+    parser.add_argument("--refiner-dir", default="outputs/injection/action_refiner")
     parser.add_argument(
         "--rl-actions-dir",
         default="outputs/memwam/rl_eval/expanded_full/pred_actions",
@@ -91,9 +89,7 @@ def main() -> None:
         "--rl-rows",
         default="outputs/memwam/memory_policy_gate/navtest_rl_rows/rows.jsonl",
     )
-    parser.add_argument(
-        "--rows", default="outputs/baseline/navtest_action/rows.jsonl"
-    )
+    parser.add_argument("--rows", default="outputs/baseline/navtest_action/rows.jsonl")
     parser.add_argument(
         "--out-dir", default="outputs/memwam/memory_policy_gate/navtest_gated"
     )
@@ -144,8 +140,14 @@ def main() -> None:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
         loaded = dict(pool.map(load_action, tokens.tolist()))
-    valid = [idx for idx, token in enumerate(tokens.tolist()) if loaded.get(token) is not None]
-    log(f"active_tokens={len(tokens)} rl_actions={len(valid)} threshold={threshold:.5f}")
+    valid = [
+        idx
+        for idx, token in enumerate(tokens.tolist())
+        if loaded.get(token) is not None
+    ]
+    log(
+        f"active_tokens={len(tokens)} rl_actions={len(valid)} threshold={threshold:.5f}"
+    )
 
     gate_features = []
     refined_actions = []
@@ -187,9 +189,7 @@ def main() -> None:
             refined_actions.append(corrected[offset])
             base = base_phys[offset]
             corr = corrected[offset]
-            abs_dy_list.append(
-                float(np.mean(np.abs(corr[:, 1] - base[:, 1])))
-            )
+            abs_dy_list.append(float(np.mean(np.abs(corr[:, 1] - base[:, 1]))))
             base_path = float(
                 np.linalg.norm(np.diff(base[:, :2], axis=0), axis=-1).sum()
             )
@@ -217,9 +217,7 @@ def main() -> None:
         selected_mask = selected_mask & (path_delta >= float(args.min_path_delta))
     if args.max_dmax_y is not None:
         selected_mask = selected_mask & (dmax_y <= float(args.max_dmax_y))
-    selected = [
-        token for token, use in zip(keep_tokens, selected_mask.tolist()) if use
-    ]
+    selected = [token for token, use in zip(keep_tokens, selected_mask.tolist()) if use]
     log(
         f"selected={len(selected)}/{len(keep_tokens)} "
         f"pred_mean={float(preds.mean()):.4f} selected_pred_mean="
@@ -252,7 +250,9 @@ def main() -> None:
                 batch = pending[offset : offset + 32]
                 for (_, token, _, _), result in zip(batch, pool.score(batch)):
                     scored_selected[token] = result
-                if (offset + len(batch)) % 512 == 0 or offset + len(batch) == len(pending):
+                if (offset + len(batch)) % 512 == 0 or offset + len(batch) == len(
+                    pending
+                ):
                     log(f"scored selected {offset + len(batch)}/{len(pending)}")
         new_rows = []
         for token in token_order:
@@ -276,7 +276,9 @@ def main() -> None:
         new_rows = [rl_rows[token] for token in token_order]
     rl_ordered = [rl_rows[token] for token in token_order]
     base_ordered = [rows_base[token] for token in token_order]
-    selected_rl_rows = [rl_rows[token] for token in token_order if token in selected_set]
+    selected_rl_rows = [
+        rl_rows[token] for token in token_order if token in selected_set
+    ]
     selected_gated_rows = [
         new_rows[i] for i, token in enumerate(token_order) if token in selected_set
     ]
@@ -287,26 +289,26 @@ def main() -> None:
         "max_abs_dy": float(args.max_abs_dy),
         "min_path_delta": args.min_path_delta,
         "max_dmax_y": args.max_dmax_y,
-        "guard_selected_abs_dy_mean": float(abs_dy[selected_mask].mean())
-        if selected_mask.any()
-        else 0.0,
-        "guard_selected_path_delta_mean": float(path_delta[selected_mask].mean())
-        if selected_mask.any()
-        else 0.0,
+        "guard_selected_abs_dy_mean": (
+            float(abs_dy[selected_mask].mean()) if selected_mask.any() else 0.0
+        ),
+        "guard_selected_path_delta_mean": (
+            float(path_delta[selected_mask].mean()) if selected_mask.any() else 0.0
+        ),
         "active_tokens": len(tokens),
         "rl_actions": len(valid),
         "selected_tokens": len(selected),
-        "selected_fraction": round(
-            len(selected) / max(len(valid), 1), 4
-        ),
+        "selected_fraction": round(len(selected) / max(len(valid), 1), 4),
         "full_metrics": _mean_metrics(new_rows),
         "rl_full_metrics": _mean_metrics(rl_ordered),
         "baseline_full_metrics": _mean_metrics(base_ordered),
         "full_vs_rl": _paired_delta(new_rows, rl_ordered),
         "full_vs_baseline": _paired_delta(new_rows, base_ordered),
-        "selected_vs_rl": _paired_delta(selected_gated_rows, selected_rl_rows)
-        if selected_rl_rows
-        else {},
+        "selected_vs_rl": (
+            _paired_delta(selected_gated_rows, selected_rl_rows)
+            if selected_rl_rows
+            else {}
+        ),
         "pred_stats": {
             "mean": round(float(preds.mean()), 5),
             "std": round(float(preds.std()), 5),

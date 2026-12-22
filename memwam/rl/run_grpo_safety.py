@@ -11,8 +11,19 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from memwam.experiments.config import apply_defaults
-from memwam.paths import NAVSIM_DATA_ROOT, NAVSIM_METRIC_CACHE, SIMWAM_ASSETS, SIMWAM_CHECKPOINT, SIMWAM_ROOT
-from memwam.rl.run_grpo import build_overrides, configure_environment, ensure_metric_cache_index, log
+from memwam.paths import (
+    NAVSIM_DATA_ROOT,
+    NAVSIM_METRIC_CACHE,
+    SIMWAM_ASSETS,
+    SIMWAM_CHECKPOINT,
+    SIMWAM_ROOT,
+)
+from memwam.rl.run_grpo import (
+    build_overrides,
+    configure_environment,
+    ensure_metric_cache_index,
+    log,
+)
 from memwam.rl.safety_reward import SafetyConstrainedPDMReward
 
 
@@ -24,7 +35,9 @@ def main() -> None:
     parser.add_argument("--assets", default=SIMWAM_ASSETS)
     parser.add_argument("--metric-cache", default=NAVSIM_METRIC_CACHE)
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
-    parser.add_argument("--filter", default="outputs/memwam/rl_data/hard_subset_filter.yaml")
+    parser.add_argument(
+        "--filter", default="outputs/memwam/rl_data/hard_subset_filter.yaml"
+    )
     parser.add_argument("--out", default="outputs/memwam/rl_runs/safety_lagrangian")
     parser.add_argument("--safety-log", default="")
     parser.add_argument("--batch-size", type=int, default=1)

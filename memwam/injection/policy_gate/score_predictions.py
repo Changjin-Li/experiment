@@ -44,9 +44,7 @@ def _mean_metrics(rows: list[dict]) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
-    parser.add_argument(
-        "--rows", default="outputs/baseline/navtest_action/rows.jsonl"
-    )
+    parser.add_argument("--rows", default="outputs/baseline/navtest_action/rows.jsonl")
     parser.add_argument("--pred-dir", required=True)
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--workers", type=int, default=10)

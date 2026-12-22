@@ -35,7 +35,9 @@ def main() -> None:
         for log_name in sorted(by_log):
             log_tokens = sorted(by_log[log_name])
             if len(log_tokens) > int(args.per_log):
-                picks = rng.choice(len(log_tokens), size=int(args.per_log), replace=False)
+                picks = rng.choice(
+                    len(log_tokens), size=int(args.per_log), replace=False
+                )
                 log_tokens = [log_tokens[i] for i in sorted(picks.tolist())]
             selected.extend((token, log_name) for token in log_tokens)
         pairs = sorted(selected)

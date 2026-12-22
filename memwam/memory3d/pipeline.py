@@ -260,9 +260,7 @@ def _process_segment(
     visit_recons = []
     visit_records = []
     for visit in visits:
-        cache_path = _visit_cache_path(
-            args.cache_dir, visit, int(args.vggt_frames)
-        )
+        cache_path = _visit_cache_path(args.cache_dir, visit, int(args.vggt_frames))
         try:
             reconstruction = reconstruct_visit(
                 vggt_model,
@@ -557,12 +555,8 @@ def _process_segment(
                         prototype_latent,
                         surfel_render["latent"],
                         surfel_confidence,
-                        reliability_target=float(
-                            args.static_memory_reliability_target
-                        ),
-                        replacement_weight=float(
-                            args.static_memory_replacement_weight
-                        ),
+                        reliability_target=float(args.static_memory_reliability_target),
+                        replacement_weight=float(args.static_memory_replacement_weight),
                         reliability_scale=reliability_scale,
                     )
                     fused = composed["latent"]
@@ -582,9 +576,7 @@ def _process_segment(
                             args.static_memory_replacement_weight
                         ),
                         "latent_coverage": round(composed["coverage"], 4),
-                        "mean_reliability": round(
-                            composed["mean_reliability"], 4
-                        ),
+                        "mean_reliability": round(composed["mean_reliability"], 4),
                         "surfels": surfel_render["stats"],
                         "voxel_size": float(args.surfel_voxel_size),
                     }
@@ -611,9 +603,7 @@ def _process_segment(
             "mean_confidence": round(mean_confidence, 6),
             "mean_static_mass": round(mean_static_mass, 6),
             "static_fraction": round(static_fraction, 6),
-            "signal_scale": round(
-                float(np.mean(fused.astype(np.float64) ** 2)), 6
-            ),
+            "signal_scale": round(float(np.mean(fused.astype(np.float64) ** 2)), 6),
             "cluster_members_available": bool(members),
             "cluster_members_matched": int(len(selected_indices)),
             "appearance_weights": [
@@ -667,7 +657,9 @@ def main() -> None:
     parser.add_argument("--single-visit-3d", type=int, default=1)
     parser.add_argument("--single-visit-min-static-views", type=int, default=2)
     parser.add_argument("--single-visit-min-static-fraction", type=float, default=0.25)
-    parser.add_argument("--single-visit-static-reliability-scale", type=float, default=0.5)
+    parser.add_argument(
+        "--single-visit-static-reliability-scale", type=float, default=0.5
+    )
     parser.add_argument("--max-valid-visits", type=int, default=0)
     parser.add_argument("--max-3d-visits", type=int, default=24)
     parser.add_argument("--vggt-frames", type=int, default=5)
@@ -747,9 +739,7 @@ def main() -> None:
         valid_visits = int(segments[key].get("n_valid_visits", 0))
         if valid_visits < int(args.min_valid_visits):
             continue
-        if int(args.max_valid_visits) > 0 and valid_visits > int(
-            args.max_valid_visits
-        ):
+        if int(args.max_valid_visits) > 0 and valid_visits > int(args.max_valid_visits):
             continue
         filtered_keys.append(key)
     if args.segment_sampling == "random":

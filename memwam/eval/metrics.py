@@ -23,7 +23,9 @@ def fde(prediction: np.ndarray, target: np.ndarray) -> float:
     return float(np.linalg.norm(pred[-1] - tgt[-1]))
 
 
-def ade_fde(prediction: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def ade_fde(
+    prediction: np.ndarray, target: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Per-sample ADE/FDE for ``(N, H, 2)`` or flattened ``(N, 2 * H)`` arrays."""
     pred = np.asarray(prediction, dtype=np.float64)
     tgt = np.asarray(target, dtype=np.float64)

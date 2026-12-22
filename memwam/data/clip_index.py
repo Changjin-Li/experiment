@@ -36,7 +36,9 @@ def clip_entries(
     return entries
 
 
-def relative_track(yaw: np.ndarray, speed: np.ndarray, timestamps: np.ndarray) -> np.ndarray:
+def relative_track(
+    yaw: np.ndarray, speed: np.ndarray, timestamps: np.ndarray
+) -> np.ndarray:
     """Track ``[x right, z forward, yaw]`` relative to the first frame.
 
     Positions come from integrating the speed along the heading rather than from

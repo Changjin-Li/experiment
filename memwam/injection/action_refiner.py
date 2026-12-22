@@ -31,9 +31,7 @@ LATENT_CHANNELS = 48
 LATENT_FRAMES = 3
 FEATURE_GRID = (3, 4, 6)
 GRID_DIM = FEATURE_GRID[0] * FEATURE_GRID[1] * FEATURE_GRID[2]
-LATENT_FEATURE_DIM = (
-    LATENT_CHANNELS * GRID_DIM * 2 + GRID_DIM + LATENT_FRAMES * 5 + 2
-)
+LATENT_FEATURE_DIM = LATENT_CHANNELS * GRID_DIM * 2 + GRID_DIM + LATENT_FRAMES * 5 + 2
 BASE_METADATA_DIM = 5 + 9 + 12 + 8
 METADATA_DIM = BASE_METADATA_DIM + BEHAVIOR_FEATURE_DIM
 FEATURE_DIM = LATENT_FEATURE_DIM + METADATA_DIM
@@ -86,15 +84,15 @@ def _geometry_summary(geometry: dict) -> list[float]:
         *_finite_stats(yaw_std),
         float(finite_span.mean() / 5.0) if finite_span.size else 0.0,
         float(finite_median.mean() / 10.0) if finite_median.size else 0.0,
-        float(np.abs(finite_curvature).max() * 10.0)
-        if finite_curvature.size
-        else 0.0,
+        float(np.abs(finite_curvature).max() * 10.0) if finite_curvature.size else 0.0,
         float(finite_consistency.mean()) if finite_consistency.size else 0.0,
         float(finite_confidence.mean()) if finite_confidence.size else 0.0,
         clip_value(
-            float(finite_progress.max() - finite_progress.min())
-            if finite_progress.size
-            else 0.0,
+            (
+                float(finite_progress.max() - finite_progress.min())
+                if finite_progress.size
+                else 0.0
+            ),
             24.0,
         ),
     ]
@@ -154,8 +152,13 @@ def memory_latent_features(
     """Pool a retimed, reliability-weighted SSM memory clip into features."""
     latent_tensor = torch.as_tensor(np.asarray(latents, dtype=np.float32)).unsqueeze(0)
     if latent_tensor.ndim != 5:
-        raise ValueError(f"memory latents must be 5-D, got {tuple(latent_tensor.shape)}")
-    if latent_tensor.shape[1] != LATENT_CHANNELS or latent_tensor.shape[2] != LATENT_FRAMES:
+        raise ValueError(
+            f"memory latents must be 5-D, got {tuple(latent_tensor.shape)}"
+        )
+    if (
+        latent_tensor.shape[1] != LATENT_CHANNELS
+        or latent_tensor.shape[2] != LATENT_FRAMES
+    ):
         raise ValueError(
             "unexpected memory latent shape "
             f"{tuple(latent_tensor.shape)}; expected channels={LATENT_CHANNELS} "
@@ -187,9 +190,7 @@ def memory_latent_features(
         reliability_tensor, nan=1.0, posinf=1.0, neginf=0.0
     ).clamp(0.0, 1.0)
     if retime is not None and len(retime) > 0:
-        schedule = torch.as_tensor(
-            np.asarray(retime, dtype=np.float32)
-        ).reshape(1, -1)
+        schedule = torch.as_tensor(np.asarray(retime, dtype=np.float32)).reshape(1, -1)
         latent_tensor = retime_latent(latent_tensor, schedule, int(retime_frames))
         reliability_tensor = retime_latent(
             reliability_tensor, schedule, int(retime_frames)
@@ -281,7 +282,9 @@ def aggregate_memory_latent_features(
             retime=retime,
             retime_frames=retime_frames,
         )
-        aggregated = features * value if aggregated is None else aggregated + features * value
+        aggregated = (
+            features * value if aggregated is None else aggregated + features * value
+        )
         total_weight += value
     if aggregated is None:
         raise ValueError("at least one prototype clip is required")

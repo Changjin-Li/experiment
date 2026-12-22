@@ -60,7 +60,9 @@ def apply_band_filter(
             )
         if tuple(weights.shape[-2:]) != (height, width):
             weights = torch.nn.functional.interpolate(
-                weights.reshape(batch * weights.shape[1] * frames, 1, *weights.shape[-2:]),
+                weights.reshape(
+                    batch * weights.shape[1] * frames, 1, *weights.shape[-2:]
+                ),
                 size=(height, width),
                 mode="bilinear",
                 align_corners=False,
@@ -69,9 +71,7 @@ def apply_band_filter(
         out = torch.zeros_like(latents.float())
         for band in range(int(weights.shape[1])):
             band_spec = spectrum * masks[band]
-            band_image = torch.fft.irfft2(
-                band_spec, s=(height, width), norm="ortho"
-            )
+            band_image = torch.fft.irfft2(band_spec, s=(height, width), norm="ortho")
             band_weight = weights[:, band].to(
                 device=latents.device, dtype=torch.float32
             )

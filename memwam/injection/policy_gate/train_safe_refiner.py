@@ -68,19 +68,13 @@ def safe_refiner_loss(
     scale = refine_scale.view(-1, 1, 1).clamp_min(1e-3)
     delta_reg = ((out["delta_phys"].float() / scale).pow(2)).mean()
 
-    base_steps = torch.linalg.norm(
-        base[:, 1:, :2] - base[:, :-1, :2], dim=-1
-    )
-    pred_steps = torch.linalg.norm(
-        pred[:, 1:, :2] - pred[:, :-1, :2], dim=-1
-    )
+    base_steps = torch.linalg.norm(base[:, 1:, :2] - base[:, :-1, :2], dim=-1)
+    pred_steps = torch.linalg.norm(pred[:, 1:, :2] - pred[:, :-1, :2], dim=-1)
     base_path = base_steps.sum(dim=-1)
     pred_path = pred_steps.sum(dim=-1)
     progress_penalty = torch.relu(base_path - pred_path - float(progress_slack)).mean()
     lateral_sample = (pred[..., 1] - base[..., 1]).abs().mean(dim=1)
-    lateral_penalty = torch.relu(
-        lateral_sample - float(lateral_tolerance)
-    ).mean()
+    lateral_penalty = torch.relu(lateral_sample - float(lateral_tolerance)).mean()
 
     loss = (
         0.5 * nll
@@ -100,7 +94,10 @@ def safe_refiner_loss(
         "progress_penalty": float(progress_penalty.detach()),
         "lateral_penalty": float(lateral_penalty.detach()),
         "guard_fraction": float(
-            ((lateral_sample <= float(lateral_tolerance)) & (pred_path >= base_path - 0.1))
+            (
+                (lateral_sample <= float(lateral_tolerance))
+                & (pred_path >= base_path - 0.1)
+            )
             .float()
             .mean()
             .detach()
@@ -197,7 +194,11 @@ def main() -> None:
     with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
         loaded = dict(pool.map(load_baseline, tokens.tolist()))
     valid = np.asarray(
-        [index for index, token in enumerate(tokens.tolist()) if loaded.get(token) is not None],
+        [
+            index
+            for index, token in enumerate(tokens.tolist())
+            if loaded.get(token) is not None
+        ],
         dtype=np.int64,
     )
     if valid.size == 0:
@@ -228,7 +229,9 @@ def main() -> None:
     rng.shuffle(unique_logs)
     folds = int(args.cv_folds)
     fold_of_log = {name: index % folds for index, name in enumerate(unique_logs)}
-    assignments = np.asarray([fold_of_log[name] for name in logs.tolist()], dtype=np.int64)
+    assignments = np.asarray(
+        [fold_of_log[name] for name in logs.tolist()], dtype=np.int64
+    )
     os.makedirs(args.out_dir, exist_ok=True)
     summary = {
         "samples": int(len(tokens)),
@@ -297,7 +300,11 @@ def main() -> None:
                 batches += 1
             scheduler.step()
             val = _evaluate(model, tensors, val_tensor, args)
-            row = {"epoch": epoch, "loss": round(loss_sum / max(batches, 1), 5), **{k: round(v, 5) for k, v in val.items()}}
+            row = {
+                "epoch": epoch,
+                "loss": round(loss_sum / max(batches, 1), 5),
+                **{k: round(v, 5) for k, v in val.items()},
+            }
             history.append(row)
             if val["ade"] < best_ade - 1e-6:
                 best_ade = val["ade"]
@@ -306,7 +313,11 @@ def main() -> None:
                     name: tensor.detach().cpu().clone()
                     for name, tensor in model.state_dict().items()
                 }
-            if epoch == 1 or epoch == int(args.epochs) or epoch % int(args.log_every) == 0:
+            if (
+                epoch == 1
+                or epoch == int(args.epochs)
+                or epoch % int(args.log_every) == 0
+            ):
                 log(
                     f"fold{fold + 1} epoch={epoch}/{args.epochs} loss={row['loss']:.5f} "
                     f"ade={val['ade']:.4f} fde={val['fde']:.4f} "

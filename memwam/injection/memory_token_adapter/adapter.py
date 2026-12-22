@@ -91,15 +91,21 @@ class TokenTransformerBlock(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         batch, seq_len, _ = x.shape
         hidden = self.norm1(x)
-        q = self.q_norm(self.q_proj(hidden)).view(
-            batch, seq_len, self.attn_heads, self.attn_head_dim
-        ).transpose(1, 2)
-        k = self.k_norm(self.k_proj(hidden)).view(
-            batch, seq_len, self.attn_heads, self.attn_head_dim
-        ).transpose(1, 2)
-        v = self.v_proj(hidden).view(
-            batch, seq_len, self.attn_heads, self.attn_head_dim
-        ).transpose(1, 2)
+        q = (
+            self.q_norm(self.q_proj(hidden))
+            .view(batch, seq_len, self.attn_heads, self.attn_head_dim)
+            .transpose(1, 2)
+        )
+        k = (
+            self.k_norm(self.k_proj(hidden))
+            .view(batch, seq_len, self.attn_heads, self.attn_head_dim)
+            .transpose(1, 2)
+        )
+        v = (
+            self.v_proj(hidden)
+            .view(batch, seq_len, self.attn_heads, self.attn_head_dim)
+            .transpose(1, 2)
+        )
         attended = F.scaled_dot_product_attention(q, k, v)
         attended = attended.transpose(1, 2).reshape(
             batch, seq_len, self.attn_hidden_dim
@@ -136,15 +142,21 @@ class LayerMemoryCrossAttention(nn.Module):
         param_dtype = self.q_proj.weight.dtype
         query = query.to(dtype=param_dtype)
         tokens = tokens.to(dtype=param_dtype)
-        q = self.q_norm(self.q_proj(query)).view(
-            batch, seq_len, self.attn_heads, self.attn_head_dim
-        ).transpose(1, 2)
-        k = self.k_norm(self.k_proj(tokens)).view(
-            batch, token_count, self.attn_heads, self.attn_head_dim
-        ).transpose(1, 2)
-        v = self.v_proj(tokens).view(
-            batch, token_count, self.attn_heads, self.attn_head_dim
-        ).transpose(1, 2)
+        q = (
+            self.q_norm(self.q_proj(query))
+            .view(batch, seq_len, self.attn_heads, self.attn_head_dim)
+            .transpose(1, 2)
+        )
+        k = (
+            self.k_norm(self.k_proj(tokens))
+            .view(batch, token_count, self.attn_heads, self.attn_head_dim)
+            .transpose(1, 2)
+        )
+        v = (
+            self.v_proj(tokens)
+            .view(batch, token_count, self.attn_heads, self.attn_head_dim)
+            .transpose(1, 2)
+        )
         attended = F.scaled_dot_product_attention(q, k, v)
         attended = attended.transpose(1, 2).reshape(
             batch, seq_len, self.attn_hidden_dim
@@ -309,9 +321,7 @@ class MemoryTokenAdapter(nn.Module):
             raise ValueError(
                 f"active mask must be [B], got {tuple(active.shape)} for batch={batch}"
             )
-        normalized = torch.nan_to_num(
-            features.float(), nan=0.0, posinf=0.0, neginf=0.0
-        )
+        normalized = torch.nan_to_num(features.float(), nan=0.0, posinf=0.0, neginf=0.0)
         mean = self.feature_mean.float().to(normalized.device)
         std = self.feature_std.float().clamp_min(1e-3).to(normalized.device)
         normalized = ((normalized - mean) / std).clamp(-10.0, 10.0)
@@ -322,9 +332,7 @@ class MemoryTokenAdapter(nn.Module):
         )
         for block in self.feature_blocks:
             hidden = block(hidden)
-        tokens = self.token_proj(hidden).view(
-            batch, self.num_tokens, self.hidden_dim
-        )
+        tokens = self.token_proj(hidden).view(batch, self.num_tokens, self.hidden_dim)
         tokens = tokens + self.token_embedding.to(dtype=tokens.dtype)
         tokens = self.token_norm(tokens)
         for block in self.token_blocks:
@@ -385,9 +393,9 @@ class MemoryTokenAdapter(nn.Module):
             prior_norm=prior_norm,
             prior_weights=prior_weights,
         )
-        quality_scale = self._quality_scale(
-            active, quality, int(features.shape[0])
-        ).to(device=tokens.device, dtype=tokens.dtype)
+        quality_scale = self._quality_scale(active, quality, int(features.shape[0])).to(
+            device=tokens.device, dtype=tokens.dtype
+        )
         previous_tokens = self._active_tokens
         previous_quality = self._active_quality
         self._active_tokens = tokens
@@ -470,9 +478,7 @@ class MemoryAdapterRuntime:
         features, mask, quality, prior_norm, prior_weights = lookup_memory_bank(
             self.memory_bank, [str(token) for token in tokens], device
         )
-        self.set_eval_memory(
-            features, mask, quality, prior_norm, prior_weights
-        )
+        self.set_eval_memory(features, mask, quality, prior_norm, prior_weights)
 
     def clear_eval_memory(self) -> None:
         self.eval_features = None
@@ -487,7 +493,9 @@ def load_memory_bank(path: str) -> Dict[str, Any]:
     with np.load(path, allow_pickle=True) as data:
         keys = set(data.files)
         if "tokens" not in keys or "features" not in keys:
-            raise ValueError(f"memory feature cache must contain tokens/features: {path}")
+            raise ValueError(
+                f"memory feature cache must contain tokens/features: {path}"
+            )
         tokens = data["tokens"].astype(str).tolist()
         features = torch.from_numpy(data["features"].astype(np.float32))
         if "quality" in keys:
@@ -535,9 +543,7 @@ def load_memory_bank(path: str) -> Dict[str, Any]:
     }
 
 
-def lookup_memory_bank(
-    bank: Dict[str, Any], tokens: Iterable[str], device
-) -> Tuple[
+def lookup_memory_bank(bank: Dict[str, Any], tokens: Iterable[str], device) -> Tuple[
     torch.Tensor,
     torch.Tensor,
     torch.Tensor,
@@ -696,11 +702,7 @@ def attach_memory_adapter(
                     )
                 features = cond.get("memory_features")
                 mask = cond.get("memory_mask")
-                if (
-                    features is None
-                    or mask is None
-                    or not bool(mask.any().item())
-                ):
+                if features is None or mask is None or not bool(mask.any().item()):
                     return original_velocity(
                         latents_action, timestep_action, cond, use_ref=False
                     )
@@ -723,11 +725,7 @@ def attach_memory_adapter(
         def predict_action_noise_with_cache_memory(*args, **kwargs):
             features = runtime.eval_features
             mask = runtime.eval_mask
-            if (
-                features is None
-                or mask is None
-                or not bool(mask.any().item())
-            ):
+            if features is None or mask is None or not bool(mask.any().item()):
                 return original_predict(*args, **kwargs)
             with adapter.activate(
                 features,

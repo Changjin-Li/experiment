@@ -39,7 +39,9 @@ def infer_action_batch(
     if input_images.ndim == 3:
         input_images = input_images.unsqueeze(0)
     if input_images.ndim != 4 or input_images.shape[1] != 3:
-        raise ValueError(f"input_images must be [B,3,H,W], got {tuple(input_images.shape)}")
+        raise ValueError(
+            f"input_images must be [B,3,H,W], got {tuple(input_images.shape)}"
+        )
     device = model.device
     dtype = model.torch_dtype
     input_images = input_images.to(device=device, dtype=dtype)
@@ -54,7 +56,9 @@ def infer_action_batch(
         ],
         dim=0,
     )
-    fuse_flag = bool(getattr(model.video_expert, "fuse_vae_embedding_in_latents", False))
+    fuse_flag = bool(
+        getattr(model.video_expert, "fuse_vae_embedding_in_latents", False)
+    )
     context = contexts.to(device=device, dtype=dtype)
     context_mask = context_masks.to(device=device, dtype=torch.bool)
     if context.ndim == 2:

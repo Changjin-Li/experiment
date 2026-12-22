@@ -69,20 +69,10 @@ def _project_map_points(
     safe_depth = np.where(front, depth, 1.0)
     u = fx * camera[:, 0] / safe_depth + cx
     v = fy * camera[:, 1] / safe_depth + cy
-    inside = (
-        front
-        & (u >= 0.0)
-        & (u < image_w)
-        & (v >= 0.0)
-        & (v < image_h)
-    )
+    inside = front & (u >= 0.0) & (u < image_w) & (v >= 0.0) & (v < image_h)
     grid_h, grid_w = int(grid_shape[0]), int(grid_shape[1])
-    cell_y = np.clip(
-        (v / float(image_h) * grid_h).astype(np.int64), 0, grid_h - 1
-    )
-    cell_x = np.clip(
-        (u / float(image_w) * grid_w).astype(np.int64), 0, grid_w - 1
-    )
+    cell_y = np.clip((v / float(image_h) * grid_h).astype(np.int64), 0, grid_h - 1)
+    cell_x = np.clip((u / float(image_w) * grid_w).astype(np.int64), 0, grid_w - 1)
     cell = cell_y * grid_w + cell_x
     return inside, depth, cell
 
@@ -324,12 +314,9 @@ def build_visibility_consensus(
                 difference = depth_observed[available] - depth_voxel
                 tolerance = np.maximum(
                     float(voxel_size),
-                    float(surface_tolerance)
-                    + float(surface_ratio) * depth_voxel,
+                    float(surface_tolerance) + float(surface_ratio) * depth_voxel,
                 )
-                match_mask = (difference >= -tolerance) & (
-                    difference <= tolerance
-                )
+                match_mask = (difference >= -tolerance) & (difference <= tolerance)
                 matched[indices[match_mask]] = True
                 free_seen[indices[difference > tolerance]] = True
                 occluded_seen[indices[difference < -tolerance]] = True
@@ -391,18 +378,14 @@ def build_visibility_consensus(
             "valid_points": int(len(points)),
             "voxels": int(n_voxels),
             "static_voxels": int(len(static_points)),
-            "static_fraction": round(
-                float(len(static_points)) / max(n_voxels, 1), 4
-            ),
+            "static_fraction": round(float(len(static_points)) / max(n_voxels, 1), 4),
             "min_required_visits": int(min_required),
             "mean_point_confidence": round(float(weights.mean()), 4),
             "mean_free_conflicts": round(float(free_count.mean()), 4),
             "mean_occluded_visits": round(float(occluded_count.mean()), 4),
             "rejected_by_visibility": int(np.sum(rejected_by_visibility)),
             "mean_voxel_confidence": round(
-                float(voxel_confidence[accepted].mean())
-                if len(static_points)
-                else 0.0,
+                float(voxel_confidence[accepted].mean()) if len(static_points) else 0.0,
                 4,
             ),
         },

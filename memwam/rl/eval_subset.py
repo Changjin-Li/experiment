@@ -154,7 +154,10 @@ def main() -> None:
             setattr(args, name, os.path.abspath(value))
     os.makedirs(args.out, exist_ok=True)
     with open(args.rows, "r", encoding="utf-8") as handle:
-        rows = {str(item["token"]): item for item in (json.loads(line) for line in handle if line.strip())}
+        rows = {
+            str(item["token"]): item
+            for item in (json.loads(line) for line in handle if line.strip())
+        }
     tokens = list(rows)
     rng = np.random.default_rng(int(args.seed))
     shuffled = list(tokens)
@@ -205,9 +208,7 @@ def main() -> None:
         model_dtype = eval_module._mixed_precision_to_model_dtype(
             cfg.get("mixed_precision", "bf16")
         )
-        model = instantiate(
-            cfg.model, model_dtype=model_dtype, device=model_device
-        )
+        model = instantiate(cfg.model, model_dtype=model_dtype, device=model_device)
         eval_module._load_model_checkpoint(model, str(cfg.ckpt))
         model = model.to(model_device).eval()
         dataset = eval_module._build_eval_dataset(cfg)
@@ -431,15 +432,28 @@ def main() -> None:
                 row = {"token": token, "log": token_log[token], **scored[token]}
                 handle.write(json.dumps(row) + "\n")
     keys = ("pdms", "nc", "dac", "ep", "ttc", "comfort")
-    summary = {"tokens": len(selected), "scored": len(scored), "checkpoint": args.checkpoint}
+    summary = {
+        "tokens": len(selected),
+        "scored": len(scored),
+        "checkpoint": args.checkpoint,
+    }
     new_rows = [scored[token] for token in selected if token in scored]
     base_rows = [rows[token] for token in selected if token in scored]
     for key in keys:
         summary[key] = round(float(np.mean([row[key] for row in new_rows])), 5)
-        summary[f"base_{key}"] = round(float(np.mean([row[key] for row in base_rows])), 5)
-        diff = np.asarray([row[key] - base[key] for row, base in zip(new_rows, base_rows)], dtype=np.float64)
+        summary[f"base_{key}"] = round(
+            float(np.mean([row[key] for row in base_rows])), 5
+        )
+        diff = np.asarray(
+            [row[key] - base[key] for row, base in zip(new_rows, base_rows)],
+            dtype=np.float64,
+        )
         summary[f"delta_{key}"] = round(float(diff.mean()), 6)
-        summary[f"se_{key}"] = round(float(diff.std(ddof=1) / np.sqrt(len(diff))), 6) if len(diff) > 1 else 0.0
+        summary[f"se_{key}"] = (
+            round(float(diff.std(ddof=1) / np.sqrt(len(diff))), 6)
+            if len(diff) > 1
+            else 0.0
+        )
         summary[f"wins_{key}"] = int((diff > 1e-9).sum())
         summary[f"losses_{key}"] = int((diff < -1e-9).sum())
     save_json(os.path.join(args.out, "summary.json"), summary, config=vars(args))

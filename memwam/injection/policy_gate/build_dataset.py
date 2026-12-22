@@ -37,9 +37,7 @@ def main() -> None:
         "--features",
         default="outputs/injection/action_refiner/trainval_features_high.npz",
     )
-    parser.add_argument(
-        "--refiner-dir", default="outputs/injection/action_refiner"
-    )
+    parser.add_argument("--refiner-dir", default="outputs/injection/action_refiner")
     parser.add_argument(
         "--rl-actions-dir",
         default="outputs/memwam/memory_policy_gate/trainval_rl_eval/pred_actions",
@@ -72,7 +70,11 @@ def main() -> None:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
         loaded = dict(pool.map(load_action, tokens.tolist()))
-    valid = [idx for idx, token in enumerate(tokens.tolist()) if loaded.get(token) is not None]
+    valid = [
+        idx
+        for idx, token in enumerate(tokens.tolist())
+        if loaded.get(token) is not None
+    ]
     log(f"rl_actions_found={len(valid)}/{len(tokens)}")
     refiners = load_refiners(args.refiner_dir)
 
@@ -143,7 +145,9 @@ def main() -> None:
         "improved_fraction": round(float((delta_ades < 0).mean()), 4),
         "elapsed": round(time.time() - started, 1),
     }
-    with open(os.path.join(args.out_dir, "gate_dataset_summary.json"), "w", encoding="utf-8") as handle:
+    with open(
+        os.path.join(args.out_dir, "gate_dataset_summary.json"), "w", encoding="utf-8"
+    ) as handle:
         json.dump(summary, handle, indent=2)
     log(json.dumps(summary))
 

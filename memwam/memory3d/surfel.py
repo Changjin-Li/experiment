@@ -67,16 +67,20 @@ def build_visit_surfels(
     latent_t = slot_map[slots]
     image_h, image_w = reconstruction.image_shape
     latent_y = np.clip(
-        (np.asarray(reconstruction.pixel_y, dtype=np.float64) / float(image_h) * latent_h).astype(
-            np.int64
-        ),
+        (
+            np.asarray(reconstruction.pixel_y, dtype=np.float64)
+            / float(image_h)
+            * latent_h
+        ).astype(np.int64),
         0,
         latent_h - 1,
     )
     latent_x = np.clip(
-        (np.asarray(reconstruction.pixel_x, dtype=np.float64) / float(image_w) * latent_w).astype(
-            np.int64
-        ),
+        (
+            np.asarray(reconstruction.pixel_x, dtype=np.float64)
+            / float(image_w)
+            * latent_w
+        ).astype(np.int64),
         0,
         latent_w - 1,
     )
@@ -107,27 +111,29 @@ def build_visit_surfels(
     unique_cells, inverse = np.unique(cell_ids, return_inverse=True)
     inverse = inverse.reshape(-1)
     count = np.bincount(inverse, minlength=len(unique_cells)).astype(np.float64)
-    weight_sum = np.bincount(
-        inverse, weights=combined, minlength=len(unique_cells)
-    )
+    weight_sum = np.bincount(inverse, weights=combined, minlength=len(unique_cells))
     weight_sum = np.maximum(weight_sum, 1e-8)
     means = np.zeros((len(unique_cells), 3), dtype=np.float64)
     second = np.zeros((len(unique_cells), 3), dtype=np.float64)
     for axis in range(3):
         values = points[:, axis]
-        means[:, axis] = np.bincount(
-            inverse,
-            weights=values * combined,
-            minlength=len(unique_cells),
-        ) / weight_sum
-        second[:, axis] = np.bincount(
-            inverse,
-            weights=(values**2) * combined,
-            minlength=len(unique_cells),
-        ) / weight_sum
-    spatial_var = np.mean(
-        np.maximum(second - means**2, 0.0), axis=1
-    )
+        means[:, axis] = (
+            np.bincount(
+                inverse,
+                weights=values * combined,
+                minlength=len(unique_cells),
+            )
+            / weight_sum
+        )
+        second[:, axis] = (
+            np.bincount(
+                inverse,
+                weights=(values**2) * combined,
+                minlength=len(unique_cells),
+            )
+            / weight_sum
+        )
+    spatial_var = np.mean(np.maximum(second - means**2, 0.0), axis=1)
     mean_conf = np.clip(
         np.bincount(
             inverse,
@@ -152,9 +158,9 @@ def build_visit_surfels(
         1.0,
     )
     measurement_var = (float(sigma_min) + float(sigma_span) * (1.0 - mean_conf)) ** 2
-    variance = np.maximum(
-        spatial_var + measurement_var, float(sigma_min) ** 2
-    ).astype(np.float32)
+    variance = np.maximum(spatial_var + measurement_var, float(sigma_min) ** 2).astype(
+        np.float32
+    )
     quality = (
         mean_conf
         * mean_static
@@ -166,9 +172,7 @@ def build_visit_surfels(
         "variance": variance,
         "quality": quality,
         "features": features,
-        "visit_index": np.full(
-            len(unique_cells), int(visit_index), dtype=np.int64
-        ),
+        "visit_index": np.full(len(unique_cells), int(visit_index), dtype=np.int64),
         "voxel_ids": unique_cells.astype(np.int64),
     }
 
@@ -186,9 +190,7 @@ def build_segment_surfels(
     """Build and voxel-index surfels for all reconstructed visits of a segment."""
     parts = []
     for visit_index, (item, latent) in enumerate(zip(visit_recons, visit_latents)):
-        weight = (
-            None if point_weights is None else point_weights[visit_index]
-        )
+        weight = None if point_weights is None else point_weights[visit_index]
         part = build_visit_surfels(
             item["reconstruction"],
             item["canonical_points"],
@@ -227,16 +229,20 @@ def _weighted_group_mean(
         np.bincount(groups, weights=weights, minlength=n_groups), 1e-8
     )
     if values.ndim == 1:
-        return np.bincount(
-            groups, weights=weights * values, minlength=n_groups
-        ) / denominator
+        return (
+            np.bincount(groups, weights=weights * values, minlength=n_groups)
+            / denominator
+        )
     result = np.zeros((n_groups,) + values.shape[1:], dtype=np.float64)
     for index in range(values.shape[1]):
-        result[:, index] = np.bincount(
-            groups,
-            weights=weights * values[:, index],
-            minlength=n_groups,
-        ) / denominator
+        result[:, index] = (
+            np.bincount(
+                groups,
+                weights=weights * values[:, index],
+                minlength=n_groups,
+            )
+            / denominator
+        )
     return result
 
 
@@ -265,9 +271,7 @@ def fuse_surfels_for_prototype(
         return None
     index = np.flatnonzero(mask)
     positions = surfels["positions"][index].astype(np.float64)
-    variance = np.maximum(
-        surfels["variance"][index].astype(np.float64), 0.02**2
-    )
+    variance = np.maximum(surfels["variance"][index].astype(np.float64), 0.02**2)
     quality = np.clip(surfels["quality"][index].astype(np.float64), 1e-3, 1.0)
     features = surfels["features"][index].astype(np.float64)
     visit_index = surfels["visit_index"][index]
@@ -275,11 +279,7 @@ def fuse_surfels_for_prototype(
     appearance = np.asarray(appearance_weights, dtype=np.float64)
     if appearance.size <= int(selected.max()):
         appearance = np.ones(int(selected.max()) + 1, dtype=np.float64)
-    base_weights = (
-        quality
-        * appearance[visit_index]
-        / (variance + 0.05**2)
-    )
+    base_weights = quality * appearance[visit_index] / (variance + 0.05**2)
     unique_groups, group_ids = np.unique(voxel_ids, return_inverse=True)
     group_ids = group_ids.reshape(-1)
     n_groups = len(unique_groups)
@@ -287,40 +287,26 @@ def fuse_surfels_for_prototype(
     fused_positions = np.zeros((n_groups, 3), dtype=np.float64)
     fused_variance = np.zeros((n_groups,), dtype=np.float64)
     for _ in range(2):
-        fused_positions = _weighted_group_mean(
-            group_ids, weights, positions, n_groups
-        )
-        fused_variance = _weighted_group_mean(
-            group_ids, weights, variance, n_groups
-        )
+        fused_positions = _weighted_group_mean(group_ids, weights, positions, n_groups)
+        fused_variance = _weighted_group_mean(group_ids, weights, variance, n_groups)
         delta = positions - fused_positions[group_ids]
         distance2 = np.sum(delta**2, axis=1) / (
             fused_variance[group_ids] + float(robust_sigma) ** 2
         )
-        robust = np.clip(
-            np.exp(-0.5 * distance2), float(min_quality_weight), 1.0
-        )
+        robust = np.clip(np.exp(-0.5 * distance2), float(min_quality_weight), 1.0)
         weights = base_weights * robust
-    fused_positions = _weighted_group_mean(
-        group_ids, weights, positions, n_groups
-    )
-    fused_variance = _weighted_group_mean(
-        group_ids, weights, variance, n_groups
-    )
-    fused_features = _weighted_group_mean(
-        group_ids, weights, features, n_groups
-    )
+    fused_positions = _weighted_group_mean(group_ids, weights, positions, n_groups)
+    fused_variance = _weighted_group_mean(group_ids, weights, variance, n_groups)
+    fused_features = _weighted_group_mean(group_ids, weights, features, n_groups)
     visit_count = n_visits or (int(visit_index.max()) + 1)
     pair_keys = np.unique(group_ids * max(visit_count, 1) + visit_index)
-    support = np.bincount(
-        pair_keys // max(visit_count, 1), minlength=n_groups
-    ).astype(np.int64)
+    support = np.bincount(pair_keys // max(visit_count, 1), minlength=n_groups).astype(
+        np.int64
+    )
     quality_weights = weights * quality
     fused_quality = np.clip(
         np.bincount(group_ids, weights=quality_weights, minlength=n_groups)
-        / np.maximum(
-            np.bincount(group_ids, weights=weights, minlength=n_groups), 1e-8
-        )
+        / np.maximum(np.bincount(group_ids, weights=weights, minlength=n_groups), 1e-8)
         * np.clip(support / 2.0, 0.5, 1.0),
         0.0,
         1.0,
@@ -344,9 +330,7 @@ def fuse_surfels_for_prototype(
     )
     fx, fy = float(intrinsic[0, 0]), float(intrinsic[1, 1])
     cx, cy = float(intrinsic[0, 2]), float(intrinsic[1, 2])
-    rendered = np.zeros(
-        (channels, latent_frames, latent_h, latent_w), dtype=np.float32
-    )
+    rendered = np.zeros((channels, latent_frames, latent_h, latent_w), dtype=np.float32)
     confidence = np.zeros((latent_frames, latent_h, latent_w), dtype=np.float32)
     cells_per_frame = latent_h * latent_w
     for slot in range(min(latent_frames, len(prototype_camera_frames))):
@@ -385,8 +369,7 @@ def fuse_surfels_for_prototype(
             fused_quality[chosen[near]]
             * np.exp(
                 -0.5
-                * ((selected_depth - current_min) / max(float(depth_sigma), 1e-4))
-                ** 2
+                * ((selected_depth - current_min) / max(float(depth_sigma), 1e-4)) ** 2
             )
         ).astype(np.float64)
         weight_sum = np.bincount(
@@ -403,9 +386,7 @@ def fuse_surfels_for_prototype(
         covered = weight_sum > 1e-8
         if np.any(covered):
             flat_rendered[:, covered] /= weight_sum[covered][None, :]
-            confidence[slot] = np.clip(
-                weight_sum.reshape(latent_h, latent_w), 0.0, 1.0
-            )
+            confidence[slot] = np.clip(weight_sum.reshape(latent_h, latent_w), 0.0, 1.0)
     coverage = float((confidence > 0.05).mean())
     stats = {
         "selected_surfels": int(len(index)),

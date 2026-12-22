@@ -74,7 +74,9 @@ def cell_center(x: float, y: float, cell_size: float) -> tuple[float, float]:
     return (ix + 0.5) * cell_size, (iy + 0.5) * cell_size
 
 
-def local_to_global(x_right: float, z_forward: float, pose: Iterable[float]) -> tuple[float, float]:
+def local_to_global(
+    x_right: float, z_forward: float, pose: Iterable[float]
+) -> tuple[float, float]:
     """Convert local ``(x right, z forward)`` point to map coordinates.
 
     Map convention: at yaw=0 forward is +x and left is +y; local right is -y.
@@ -96,7 +98,9 @@ def global_to_local(gx: float, gy: float, pose: Iterable[float]) -> tuple[float,
     return x_right, z_forward
 
 
-def pose_in_frame(pose: Iterable[float], frame: Iterable[float]) -> tuple[float, float, float]:
+def pose_in_frame(
+    pose: Iterable[float], frame: Iterable[float]
+) -> tuple[float, float, float]:
     """Express a map pose in the canonical frame ``(x_right, z_forward, yaw_rel)``."""
     values = [float(value) for value in pose[:3]]
     xr, zf = global_to_local(values[0], values[1], frame)
@@ -132,7 +136,9 @@ def extract_visit(
     poses = np.asarray([entry["pose"][:3] for entry in window], dtype=np.float64)
     yaws = poses[:, 2]
     speeds = np.asarray([ego_speed(entry) for entry in window], dtype=np.float64)
-    timestamps = np.asarray([float(entry["ts"]) / 1e6 for entry in window], dtype=np.float64)
+    timestamps = np.asarray(
+        [float(entry["ts"]) / 1e6 for entry in window], dtype=np.float64
+    )
     if np.any(np.diff(timestamps) <= 0.0):
         timestamps = timestamps[0] + np.arange(frames, dtype=np.float64) * frame_dt
 
@@ -157,14 +163,14 @@ def extract_visit(
     if len(track) > 1:
         mid_arc = 0.5 * (arc[:-1] + arc[1:])
         step_arc = np.maximum(np.diff(arc), 1e-6)
-        step_yaw = np.asarray([wrap_angle(yaws[i + 1] - yaws[i]) for i in range(len(track) - 1)])
+        step_yaw = np.asarray(
+            [wrap_angle(yaws[i + 1] - yaws[i]) for i in range(len(track) - 1)]
+        )
         curvature = step_yaw / step_arc
         if len(mid_arc) == 0:
             curvature = np.zeros(1, dtype=np.float64)
             mid_arc = np.asarray([0.0])
-        curvature_local = np.where(
-            valid, _interp(curvature, mid_arc, progress), np.nan
-        )
+        curvature_local = np.where(valid, _interp(curvature, mid_arc, progress), np.nan)
     else:
         curvature_local = np.zeros(int(frames), dtype=np.float64)
 
@@ -210,15 +216,11 @@ def transform_visit_to_canonical(visit: dict, canonical_frame: list[float]) -> d
     for j in range(len(visit["progress"])):
         if not bool(visit["valid"][j]):
             continue
-        gx, gy = local_to_global(
-            float(visit["x"][j]), float(visit["z"][j]), entry_pose
-        )
+        gx, gy = local_to_global(float(visit["x"][j]), float(visit["z"][j]), entry_pose)
         xr, zf = global_to_local(gx, gy, frame)
         xs[j] = xr
         zs[j] = zf
-        yaws[j] = wrap_angle(
-            float(visit["yaw"][j]) + float(entry_pose[2]) - frame[2]
-        )
+        yaws[j] = wrap_angle(float(visit["yaw"][j]) + float(entry_pose[2]) - frame[2])
     transformed["x"] = xs
     transformed["z"] = zs
     transformed["yaw"] = yaws

@@ -106,9 +106,9 @@ def fuse_structure_with_confidence(
         weights = np.ones(len(latents), dtype=np.float32) / len(latents)
     else:
         weights = weights / total
-    fused = np.sum(
-        structure * weights[:, None, None, None, None], axis=0
-    ).astype(np.float32)
+    fused = np.sum(structure * weights[:, None, None, None, None], axis=0).astype(
+        np.float32
+    )
     residuals = structure - fused[None]
     variance = np.sum(
         residuals**2 * weights[:, None, None, None, None], axis=0
@@ -162,8 +162,12 @@ def fuse_prototype_with_structure(
     for band in range(len(masks)):
         mask = masks[band]
         if band < max_band:
-            prototype_band = _ifft2(prototype_spec * mask[None, None, :, :], height, width)
-            structure_band = _ifft2(structure_spec * mask[None, None, :, :], height, width)
+            prototype_band = _ifft2(
+                prototype_spec * mask[None, None, :, :], height, width
+            )
+            structure_band = _ifft2(
+                structure_spec * mask[None, None, :, :], height, width
+            )
             band_weight = float(structure_weight) * max(float(band_decay), 1e-6) ** band
             alpha = np.clip(band_weight * confidence, 0.0, 1.0)
             blended = prototype_band + alpha * (structure_band - prototype_band)

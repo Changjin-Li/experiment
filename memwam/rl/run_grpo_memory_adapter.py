@@ -9,9 +9,7 @@ import sys
 
 import torch
 
-REPO_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-)
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
@@ -77,8 +75,12 @@ def main() -> None:
     parser.add_argument("--assets", default=SIMWAM_ASSETS)
     parser.add_argument("--metric-cache", default=NAVSIM_METRIC_CACHE)
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
-    parser.add_argument("--filter", default="outputs/memwam/rl_data/hard_subset_filter.yaml")
-    parser.add_argument("--out", default="outputs/memwam/memory_token_adapter/rl_runs/smoke")
+    parser.add_argument(
+        "--filter", default="outputs/memwam/rl_data/hard_subset_filter.yaml"
+    )
+    parser.add_argument(
+        "--out", default="outputs/memwam/memory_token_adapter/rl_runs/smoke"
+    )
     parser.add_argument("--safety-log", default="")
     parser.add_argument("--memory-features", default="")
     parser.add_argument("--refiner-stats", default="")
@@ -153,7 +155,9 @@ def main() -> None:
     if not os.path.isfile(args.filter):
         raise FileNotFoundError(f"hard subset filter not found: {args.filter}")
     if not args.memory_features or not os.path.isfile(args.memory_features):
-        raise FileNotFoundError(f"memory feature cache not found: {args.memory_features}")
+        raise FileNotFoundError(
+            f"memory feature cache not found: {args.memory_features}"
+        )
     if not args.safety_log:
         args.safety_log = os.path.join(args.out, "safety_lagrangian.csv")
     configure_environment(
@@ -174,7 +178,9 @@ def main() -> None:
     os.makedirs(args.out, exist_ok=True)
     args.metric_cache_effective = ensure_metric_cache_index(args.metric_cache, args.out)
     memory_bank = load_memory_bank(args.memory_features)
-    with open(os.path.join(args.out, "adapter_args.json"), "w", encoding="utf-8") as handle:
+    with open(
+        os.path.join(args.out, "adapter_args.json"), "w", encoding="utf-8"
+    ) as handle:
         json.dump(vars(args), handle, indent=1)
     overrides = build_overrides(args)
     log(
@@ -192,7 +198,9 @@ def main() -> None:
     def configure_grpo_with_memory(self, grpo_cfg):
         original_configure(self, grpo_cfg)
         self._memory_freeze_lora_only = bool(args.freeze_lora_adapter_only)
-        self._memory_residual_penalty_weight = float(args.memory_residual_penalty_weight)
+        self._memory_residual_penalty_weight = float(
+            args.memory_residual_penalty_weight
+        )
         adapter = build_adapter(args, self)
         runtime = attach_memory_adapter(
             self,

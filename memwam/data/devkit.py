@@ -101,7 +101,9 @@ def load_devkit(version: str | NavsimVersion | None = None) -> ModuleType:
             )
         return existing
 
-    other = devkit_root(NavsimVersion.V1 if resolved is NavsimVersion.V2 else NavsimVersion.V2)
+    other = devkit_root(
+        NavsimVersion.V1 if resolved is NavsimVersion.V2 else NavsimVersion.V2
+    )
     for entry in (root, other):
         while entry in sys.path:
             sys.path.remove(entry)

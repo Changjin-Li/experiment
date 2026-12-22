@@ -191,9 +191,7 @@ def warm_tokens(
             for task_id, (worker_slot, l_name, tok, stamp) in list(in_flight.items()):
                 if now - stamp > float(timeout):
                     hung_workers.append((task_id, worker_slot, l_name, tok))
-            for task_id, worker_slot in (
-                (item[0], item[1]) for item in hung_workers
-            ):
+            for task_id, worker_slot in ((item[0], item[1]) for item in hung_workers):
                 # Kill whichever worker holds this slot's process; slots are
                 # replaced wholesale below because task assignment is opaque.
                 pass
@@ -214,9 +212,7 @@ def warm_tokens(
                     )
                     next_worker_id += 1
                 in_flight.clear()
-                log(
-                    f"timeout skipped={len(hung)} completed={completed}/{len(tasks)}"
-                )
+                log(f"timeout skipped={len(hung)} completed={completed}/{len(tasks)}")
                 dispatch()
             continue
         in_flight.pop(task_id, None)
@@ -308,9 +304,7 @@ def main() -> None:
     rng = np.random.default_rng(int(args.seed))
     # Held-out validation tokens from cached hard scenes of logs with enough visits.
     val_candidates = [
-        log_name
-        for log_name, tokens in cached_by_log.items()
-        if len(tokens) >= 2
+        log_name for log_name, tokens in cached_by_log.items() if len(tokens) >= 2
     ]
     rng.shuffle(val_candidates)
     val_logs = set(val_candidates[: int(args.val_logs)])
@@ -422,7 +416,9 @@ def main() -> None:
         ],
         "config": vars(args),
     }
-    save_json(os.path.join(args.out_dir, "expand_summary.json"), summary, config=vars(args))
+    save_json(
+        os.path.join(args.out_dir, "expand_summary.json"), summary, config=vars(args)
+    )
     log("done")
 
 

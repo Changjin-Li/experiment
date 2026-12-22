@@ -31,7 +31,10 @@ DEFAULT_PROMPT = (
 
 
 def cached_context_path(
-    prompt: str, cache_dir: str = "", context_len: int = 256, text_encoder_id: str = "wan22ti2v5b"
+    prompt: str,
+    cache_dir: str = "",
+    context_len: int = 256,
+    text_encoder_id: str = "wan22ti2v5b",
 ) -> str:
     """Path of the official prompt embedding produced by the precompute script."""
     cache_dir = (
@@ -103,7 +106,9 @@ class SimWAMHost:
         OmegaConf.set_struct(cfg, False)
         cfg.proprio_dim = 8
         cfg.video_dit_config.use_gradient_checkpointing = bool(self.cfg.grad_checkpoint)
-        cfg.action_dit_config.use_gradient_checkpointing = bool(self.cfg.grad_checkpoint)
+        cfg.action_dit_config.use_gradient_checkpointing = bool(
+            self.cfg.grad_checkpoint
+        )
 
         model = create_simwam(
             model_id=cfg.model_id,
@@ -134,7 +139,9 @@ class SimWAMHost:
         loaded_extra = []
         if "proprio_encoder" in payload:
             if model.proprio_encoder is None:
-                raise ValueError("checkpoint has `proprio_encoder` but the model has none")
+                raise ValueError(
+                    "checkpoint has `proprio_encoder` but the model has none"
+                )
             proprio_report = model.proprio_encoder.load_state_dict(
                 payload["proprio_encoder"], strict=False
             )

@@ -41,11 +41,17 @@ def _train_mlp(
     n, dim = x_train.shape
     h1_dim, h2_dim = hidden
     params = {
-        "W1": (rng.standard_normal((dim, h1_dim)) * np.sqrt(2.0 / dim)).astype(np.float32),
+        "W1": (rng.standard_normal((dim, h1_dim)) * np.sqrt(2.0 / dim)).astype(
+            np.float32
+        ),
         "b1": np.zeros(h1_dim, dtype=np.float32),
-        "W2": (rng.standard_normal((h1_dim, h2_dim)) * np.sqrt(2.0 / h1_dim)).astype(np.float32),
+        "W2": (rng.standard_normal((h1_dim, h2_dim)) * np.sqrt(2.0 / h1_dim)).astype(
+            np.float32
+        ),
         "b2": np.zeros(h2_dim, dtype=np.float32),
-        "W3": (rng.standard_normal((h2_dim, 1)) * np.sqrt(1.0 / h2_dim)).astype(np.float32),
+        "W3": (rng.standard_normal((h2_dim, 1)) * np.sqrt(1.0 / h2_dim)).astype(
+            np.float32
+        ),
         "b3": np.zeros(1, dtype=np.float32),
     }
     m = {key: np.zeros_like(value) for key, value in params.items()}

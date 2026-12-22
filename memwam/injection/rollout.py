@@ -26,7 +26,9 @@ def sigma_schedule(
     if isinstance(start_sigma, torch.Tensor):
         sigma0 = start_sigma.to(device=device, dtype=torch.float32).reshape(-1)
     else:
-        sigma0 = torch.full((batch,), float(start_sigma), device=device, dtype=torch.float32)
+        sigma0 = torch.full(
+            (batch,), float(start_sigma), device=device, dtype=torch.float32
+        )
     if sigma0.numel() == 1 and batch > 1:
         sigma0 = sigma0.expand(batch)
     if sigma0.numel() != batch:
@@ -57,14 +59,17 @@ def predict_velocity(
     mot = model.mot
     if not torch.is_tensor(sigma):
         sigma = torch.full(
-            (latents.shape[0],), float(sigma), device=latents.device, dtype=torch.float32
+            (latents.shape[0],),
+            float(sigma),
+            device=latents.device,
+            dtype=torch.float32,
         )
     sigma = sigma.to(device=latents.device, dtype=torch.float32).reshape(-1)
     if sigma.numel() == 1 and latents.shape[0] > 1:
         sigma = sigma.expand(latents.shape[0])
-    timestep = (
-        sigma * float(model.infer_video_scheduler.num_train_timesteps)
-    ).to(device=latents.device, dtype=latents.dtype)
+    timestep = (sigma * float(model.infer_video_scheduler.num_train_timesteps)).to(
+        device=latents.device, dtype=latents.dtype
+    )
     pre = ve.pre_dit(
         x=latents,
         timestep=timestep,
@@ -80,7 +85,9 @@ def predict_velocity(
     for layer_idx in range(mot.num_layers):
         block = ve.blocks[layer_idx]
         q, k, v, residual_x, gate_msa, shift_mlp, scale_mlp, gate_mlp, use_gc = (
-            mot._build_expert_attention_io(ve, block, tokens, pre["freqs"], pre["t_mod"])
+            mot._build_expert_attention_io(
+                ve, block, tokens, pre["freqs"], pre["t_mod"]
+            )
         )
         mixed = mot._mixed_attention(q_cat=q, k_cat=k, v_cat=v, attention_mask=mask)
         tokens = mot._apply_post_with_optional_checkpoint(
@@ -105,7 +112,9 @@ def denoise_from_state(
     context: torch.Tensor,
     context_mask: torch.Tensor,
     first_frame: torch.Tensor,
-    after_step: Optional[Callable[[torch.Tensor, torch.Tensor, int], torch.Tensor]] = None,
+    after_step: Optional[
+        Callable[[torch.Tensor, torch.Tensor, int], torch.Tensor]
+    ] = None,
     velocity_fn: Optional[Callable[[torch.Tensor, torch.Tensor], torch.Tensor]] = None,
 ) -> torch.Tensor:
     """Run ``steps`` Euler steps from ``start_sigma`` and pin frame 0."""
@@ -122,12 +131,16 @@ def denoise_from_state(
         else:
             velocity = velocity_fn(latents, sigma)
         latents = model.infer_video_scheduler.step(
-            velocity, deltas[index].to(device=latents.device, dtype=latents.dtype), latents
+            velocity,
+            deltas[index].to(device=latents.device, dtype=latents.dtype),
+            latents,
         )
         latents = latents.clone()
         latents[:, :, 0:1] = first_frame
         if after_step is not None:
-            sigma_after = sigma + deltas[index].to(device=latents.device, dtype=torch.float32)
+            sigma_after = sigma + deltas[index].to(
+                device=latents.device, dtype=torch.float32
+            )
             latents = after_step(latents, sigma_after, index)
             latents = latents.clone()
             latents[:, :, 0:1] = first_frame
@@ -179,7 +192,10 @@ def memory_conditioned_rollout(
     ).to(dtype)
     start_sigma = encoded["sigma0"].to(device=noise.device, dtype=torch.float32)
     masks = radial_band_masks(
-        int(memory.shape[-2]), int(memory.shape[-1]), int(band_gains.shape[1]), noise.device
+        int(memory.shape[-2]),
+        int(memory.shape[-1]),
+        int(band_gains.shape[1]),
+        noise.device,
     )
     prior_cast = memory_prior.to(dtype)
     noise_cast = noise.to(dtype)

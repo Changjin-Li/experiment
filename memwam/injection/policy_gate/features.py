@@ -24,8 +24,16 @@ def _pose_stats(poses: np.ndarray, prefix: str) -> list[float]:
     yaw = array[..., 2]
     steps = xy[1:] - xy[:-1]
     step_norm = np.linalg.norm(steps, axis=-1)
-    curv = np.linalg.norm(steps[1:] - steps[:-1], axis=-1) if len(steps) > 1 else np.zeros(1)
-    acc = np.linalg.norm(steps[1:] - steps[:-1], axis=-1) if len(steps) > 1 else np.zeros(1)
+    curv = (
+        np.linalg.norm(steps[1:] - steps[:-1], axis=-1)
+        if len(steps) > 1
+        else np.zeros(1)
+    )
+    acc = (
+        np.linalg.norm(steps[1:] - steps[:-1], axis=-1)
+        if len(steps) > 1
+        else np.zeros(1)
+    )
     jerk = (
         np.linalg.norm(steps[2:] - 2.0 * steps[1:-1] + steps[:-2], axis=-1)
         if len(steps) > 2
@@ -106,9 +114,11 @@ def extract_gate_features(
     ]
     delta_xy = delta_phys[:, :2]
     delta_norm = np.linalg.norm(delta_xy, axis=-1)
-    step_norm = np.linalg.norm(
-        np.diff(rl_phys[:, :2], axis=0), axis=-1
-    ) if len(rl_phys) > 1 else np.ones(1)
+    step_norm = (
+        np.linalg.norm(np.diff(rl_phys[:, :2], axis=0), axis=-1)
+        if len(rl_phys) > 1
+        else np.ones(1)
+    )
     values += [
         float(np.abs(delta_phys).mean()),
         float(np.abs(delta_phys).max()),

@@ -29,9 +29,7 @@ def _as_array(values: list) -> np.ndarray:
     )
 
 
-def _project_to_geometry(
-    x: float, z: float, geometry: dict
-) -> Optional[dict]:
+def _project_to_geometry(x: float, z: float, geometry: dict) -> Optional[dict]:
     """Project a canonical point onto the fused progress polyline."""
     xs = _as_array(geometry["x_mean"])
     zs = _as_array(geometry["z_mean"])
@@ -76,7 +74,9 @@ def _project_to_geometry(
             )
             best = {
                 "distance": distance,
-                "progress": float(progress[left] + t * (progress[right] - progress[left])),
+                "progress": float(
+                    progress[left] + t * (progress[right] - progress[left])
+                ),
                 "yaw": float(yaw),
                 "speed": speed,
                 "confidence": confidence,
@@ -157,7 +157,7 @@ def _rank_prototypes(
             appearance_score = 1.0
         # Strongly prefer visually compatible prototypes; a high geometric
         # reliability should not override a poor appearance match.
-        weight = reliability * (appearance_score ** 2)
+        weight = reliability * (appearance_score**2)
         ranked.append((weight, appearance_score, prototype))
     ranked.sort(key=lambda item: -item[0])
     top = ranked[: max(int(config.top_k_prototypes), 1)]
@@ -248,9 +248,7 @@ def retrieve_memory(
 
     def retime_for(geometry: dict, progress_now: float) -> list[float]:
         progress_grid = geometry["progress"]
-        total_distance = max(
-            float(progress_grid[-1]) - float(progress_grid[0]), 1e-6
-        )
+        total_distance = max(float(progress_grid[-1]) - float(progress_grid[0]), 1e-6)
         values = []
         for j in range(int(config.frames)):
             value = (
@@ -271,7 +269,9 @@ def retrieve_memory(
     memory_tier = "multi_visit" if visit_count >= 2 else "single_visit"
     max_candidates = max(int(config.max_segment_candidates), 1)
     segment_candidates = []
-    for candidate_key, candidate_segment, candidate_score in scored_segments[:max_candidates]:
+    for candidate_key, candidate_segment, candidate_score in scored_segments[
+        :max_candidates
+    ]:
         candidate_visit_count = int(
             candidate_segment.get("n_source_visits")
             or candidate_segment.get("n_valid_visits")
@@ -295,9 +295,7 @@ def retrieve_memory(
                 "motion": candidate_segment.get("motion", {}),
                 "trajectory_modes": candidate_segment.get("trajectory_modes", []),
                 "current_progress": round(candidate_progress, 4),
-                "retime": retime_for(
-                    candidate_segment["geometry"], candidate_progress
-                ),
+                "retime": retime_for(candidate_segment["geometry"], candidate_progress),
                 "visit_count": candidate_visit_count,
                 "memory_tier": (
                     "multi_visit" if candidate_visit_count >= 2 else "single_visit"
@@ -323,10 +321,14 @@ def retrieve_memory(
         "confidence": {
             "retrieval_score": round(float(best_score["score"]), 6),
             "geometry_score": round(float(best_score["geometry_score"]), 6),
-            "segment_reliability": round(float(best_segment.get("reliability", 0.0)), 6),
+            "segment_reliability": round(
+                float(best_segment.get("reliability", 0.0)), 6
+            ),
             "progress_confidence": round(float(best_score["progress_confidence"]), 6),
             "n_valid_visits": int(best_segment.get("n_valid_visits", 0)),
-            "appearance_score": None if appearance_score is None else round(appearance_score, 6),
+            "appearance_score": (
+                None if appearance_score is None else round(appearance_score, 6)
+            ),
             "dpos": round(float(best_score["dpos"]), 4),
             "dyaw": round(float(best_score["dyaw"]), 4),
             "speed_ratio": round(float(best_score["speed_ratio"]), 4),

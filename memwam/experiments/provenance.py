@@ -32,7 +32,10 @@ def git_state(root: str | None = None) -> dict[str, Any]:
         )
     except (OSError, subprocess.SubprocessError):
         return {"commit": "unknown", "dirty": None}
-    return {"commit": commit.stdout.strip() or "unknown", "dirty": bool(status.stdout.strip())}
+    return {
+        "commit": commit.stdout.strip() or "unknown",
+        "dirty": bool(status.stdout.strip()),
+    }
 
 
 def runtime_info() -> dict[str, Any]:

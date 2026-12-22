@@ -46,10 +46,14 @@ class FrameView:
     source: str  # "log" or "synthetic"
 
 
-def split_spec(name: str = "mini", version: str | NavsimVersion | None = None) -> SplitSpec:
+def split_spec(
+    name: str = "mini", version: str | NavsimVersion | None = None
+) -> SplitSpec:
     """Resolve a logical split name to concrete v1/v2 directories."""
-    resolved = normalize_version(version) if version is not None else NavsimVersion(
-        paths.default_version(name)
+    resolved = (
+        normalize_version(version)
+        if version is not None
+        else NavsimVersion(paths.default_version(name))
     )
     if name in ("navhard", "navhard_two_stage") and resolved is NavsimVersion.V1:
         raise ValueError("navhard splits are only available in NAVSIM v2")
@@ -146,7 +150,9 @@ def frame_views(
     initial_token = str(getattr(metadata, "initial_token", "") or scene_token)
     is_synthetic = getattr(metadata, "corresponding_original_scene", None) is not None
     stream_id = f"{log_name}::{scene_token}" if is_synthetic else log_name
-    camera_root = synthetic_sensor_dir if is_synthetic and synthetic_sensor_dir else sensor_dir
+    camera_root = (
+        synthetic_sensor_dir if is_synthetic and synthetic_sensor_dir else sensor_dir
+    )
 
     views: list[FrameView] = []
     frames = list(getattr(scene, "frames", []) or [])
@@ -168,7 +174,9 @@ def frame_views(
         if image_path is None and camera_paths is not None:
             data_path = camera_paths.get(token)
             if data_path:
-                image_path = os.path.join(camera_root, data_path) if camera_root else data_path
+                image_path = (
+                    os.path.join(camera_root, data_path) if camera_root else data_path
+                )
 
         ordinal = index
         if ordinal_by_token is not None:
@@ -199,7 +207,9 @@ def dedupe_frames(frames: Iterable[FrameView]) -> list[FrameView]:
     unique: dict[str, FrameView] = {}
     for frame in frames:
         current = unique.get(frame.token)
-        if current is None or (current.image_path is None and frame.image_path is not None):
+        if current is None or (
+            current.image_path is None and frame.image_path is not None
+        ):
             unique[frame.token] = frame
 
     ordered = sorted(
@@ -282,7 +292,9 @@ class NavsimSceneSource:
 
     def _loader_for_log(self, log_name: str) -> Any:
         scene_filter = replace(self.scene_filter, log_names=[log_name])
-        return make_scene_loader(self.spec.version, self.spec, scene_filter, self._sensor())
+        return make_scene_loader(
+            self.spec.version, self.spec, scene_filter, self._sensor()
+        )
 
     def log_names(self) -> list[str]:
         if not os.path.isdir(self.spec.log_dir):

@@ -39,7 +39,8 @@ memwam/                      # installable package (current optimal framework)
   injection/               # action-memory prior/refiner, memory-token adapter and policy gate
     memory_token_adapter/  # bounded action-expert memory-token adapter and GRPO trainer hooks
     policy_gate/           # A2-adapted memory refinement, gating and geometric guard
-      configs/             # policy-gate presets (build, train, apply, tight guard)
+      dual_trust_region.py # dual-proposal action-space path trust-region gate
+      configs/             # policy-gate presets (build, train, apply, tight guard, dual gate)
   rl/                      # action-expert FlowGRPO LoRA RL pipeline
     run_grpo_safety.py     # risk-sensitive A2 safety-gate launcher
     run_grpo_memory_adapter.py  # frozen-LoRA memory-token-adapter launcher
@@ -238,8 +239,15 @@ prior-aware action-expert memory-token adapter on memory-active scenes
 `memwam/rl/configs/rl_grpo_memory_adapter.yaml`), and applies A2-adapted memory
 refinement with the tight lateral trust-region guard
 (`memwam/injection/policy_gate/configs/memory_policy_gate_memory_adapter_tight_guard.yaml`).
-This reaches the current full-navtest best PDMS **0.91173** on all 12,146
-scenes; `A2 + A2-adapted refiner tight guard` remains the fallback at `0.91157`.
+This reaches full-navtest PDMS **0.91173** on all 12,146 scenes. The current
+optimal pipeline adds a dual-proposal action-space path trust-region gate
+(`memwam/injection/policy_gate/dual_trust_region.py`, preset
+`memwam/injection/policy_gate/configs/memory_policy_gate_dual_trust_region.yaml`),
+which selects the memory-token-adapter proposal only when it shortens the path
+relative to the base proposal (`path_delta <= 0`, 3,109 of 5,992 active tokens)
+and keeps each proposal's refiner tight-guard rows. This reaches full-navtest
+PDMS **0.91193** on all 12,146 scenes; `A2 + A2-adapted refiner tight guard`
+remains the fallback at `0.91157`.
 
 - `A2` shapes the PDM reward as `raw * exp(-lambda * cost)` with
   `cost = (1 - NC) + (1 - DAC) + (1 - TTC)` and an online dual-ascent metric
@@ -261,7 +269,8 @@ scenes; `A2 + A2-adapted refiner tight guard` remains the fallback at `0.91157`.
 | A2 risk-sensitive safety-gate RL | 0.91118 | 0.98366 | 0.98296 | 0.85477 | 0.95999 | 1.00000 |
 | A2 + tight-lateral-guard memory refinement | 0.91157 | 0.98374 | 0.98329 | 0.85546 | 0.95999 | 1.00000 |
 | Frozen-LoRA bounded prior-aware memory-token adapter | 0.91142 | 0.98374 | 0.98329 | 0.85510 | 0.95982 | 1.00000 |
-| Memory-token adapter + tight-lateral-guard memory refinement | **0.91173** | 0.98382 | 0.98345 | 0.85568 | 0.95990 | 1.00000 |
+| Memory-token adapter + tight-lateral-guard memory refinement | 0.91173 | 0.98382 | 0.98345 | 0.85568 | 0.95990 | 1.00000 |
+| Dual-proposal path trust-region gate + tight guard | **0.91193** | 0.98382 | 0.98353 | 0.85569 | 0.96023 | 1.00000 |
 
 ```bash
 # risk-sensitive A2 action RL (prerequisite checkpoint)
@@ -273,9 +282,12 @@ python -m memwam.rl.run_grpo_memory_adapter \
 # full navtest evaluation of the memory-token-adapter checkpoint
 python -m memwam.rl.eval_memory_adapter \
   --config memwam/rl/configs/navtest_eval_memory_adapter.yaml
-# current-best memory refinement with tight lateral trust-region guard
+# single-proposal memory refinement with tight lateral trust-region guard
 python -m memwam.injection.policy_gate.apply_gate \
   --config memwam/injection/policy_gate/configs/memory_policy_gate_memory_adapter_tight_guard.yaml
+# dual-proposal action-space path trust-region gate (current-best 0.91193)
+python -m memwam.injection.policy_gate.dual_trust_region \
+  --config memwam/injection/policy_gate/configs/memory_policy_gate_dual_trust_region.yaml
 ```
 
 ### Action-expert memory-token adapter
@@ -297,9 +309,17 @@ degrades results. Combining this adapter with the validated A2-adapted refiner
 and tight lateral guard (917 selected tokens) reaches PDMS **0.91173**, which
 is `+0.000165` (SE `0.000260`) above the previous `0.91157` best point. A
 follow-up quality-polynomial gate plus action-space-aligned prior residual
-reduced full-navtest PDMS to `0.91111`, so that branch was discarded; the
-consolidated code/configs implement the `0.91173` best adapter. Artifacts are
-under `outputs/memwam/memory_token_adapter`.
+reduced full-navtest PDMS to `0.91111`, and an action-space memory residual
+head prototype reached 0.90817 on the 5,992 memory-active scenes (equivalent
+full-navtest about `0.91082`), so both branches were discarded. The dual
+action-space path trust-region gate between the base A2 proposal and the
+memory-token-adapter proposal (`path_delta <= 0`, selected 3,109 of 5,992 active
+tokens, each proposal followed by its refiner tight guard) reaches full-navtest
+PDMS **0.91193** (`+0.000193`, SE `0.000195` vs adapter+guard `0.91173`;
+`+0.000359`, SE `0.000172` vs A2+guard `0.91157`). The consolidated
+`memwam/injection/policy_gate/dual_trust_region.py` module and preset
+`memory_policy_gate_dual_trust_region.yaml` implement this current-best
+pipeline. Artifacts are under `outputs/memwam/memory_token_adapter`.
 
 ## Video-side memory injection
 

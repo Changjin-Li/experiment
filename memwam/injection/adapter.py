@@ -44,7 +44,9 @@ def _gather_time(x: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
     """Gather ``x [B, C, T, h, w]`` at time indices ``[B, T_out]``."""
     batch, channels, _, height, width = x.shape
     out_frames = index.shape[1]
-    expanded = index[:, None, :, None, None].expand(batch, channels, out_frames, height, width)
+    expanded = index[:, None, :, None, None].expand(
+        batch, channels, out_frames, height, width
+    )
     return torch.gather(x, 2, expanded)
 
 
@@ -76,7 +78,9 @@ def retime_latent(
         right = (left + 1).clamp(max=retime_frames - 1)
         weight = target_pixel_positions - left.float()
         source_pixel = schedule[left] * (1.0 - weight) + schedule[right] * weight
-        source_latent = source_pixel / max(float(retime_frames - 1), 1.0) * (latent_frames - 1)
+        source_latent = (
+            source_pixel / max(float(retime_frames - 1), 1.0) * (latent_frames - 1)
+        )
         source_positions.append(source_latent.clamp(0.0, float(latent_frames - 1)))
     positions = torch.stack(source_positions, dim=0)
     low = torch.floor(positions).long().clamp(0, latent_frames - 1)
@@ -149,7 +153,9 @@ class SpectralMemoryAdapter(nn.Module):
             float(band_prior_end), -float(band_prior_end), self.bands
         )
         self.register_buffer("band_prior", prior_bias)
-        pooled_dim = self.latent_channels * self.latent_frames * self.grid[0] * self.grid[1]
+        pooled_dim = (
+            self.latent_channels * self.latent_frames * self.grid[0] * self.grid[1]
+        )
         self.residual_fc1 = nn.Linear(pooled_dim + hidden, hidden)
         code_dim = self.rank * self.latent_frames * self.grid[0] * self.grid[1]
         self.residual_fc2 = nn.Linear(hidden, code_dim)
@@ -242,12 +248,9 @@ class SpectralMemoryAdapter(nn.Module):
         if reliability is not None:
             reliability_map = reliability[:, None]
             anchored = (
-                reliability_map * anchored
-                + (1.0 - reliability_map) * current_expanded
+                reliability_map * anchored + (1.0 - reliability_map) * current_expanded
             )
-            future_reliability = (
-                reliability[:, 1:] if frames > 1 else reliability
-            )
+            future_reliability = reliability[:, 1:] if frames > 1 else reliability
             reliability_summary = torch.stack(
                 [
                     future_reliability.mean(dim=(1, 2, 3)),
@@ -257,9 +260,7 @@ class SpectralMemoryAdapter(nn.Module):
                 ],
                 dim=-1,
             )
-            hidden_context = hidden_context + self.reliability_proj(
-                reliability_summary
-            )
+            hidden_context = hidden_context + self.reliability_proj(reliability_summary)
         if frame_confidence is None:
             frame_confidence = torch.ones(
                 batch, frames, device=memory.device, dtype=torch.float32
@@ -304,13 +305,15 @@ class SpectralMemoryAdapter(nn.Module):
                 mode="bilinear",
                 align_corners=False,
             ).reshape(batch, self.bands, frames, height, width)
-            spatial_logits = spatial_logits + gain_logits.permute(0, 2, 1)[
-                :, :, :, None, None
-            ]
+            spatial_logits = (
+                spatial_logits + gain_logits.permute(0, 2, 1)[:, :, :, None, None]
+            )
             gain_map = torch.sigmoid(spatial_logits)
 
         beta_logit = self.beta_head(hidden_context).squeeze(-1)
-        beta = self.beta_min + (self.beta_max - self.beta_min) * torch.sigmoid(beta_logit)
+        beta = self.beta_min + (self.beta_max - self.beta_min) * torch.sigmoid(
+            beta_logit
+        )
 
         delta = self.refine(anchored, hidden_context)
         if reliability_map is not None:
@@ -320,10 +323,7 @@ class SpectralMemoryAdapter(nn.Module):
             processed, gain_map if gain_map is not None else gains
         )
         if reliability_map is not None:
-            prior = (
-                reliability_map * prior
-                + (1.0 - reliability_map) * current_expanded
-            )
+            prior = reliability_map * prior + (1.0 - reliability_map) * current_expanded
         prior = torch.cat([current, prior[:, :, 1:]], dim=2)
         return {
             "memory_prior": prior,
@@ -347,9 +347,7 @@ class SpectralMemoryAdapter(nn.Module):
         """Return ``x_{sigma_0} = beta * prior + (1 - beta) * noise``."""
         weight = beta.view(-1, 1, 1, 1, 1)
         if reliability is not None:
-            rel = reliability.to(
-                device=memory_prior.device, dtype=torch.float32
-            )
+            rel = reliability.to(device=memory_prior.device, dtype=torch.float32)
             if rel.ndim == 3:
                 rel = rel.unsqueeze(0)
             if rel.shape[0] == 1 and weight.shape[0] > 1:

@@ -23,9 +23,7 @@ def ssim(gen: np.ndarray, real: np.ndarray) -> float:
 
     a = np.asarray(gen)
     b = np.asarray(real)
-    return float(
-        structural_similarity(a, b, channel_axis=2, data_range=255)
-    )
+    return float(structural_similarity(a, b, channel_axis=2, data_range=255))
 
 
 class LpipsMetric:
@@ -46,22 +44,30 @@ class LpipsMetric:
         if len(gen) != len(real):
             raise ValueError("gen and real must contain the same number of frames")
         torch = self.torch
-        gen_tensor = torch.stack(
-            [
-                torch.from_numpy(np.asarray(frame, dtype=np.float32))
-                .permute(2, 0, 1)
-                .to(self.device)
-                for frame in gen
-            ]
-        ) / 127.5 - 1.0
-        real_tensor = torch.stack(
-            [
-                torch.from_numpy(np.asarray(frame, dtype=np.float32))
-                .permute(2, 0, 1)
-                .to(self.device)
-                for frame in real
-            ]
-        ) / 127.5 - 1.0
+        gen_tensor = (
+            torch.stack(
+                [
+                    torch.from_numpy(np.asarray(frame, dtype=np.float32))
+                    .permute(2, 0, 1)
+                    .to(self.device)
+                    for frame in gen
+                ]
+            )
+            / 127.5
+            - 1.0
+        )
+        real_tensor = (
+            torch.stack(
+                [
+                    torch.from_numpy(np.asarray(frame, dtype=np.float32))
+                    .permute(2, 0, 1)
+                    .to(self.device)
+                    for frame in real
+                ]
+            )
+            / 127.5
+            - 1.0
+        )
         with torch.no_grad():
             scores = self.model(gen_tensor, real_tensor)
         return [float(value) for value in scores.reshape(-1).cpu()]

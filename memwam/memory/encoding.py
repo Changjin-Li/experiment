@@ -28,7 +28,10 @@ def build_vae(device: str = "cuda"):
     _prepare_imports()
     import torch
     from omegaconf import OmegaConf
-    from simwam.models.wan22.helpers.loader import _load_registered_model, _resolve_configs
+    from simwam.models.wan22.helpers.loader import (
+        _load_registered_model,
+        _resolve_configs,
+    )
 
     cfg = OmegaConf.load(f"{SIMWAM_ROOT}/configs/model/simwam_navsim.yaml")
     _, _, vae_config, _ = _resolve_configs(
@@ -54,7 +57,9 @@ def _preprocess(path: str, size: tuple[int, int]):
     if image is None:
         raise FileNotFoundError(f"cannot decode frame: {path}")
     image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    image = cv2.resize(image, (int(size[1]), int(size[0])), interpolation=cv2.INTER_AREA)
+    image = cv2.resize(
+        image, (int(size[1]), int(size[0])), interpolation=cv2.INTER_AREA
+    )
     tensor = torch.from_numpy(image).permute(2, 0, 1).float() / 255.0
     return (tensor - 0.5) / 0.5
 
@@ -70,9 +75,9 @@ def appearance_vector(latents: np.ndarray) -> np.ndarray:
     """Compact channel mean/std signature of the first latent frame."""
     array = np.asarray(latents, dtype=np.float32)
     first = array[:, 0]
-    return np.concatenate(
-        [first.mean(axis=(1, 2)), first.std(axis=(1, 2))]
-    ).astype(np.float32)
+    return np.concatenate([first.mean(axis=(1, 2)), first.std(axis=(1, 2))]).astype(
+        np.float32
+    )
 
 
 def encode_clip(

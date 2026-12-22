@@ -101,7 +101,10 @@ def main() -> None:
     val_actual = y[val_mask]
     corr = float(np.corrcoef(val_pred, val_actual)[0, 1]) if len(val_pred) > 1 else 0.0
     candidates = sorted(
-        set(float(value) for value in np.quantile(val_pred, np.linspace(0.05, 0.995, 80)))
+        set(
+            float(value)
+            for value in np.quantile(val_pred, np.linspace(0.05, 0.995, 80))
+        )
     )
     curve = {}
     best_threshold = float(candidates[0])

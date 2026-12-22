@@ -1,0 +1,11 @@
+# Dual-proposal memory trust-region gate on full-navtest predictions.
+base_actions_dir: outputs/memwam/rl_eval/safety_risk_gate_full/pred_actions
+base_rows: outputs/memwam/rl_eval/safety_risk_gate_full/rows.jsonl
+base_guard_rows: outputs/memwam/memory_policy_gate/navtest_a2_refiner_tight_guard/rows_gated.jsonl
+adapter_actions_dir: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large/pred_actions
+adapter_rows: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large/rows.jsonl
+adapter_guard_rows: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large/refiner_tight_guard/rows_gated.jsonl
+features: outputs/evaluation/navtest_action_features.npz
+out_dir: outputs/memwam/memory_token_adapter/navtest_eval_frozen_lora_memory_prior_large/dual_trust_region_guard
+path_delta_threshold: 0.0
+workers: 32

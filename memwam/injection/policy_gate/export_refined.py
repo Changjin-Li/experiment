@@ -60,7 +60,11 @@ def main() -> None:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
         loaded = dict(pool.map(load_action, tokens.tolist()))
-    valid = [idx for idx, token in enumerate(tokens.tolist()) if loaded.get(token) is not None]
+    valid = [
+        idx
+        for idx, token in enumerate(tokens.tolist())
+        if loaded.get(token) is not None
+    ]
     log(f"tokens={len(tokens)} valid_actions={len(valid)}")
     pred_dir = os.path.join(args.out_dir, "pred_actions")
     os.makedirs(pred_dir, exist_ok=True)
@@ -98,7 +102,9 @@ def main() -> None:
         "logvar_gate_scale": float(args.logvar_gate_scale),
         "elapsed": round(time.time() - started, 1),
     }
-    save_json(os.path.join(args.out_dir, "export_summary.json"), summary, config=vars(args))
+    save_json(
+        os.path.join(args.out_dir, "export_summary.json"), summary, config=vars(args)
+    )
     log(json.dumps(summary))
 
 

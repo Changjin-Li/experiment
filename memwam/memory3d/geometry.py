@@ -84,9 +84,10 @@ def kabsch_rotation(source: np.ndarray, target: np.ndarray) -> np.ndarray:
     """Rotation ``R`` minimizing ``||R a_i - b_i||`` over frame pairs."""
     matrix = np.zeros((3, 3), dtype=np.float64)
     for source_i, target_i in zip(source, target):
-        matrix += np.asarray(target_i, dtype=np.float64) @ np.asarray(
-            source_i, dtype=np.float64
-        ).T
+        matrix += (
+            np.asarray(target_i, dtype=np.float64)
+            @ np.asarray(source_i, dtype=np.float64).T
+        )
     u, _, vt = np.linalg.svd(matrix)
     correction = np.ones(3, dtype=np.float64)
     correction[2] = np.sign(np.linalg.det(u @ vt))
@@ -107,12 +108,13 @@ def align_similarity(
         known_centers, dtype=np.float64
     ).mean(axis=0)
     denominator = float(np.sum(delta_a * delta_a))
-    scale = float(np.sum(delta_k * delta_a) / denominator) if denominator > 1e-12 else 1.0
-    scale = max(scale, 1e-4)
-    translation = (
-        np.asarray(known_centers, dtype=np.float64).mean(axis=0)
-        - scale * aligned.mean(axis=0)
+    scale = (
+        float(np.sum(delta_k * delta_a) / denominator) if denominator > 1e-12 else 1.0
     )
+    scale = max(scale, 1e-4)
+    translation = np.asarray(known_centers, dtype=np.float64).mean(
+        axis=0
+    ) - scale * aligned.mean(axis=0)
     return scale, rotation, translation
 
 
@@ -157,9 +159,7 @@ def estimate_road_depth_scale(
     x1 = int(column_range[1] * width)
     if y1 <= y0 or x1 <= x0:
         return 1.0
-    ys, xs = np.meshgrid(
-        np.arange(y0, y1), np.arange(x0, x1), indexing="ij"
-    )
+    ys, xs = np.meshgrid(np.arange(y0, y1), np.arange(x0, x1), indexing="ij")
     expected = ground_height * fy / np.maximum(ys.astype(np.float64) - cy, 1.0)
     ratios = []
     for index in range(frames):

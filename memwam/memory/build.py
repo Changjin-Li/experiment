@@ -46,7 +46,9 @@ def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
     return float(sorted_values[min(index, len(sorted_values) - 1)])
 
 
-def _weighted_quantile(values: np.ndarray, weights: np.ndarray, quantile: float) -> float:
+def _weighted_quantile(
+    values: np.ndarray, weights: np.ndarray, quantile: float
+) -> float:
     if len(values) == 0:
         return float("nan")
     order = np.argsort(values, kind="stable")
@@ -133,9 +135,7 @@ def _visit_mode_descriptor(visit: dict) -> np.ndarray:
     )
 
 
-def aggregate_trajectory_modes(
-    visits: list[dict], config: MemoryConfig
-) -> list[dict]:
+def aggregate_trajectory_modes(visits: list[dict], config: MemoryConfig) -> list[dict]:
     """Cluster aligned visits into deterministic lane/speed behaviour modes."""
     max_modes = max(int(config.trajectory_modes), 1)
     threshold = max(float(config.trajectory_mode_distance), 1e-6)
@@ -161,9 +161,7 @@ def aggregate_trajectory_modes(
             if distance < best_distance:
                 best_distance = distance
                 best_index = cluster_index
-        if best_index < 0 or (
-            best_distance > threshold and len(clusters) < max_modes
-        ):
+        if best_index < 0 or (best_distance > threshold and len(clusters) < max_modes):
             clusters.append(
                 {
                     "centroid": descriptor.copy(),
@@ -173,21 +171,18 @@ def aggregate_trajectory_modes(
         else:
             cluster = clusters[best_index]
             cluster["members"].append(index)
-            cluster["centroid"] = np.mean(
-                descriptors[cluster["members"]], axis=0
-            )
+            cluster["centroid"] = np.mean(descriptors[cluster["members"]], axis=0)
     modes = []
     total_weight = sum(
-        max(float(visits[index]["quality"]), 1e-6)
-        for index in range(len(visits))
+        max(float(visits[index]["quality"]), 1e-6) for index in range(len(visits))
     )
     for cluster in clusters:
         member_indices = cluster["members"]
         members = [visits[index] for index in member_indices]
         mode_geometry = aggregate_geometry(members, config)
-        weight = sum(
-            max(float(member["quality"]), 1e-6) for member in members
-        ) / max(total_weight, 1e-6)
+        weight = sum(max(float(member["quality"]), 1e-6) for member in members) / max(
+            total_weight, 1e-6
+        )
         modes.append(
             {
                 "weight": round(float(weight), 6),
@@ -243,10 +238,14 @@ def aggregate_geometry(visits: list[dict], config: MemoryConfig) -> dict:
         x_mean, x_std = _robust_scalar(xs, weights, config.huber_scale)
         z_mean, z_std = _robust_scalar(zs, weights, config.huber_scale)
         yaw_mean, yaw_std = _robust_circular(
-            yaws, weights, max(config.huber_scale / max(config.segment_length_m, 1.0), 1e-3)
+            yaws,
+            weights,
+            max(config.huber_scale / max(config.segment_length_m, 1.0), 1e-3),
         )
         curvature_mean, curvature_std = _robust_scalar(
-            curvatures, weights, max(config.huber_scale / max(config.segment_length_m, 1.0), 1e-4)
+            curvatures,
+            weights,
+            max(config.huber_scale / max(config.segment_length_m, 1.0), 1e-4),
         )
         speed_median = _weighted_median(speeds, weights)
         speed_q10 = _weighted_quantile(speeds, weights, 0.1)
@@ -255,9 +254,7 @@ def aggregate_geometry(visits: list[dict], config: MemoryConfig) -> dict:
             x_std = max(x_std, float(config.single_visit_std_x))
             z_std = max(z_std, float(config.single_visit_std_z))
             yaw_std = max(yaw_std, float(config.single_visit_std_yaw))
-            curvature_std = max(
-                curvature_std, float(config.single_visit_std_curvature)
-            )
+            curvature_std = max(curvature_std, float(config.single_visit_std_curvature))
             speed_half = 1.2816 * float(config.single_visit_speed_sigma)
             speed_q10 = max(0.0, float(speed_median) - speed_half)
             speed_q90 = float(speed_median) + speed_half
@@ -302,7 +299,9 @@ def aggregate_geometry(visits: list[dict], config: MemoryConfig) -> dict:
         "confidence": _to_json_list(arrays["confidence"]),
         "consistency": _to_json_list(arrays["consistency"]),
         "mean_consistency": _finite_or_none(
-            float(np.nanmean(arrays["consistency"])) if np.any(arrays["consistency"] > 0) else 0.0
+            float(np.nanmean(arrays["consistency"]))
+            if np.any(arrays["consistency"] > 0)
+            else 0.0
         ),
     }
 
@@ -318,7 +317,9 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
 
 def _cluster_prototypes(encoded: list[dict], config: MemoryConfig) -> list[list[dict]]:
     """Greedy appearance clustering of visit clips; deterministic order."""
-    ordered = sorted(encoded, key=lambda item: (-item["quality"], item["entry"]["token"]))
+    ordered = sorted(
+        encoded, key=lambda item: (-item["quality"], item["entry"]["token"])
+    )
     clusters: list[dict] = []
     for item in ordered:
         best_index = -1
@@ -328,12 +329,9 @@ def _cluster_prototypes(encoded: list[dict], config: MemoryConfig) -> list[list[
             if similarity > best_similarity:
                 best_similarity = similarity
                 best_index = index
-        if (
-            not clusters
-            or (
-                best_similarity < float(config.appearance_threshold)
-                and len(clusters) < int(config.max_prototypes)
-            )
+        if not clusters or (
+            best_similarity < float(config.appearance_threshold)
+            and len(clusters) < int(config.max_prototypes)
         ):
             clusters.append(
                 {
@@ -344,7 +342,9 @@ def _cluster_prototypes(encoded: list[dict], config: MemoryConfig) -> list[list[
         else:
             cluster = clusters[best_index]
             cluster["members"].append(item)
-            signatures = np.stack([member["signature"] for member in cluster["members"]])
+            signatures = np.stack(
+                [member["signature"] for member in cluster["members"]]
+            )
             centroid = signatures.mean(axis=0)
             norm = float(np.linalg.norm(centroid))
             cluster["centroid"] = centroid / norm if norm > 1e-12 else centroid
@@ -377,7 +377,9 @@ def _select_visits_diverse(visits: list[dict], limit: int) -> list[dict]:
     """Select up to ``limit`` visits spread across traversal timestamps."""
     if len(visits) <= limit:
         return list(visits)
-    order = sorted(visits, key=lambda item: (item["entry"]["ts"], item["entry"]["token"]))
+    order = sorted(
+        visits, key=lambda item: (item["entry"]["ts"], item["entry"]["token"])
+    )
     indices = np.linspace(0, len(order) - 1, int(limit)).round().astype(int)
     selected = []
     used = set()
@@ -439,12 +441,9 @@ def build_prototypes_paths(
             if similarity > best_similarity:
                 best_similarity = similarity
                 best_index = index
-        if (
-            not clusters
-            or (
-                best_similarity < float(config.appearance_threshold)
-                and len(clusters) < int(config.max_prototypes)
-            )
+        if not clusters or (
+            best_similarity < float(config.appearance_threshold)
+            and len(clusters) < int(config.max_prototypes)
         ):
             clusters.append({"centroid": item["descriptor"].copy(), "members": [item]})
         else:
@@ -463,7 +462,9 @@ def build_prototypes_paths(
         pairs = []
         for i in range(len(members)):
             for j in range(i + 1, len(members)):
-                pairs.append(_cosine(members[i]["descriptor"], members[j]["descriptor"]))
+                pairs.append(
+                    _cosine(members[i]["descriptor"], members[j]["descriptor"])
+                )
         intra = float(np.mean(pairs)) if pairs else 1.0
         medoid = members[0]
         if len(members) > 1:
@@ -570,7 +571,9 @@ def build_prototypes(
         prototypes.append(
             {
                 "clip_path": clip_path,
-                "appearance": [round(float(value), 6) for value in medoid["signature"].tolist()],
+                "appearance": [
+                    round(float(value), 6) for value in medoid["signature"].tolist()
+                ],
                 "cluster_size": len(members),
                 "intra_similarity": round(float(intra), 6),
                 "reliability": round(float(reliability), 6),
@@ -697,19 +700,21 @@ def build_memory(
         if len(visits) < int(config.min_visits_per_segment):
             continue
         if len(visits) > int(config.max_visits_per_segment):
-            visits = sorted(visits, key=lambda item: (-item["quality"], item["entry"]["ts"]))[
-                : int(config.max_visits_per_segment)
-            ]
+            visits = sorted(
+                visits, key=lambda item: (-item["quality"], item["entry"]["ts"])
+            )[: int(config.max_visits_per_segment)]
         total_visits += len(visits)
-        poses = np.asarray([visit["entry"]["pose"] for visit in visits], dtype=np.float64)
+        poses = np.asarray(
+            [visit["entry"]["pose"] for visit in visits], dtype=np.float64
+        )
         weights = np.asarray([max(visit["quality"], 1e-6) for visit in visits])
         canonical_x = float(np.median(poses[:, 0]))
         canonical_y = float(np.median(poses[:, 1]))
-        canonical_yaw = float(
-            _circular_mean(poses[:, 2], weights)
-        )
+        canonical_yaw = float(_circular_mean(poses[:, 2], weights))
         canonical_frame = [canonical_x, canonical_y, canonical_yaw]
-        aligned = [transform_visit_to_canonical(visit, canonical_frame) for visit in visits]
+        aligned = [
+            transform_visit_to_canonical(visit, canonical_frame) for visit in visits
+        ]
 
         geometry = aggregate_geometry(aligned, config)
         trajectory_modes = aggregate_trajectory_modes(aligned, config)
@@ -720,7 +725,12 @@ def build_memory(
             "curvature_mean": geometry["curvature_mean"],
         }
         prototypes = build_prototypes(
-            aligned, config, encode_fn, clips_dir, key, descriptor_cache=descriptor_cache
+            aligned,
+            config,
+            encode_fn,
+            clips_dir,
+            key,
+            descriptor_cache=descriptor_cache,
         )
         total_prototypes += len(prototypes)
         structure_order = _select_visits_diverse(

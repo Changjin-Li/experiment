@@ -13,7 +13,9 @@ import yaml
 from memwam.data import devkit
 
 
-def navtest_log_names(split_config: str, split_logs_key: str, scene_filter: str) -> list[str]:
+def navtest_log_names(
+    split_config: str, split_logs_key: str, scene_filter: str
+) -> list[str]:
     """Official navtest log list (scene-filter logs intersected with the split)."""
     with open(scene_filter, "r", encoding="utf-8") as handle:
         filter_logs = list(yaml.safe_load(handle).get("log_names") or [])
@@ -23,7 +25,9 @@ def navtest_log_names(split_config: str, split_logs_key: str, scene_filter: str)
     return [name for name in filter_logs if name in allowed]
 
 
-def token_to_log(log_dir: str, log_names: list[str], scene_filter_path: str) -> dict[str, str]:
+def token_to_log(
+    log_dir: str, log_names: list[str], scene_filter_path: str
+) -> dict[str, str]:
     """Map every navtest scene token to its log using the official SceneLoader."""
     scene_filter = devkit.load_scene_filter("v1", scene_filter_path)
     scene_filter.log_names = log_names

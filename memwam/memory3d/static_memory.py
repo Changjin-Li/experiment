@@ -30,9 +30,7 @@ def compose_static_memory(
     """Build a static memory latent and its per-cell reliability map."""
     prototype = np.asarray(prototype_latent, dtype=np.float32)
     rendered = np.asarray(rendered_latent, dtype=np.float32)
-    confidence = np.maximum(
-        np.asarray(rendered_confidence, dtype=np.float32), 0.0
-    )
+    confidence = np.maximum(np.asarray(rendered_confidence, dtype=np.float32), 0.0)
     if prototype.shape != rendered.shape:
         raise ValueError(
             f"prototype shape {prototype.shape} != rendered shape {rendered.shape}"
@@ -46,9 +44,7 @@ def compose_static_memory(
     reliability = np.clip(
         reliability * float(np.clip(reliability_scale, 0.0, 1.0)), 0.0, 1.0
     ).astype(np.float32)
-    weight = np.clip(
-        float(replacement_weight) * reliability, 0.0, 1.0
-    )[None, :, :, :]
+    weight = np.clip(float(replacement_weight) * reliability, 0.0, 1.0)[None, :, :, :]
     memory = prototype + weight * (rendered - prototype)
     return {
         "latent": memory.astype(np.float32),

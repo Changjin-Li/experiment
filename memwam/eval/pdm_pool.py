@@ -56,11 +56,19 @@ def build_pdm_scorer(
     from navsim.common.dataclasses import SceneFilter, SensorConfig, Trajectory
     from navsim.common.dataloader import SceneLoader
     from navsim.evaluate.pdm_score import pdm_score
-    from navsim.planning.metric_caching.metric_cache_processor import MetricCacheProcessor
+    from navsim.planning.metric_caching.metric_cache_processor import (
+        MetricCacheProcessor,
+    )
     from navsim.planning.scenario_builder.navsim_scenario import NavSimScenario
-    from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_scorer import PDMScorer
-    from navsim.planning.simulation.planner.pdm_planner.simulation.pdm_simulator import PDMSimulator
-    from nuplan.planning.simulation.trajectory.trajectory_sampling import TrajectorySampling
+    from navsim.planning.simulation.planner.pdm_planner.scoring.pdm_scorer import (
+        PDMScorer,
+    )
+    from navsim.planning.simulation.planner.pdm_planner.simulation.pdm_simulator import (
+        PDMSimulator,
+    )
+    from nuplan.planning.simulation.trajectory.trajectory_sampling import (
+        TrajectorySampling,
+    )
 
     meta = os.path.join(NAVSIM_DATA_ROOT, "navsim_logs", split)
     maps = os.path.join(NAVSIM_DATA_ROOT, "maps")
@@ -70,7 +78,9 @@ def build_pdm_scorer(
     )
     simulator = PDMSimulator(proposal)
     scorer = PDMScorer(proposal)
-    processor = MetricCacheProcessor(cache_path=NAVSIM_METRIC_CACHE, force_feature_computation=False)
+    processor = MetricCacheProcessor(
+        cache_path=NAVSIM_METRIC_CACHE, force_feature_computation=False
+    )
 
     class Scorer:
         def __init__(self):
@@ -78,7 +88,9 @@ def build_pdm_scorer(
             self._tokens = set()
             self._cache_index: dict[str, Path] | None = None
 
-        def _metric_cache_path(self, token: str, log_name: str | None = None) -> Path | None:
+        def _metric_cache_path(
+            self, token: str, log_name: str | None = None
+        ) -> Path | None:
             """Return ``<cache>/<log>/unknown/<token>/metric_cache.pkl`` if present."""
             if log_name:
                 direct = (
@@ -136,7 +148,9 @@ def build_pdm_scorer(
                 if token not in self._tokens:
                     raise KeyError(token)
                 scene = self._loader.get_scene_from_token(token)
-                scenario = NavSimScenario(scene, map_root=maps, map_version="nuplan-maps-v1.0")
+                scenario = NavSimScenario(
+                    scene, map_root=maps, map_version="nuplan-maps-v1.0"
+                )
                 processor.compute_metric_cache(scenario)
                 direct = (
                     Path(NAVSIM_METRIC_CACHE)
@@ -149,7 +163,8 @@ def build_pdm_scorer(
                     cache_path = direct
                 else:
                     cache_path = next(
-                        Path(NAVSIM_METRIC_CACHE).rglob(f"{token}/metric_cache.pkl"), None
+                        Path(NAVSIM_METRIC_CACHE).rglob(f"{token}/metric_cache.pkl"),
+                        None,
                     )
                 if cache_path is None:
                     raise RuntimeError(f"metric cache missing for {token}")

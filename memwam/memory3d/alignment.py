@@ -30,10 +30,7 @@ def visit_camera_frames(
     """Camera ``(first_pose, center, rotation)`` for each latent temporal slot."""
     yaws = np.asarray([float(entry["pose"][2]) for entry in window_entries])
     speeds = np.asarray(
-        [
-            float(np.hypot(entry["ego"][0], entry["ego"][1]))
-            for entry in window_entries
-        ]
+        [float(np.hypot(entry["ego"][0], entry["ego"][1])) for entry in window_entries]
     )
     timestamps = np.asarray([float(entry["ts"]) / 1e6 for entry in window_entries])
     track = relative_track(yaws, speeds, timestamps)
@@ -54,10 +51,7 @@ def slot_camera_frames(
     """Camera ``(first_pose, center, rotation)`` for each sampled VGGT frame."""
     yaws = np.asarray([float(entry["pose"][2]) for entry in window_entries])
     speeds = np.asarray(
-        [
-            float(np.hypot(entry["ego"][0], entry["ego"][1]))
-            for entry in window_entries
-        ]
+        [float(np.hypot(entry["ego"][0], entry["ego"][1])) for entry in window_entries]
     )
     timestamps = np.asarray([float(entry["ts"]) / 1e6 for entry in window_entries])
     track = relative_track(yaws, speeds, timestamps)
@@ -103,4 +97,6 @@ def resolve_prototype_camera(
     )
     if visit is None:
         return None
-    return entries[start : start + int(frames)], [int(v) for v in visit["frame_indices"]]
+    return entries[start : start + int(frames)], [
+        int(v) for v in visit["frame_indices"]
+    ]

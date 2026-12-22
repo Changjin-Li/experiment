@@ -45,12 +45,8 @@ def compute_refinement(
             refiner(memory_features, base_t, prior_norm, prior_weights)
             for refiner in refiners
         ]
-        delta = torch.stack([item["delta_phys"] for item in outputs], dim=0).mean(
-            dim=0
-        )
-        log_var = torch.stack([item["log_var"] for item in outputs], dim=0).mean(
-            dim=0
-        )
+        delta = torch.stack([item["delta_phys"] for item in outputs], dim=0).mean(dim=0)
+        log_var = torch.stack([item["log_var"] for item in outputs], dim=0).mean(dim=0)
         if logvar_gate:
             gate = torch.exp(-float(logvar_gate_scale) * log_var).clamp(0.25, 1.0)
             delta_gated = delta * gate.unsqueeze(-1)
@@ -74,6 +70,6 @@ def trajectory_ade(pred_phys: np.ndarray, target_phys: np.ndarray) -> np.ndarray
 
 
 def target_physical(target_norm: np.ndarray) -> np.ndarray:
-    return denormalize_action_poses(
-        np.asarray(target_norm, dtype=np.float32)
-    ).astype(np.float32)
+    return denormalize_action_poses(np.asarray(target_norm, dtype=np.float32)).astype(
+        np.float32
+    )
