@@ -48,6 +48,13 @@ memwam/                      # installable package (current optimal framework)
   memory/                  # route-memory build, retrieval, encoding and structure
   memory3d/                # VGGT reconstruction, 3D consensus and multi-visit fusion
   injection/               # action-memory prior/refiner, memory-token adapter, policy gate and trajectory transformer
+    latent_init/           # dual-branch posterior memory and coupled video/action latent initializer
+      memory_prior.py      # video posterior, action posterior and joint support construction
+      network.py           # coupled posterior encoders, bidirectional fusion and initialization operators
+      rollout.py           # joint memory-conditioned video/action rollout and action denoising
+      data.py              # joint video/action pair joining and lazy dataset
+      train.py             # config-driven coupled initializer training
+      evaluate.py          # held-out prior/initialization evaluation
     memory_token_adapter/  # bounded action-expert memory-token adapter and GRPO trainer hooks
     memory_trajectory_transformer/  # 137.3M multi-hypothesis trajectory transformer and verifier
       eval_trust_region_navtest.py  # full-navtest trust-region refinement evaluator
@@ -187,6 +194,12 @@ removes dynamic-scene distractors before injection:
   cells take the full-spectrum static rendered latent, unsupported cells fall
   back to the prototype latent, and a per-cell static reliability map is stored
   with the fused clip (`latents [48,3,24,42]` + `reliability [3,24,42]`);
+- `memwam.memory3d.posterior` upgrades this representation to a Bayesian
+  posterior: surfel fusion accumulates per-cell feature variance from the
+  multi-visit VGGT render, `compose_static_posterior` stores the prototype/static
+  mixture mean, posterior variance and per-band spectral precision, and fused
+  clips optionally carry `variance [3,24,42]` and `band_precision [4,3]` fields
+  (enabled by default with `posterior_fusion: 1`);
 - single-visit segments use intra-visit pseudo-view consensus with reliability
   scale `0.5`; multi-visit segments use cross-visit consensus with scale `1.0`.
 
@@ -410,6 +423,66 @@ the repository; its result artifacts remain under `outputs/memwam_rl/` on the
 server for reference. The current research direction returns to memory-based
 latent initialization (instead of pure-noise denoising) for both video and
 action branches.
+
+## Dual-branch memory posterior and latent initialization
+
+`memwam/memory3d/posterior.py` and `memwam/injection/latent_init/` implement the
+memory-initialization direction that replaces pure-noise rectified-flow starts
+on both SimWAM branches with coupled memory posteriors:
+
+- **Posterior memory construction.** VGGT surfels keep the visibility-consensus
+  static weights and additionally accumulate per-cell latent feature variance.
+  `multi_visit_latent_posterior` fuses repeated visits with robust precision
+  weights into a mean/variance posterior and a per-band spectral precision
+  summary (coarse structure and fine detail receive separate reliability
+  weights); `compose_static_posterior` fuses the static 3D render with the
+  appearance prototype as a two-component posterior mixture whose variance
+  includes prototype/static disagreement. Fused clips remain
+  backward-compatible and optionally store `variance` and `band_precision`.
+- **Aligned video/action priors.** `latent_init/memory_prior.py` retimes the
+  video latent posterior together with its reliability, variance and band
+  precision, builds a multi-mode action posterior from retrieved route modes
+  with per-step variance/precision in normalized SimWAM action space, and
+  derives a current-ego constant-acceleration anchor. The shared joint support
+  combines static 3D reliability with route-mode confidence.
+- **Coupled initializer network.** `CoupledLatentInitializer` (`network.py`,
+  ~3.8M parameters in the full preset) encodes the video posterior into
+  spatially pooled grid tokens plus frequency-band tokens and the action
+  posterior into horizon tokens, runs bidirectional video/action cross-attention
+  fusion blocks, and predicts coupled video residual/band corrections, action
+  residual/gate corrections, a shared joint confidence and branch-wise memory
+  weights. The video prior uses a Wiener-style spectral residual update around
+  the current frame anchor, while the action prior blends the route posterior
+  with the ego kinematic anchor by posterior precision.
+- **Consistent rectified-flow initialization.** For each branch the initial
+  state is `x_sigma0 = (1 - sigma0) * prior + sigma0 * noise` with
+  `sigma0 = 1 - beta`; the shared joint confidence modulates both branch betas
+  and the first video frame stays pinned to the current frame latent. With
+  `active = 0` the initializer reproduces pure-noise initialization exactly.
+  `rollout.py` provides joint video/action memory-conditioned rollout from the
+  coupled initial states plus optional spectral video guidance.
+- **Training and evaluation.** `train.py` joins video retrieval pairs with the
+  action feature cache by token and trains the initializer with weighted latent
+  MSE, spectral band loss, heteroscedastic NLLs, physical ADE/FDE/heading losses
+  and joint confidence calibration; `evaluate.py` reports held-out prior and
+  anchor-relative metrics. Both are fully config-driven:
+  `configs/latent_init/train_joint.yaml` and `configs/latent_init/eval_joint.yaml`.
+  A server pilot on 130 joined trainval pairs (110 train / 20 val, 12 epochs)
+  reached video weighted latent MSE `0.6620 -> 0.5360` (20/20 val scenes
+  improved over the current-frame anchor) and physical action ADE
+  `0.8127 -> 0.7298` (45% improved over the kinematic anchor); this is a small
+  held-out pilot, not a full-navtest policy result. Artifacts are under
+  `outputs/latent_init/joint_pilot` and `outputs/latent_init/joint_pilot_eval`.
+
+```bash
+# rebuild static memory with posterior variance and per-band precision
+python -m memwam.memory3d.pipeline --config configs/memory/build_3d.yaml
+# train and evaluate the coupled video/action memory latent initializer
+python -m memwam.injection.latent_init.train \
+  --config configs/latent_init/train_joint.yaml
+python -m memwam.injection.latent_init.evaluate \
+  --config configs/latent_init/eval_joint.yaml
+```
 
 ## Video-side memory injection
 

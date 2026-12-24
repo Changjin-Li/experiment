@@ -1,0 +1,14 @@
+# Evaluate the coupled memory latent initializer on held-out joint pairs.
+checkpoint: outputs/latent_init/joint_init/checkpoint_best.pt
+pairs: outputs/injection/pairs_trainval.json
+action_cache: outputs/injection/action_refiner/trainval_features.npz
+out: outputs/latent_init/joint_eval
+split: val
+seed: 42
+val_fraction: 0.15
+batch_size: 16
+max_records: 0
+num_workers: 0
+num_threads: 1
+device: cuda
+limit_batches: 0

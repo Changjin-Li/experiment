@@ -43,7 +43,8 @@ $ResultDirs = @(
     "outputs/evaluation",
     "outputs/memwam/rl_eval",
     "outputs/memwam/memory_trajectory_transformer/navtest_eval_trust_region_full",
-    "outputs/memwam/memory_trajectory_transformer/navtest_eval_trust_region_gated_full"
+    "outputs/memwam/memory_trajectory_transformer/navtest_eval_trust_region_gated_full",
+    "outputs/latent_init"
 )
 
 $SshArgs = @("-o", "StrictHostKeyChecking=accept-new")

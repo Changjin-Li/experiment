@@ -49,6 +49,7 @@ from memwam.memory3d.fusion import appearance_weights_from_descriptors
 from memwam.memory3d.geometry import camera_intrinsics, map_to_canonical
 from memwam.memory3d.reconstruction import load_vggt_model, reconstruct_visit
 from memwam.memory3d.static_memory import compose_static_memory
+from memwam.memory3d.posterior import compose_static_posterior
 from memwam.memory3d.surfel import (
     build_segment_surfels,
     fuse_surfels_for_prototype,
@@ -519,6 +520,8 @@ def _process_segment(
         fused_reliability = np.ones(
             (latent_frames, latent_h, latent_w), dtype=np.float32
         )
+        fused_variance = None
+        fused_band_precision = None
         static_memory_stats = {"applied": False}
         if prototype_camera is not None:
             prototype_window, prototype_indices = prototype_camera
@@ -551,19 +554,49 @@ def _process_segment(
                         if single_visit
                         else 1.0
                     )
-                    composed = compose_static_memory(
-                        prototype_latent,
-                        surfel_render["latent"],
-                        surfel_confidence,
-                        reliability_target=float(args.static_memory_reliability_target),
-                        replacement_weight=float(args.static_memory_replacement_weight),
-                        reliability_scale=reliability_scale,
-                    )
+                    if bool(args.posterior_fusion):
+                        composed = compose_static_posterior(
+                            prototype_latent,
+                            surfel_render["latent"],
+                            surfel_confidence,
+                            rendered_variance=surfel_render.get("variance"),
+                            reliability_target=float(
+                                args.static_memory_reliability_target
+                            ),
+                            replacement_weight=float(
+                                args.static_memory_replacement_weight
+                            ),
+                            reliability_scale=reliability_scale,
+                            prior_variance=float(args.posterior_prior_variance),
+                            observation_variance_floor=float(
+                                args.posterior_observation_floor
+                            ),
+                            band_count=int(args.posterior_band_count),
+                        )
+                    else:
+                        composed = compose_static_memory(
+                            prototype_latent,
+                            surfel_render["latent"],
+                            surfel_confidence,
+                            reliability_target=float(
+                                args.static_memory_reliability_target
+                            ),
+                            replacement_weight=float(
+                                args.static_memory_replacement_weight
+                            ),
+                            reliability_scale=reliability_scale,
+                        )
                     fused = composed["latent"]
                     fused_reliability = composed["reliability"]
+                    fused_variance = composed.get("variance")
+                    fused_band_precision = composed.get("band_precision")
                     static_memory_stats = {
                         "applied": True,
-                        "mode": "visibility_surfel_static_memory",
+                        "mode": (
+                            "visibility_surfel_static_posterior"
+                            if bool(args.posterior_fusion)
+                            else "visibility_surfel_static_memory"
+                        ),
                         "evidence_mode": (
                             "intra_visit" if single_visit else "cross_visit"
                         ),
@@ -577,6 +610,9 @@ def _process_segment(
                         ),
                         "latent_coverage": round(composed["coverage"], 4),
                         "mean_reliability": round(composed["mean_reliability"], 4),
+                        "mean_variance": round(
+                            float(composed.get("mean_variance", 0.0)), 4
+                        ),
                         "surfels": surfel_render["stats"],
                         "voxel_size": float(args.surfel_voxel_size),
                     }
@@ -614,11 +650,15 @@ def _process_segment(
         fused_name = fusion_cache_name(clip_path, memory_config)
         fused_path = os.path.join(out_root, "fused_clips", fused_name)
         os.makedirs(os.path.dirname(fused_path), exist_ok=True)
-        np.savez(
-            fused_path,
-            latents=fused.astype(np.float16),
-            reliability=fused_reliability.astype(np.float16),
-        )
+        fused_payload = {
+            "latents": fused.astype(np.float16),
+            "reliability": fused_reliability.astype(np.float16),
+        }
+        if fused_variance is not None:
+            fused_payload["variance"] = fused_variance.astype(np.float16)
+        if fused_band_precision is not None:
+            fused_payload["band_precision"] = fused_band_precision.astype(np.float16)
+        np.savez(fused_path, **fused_payload)
         diagnostics_out["fused_path"] = fused_path
         record["prototypes"].append(diagnostics_out)
         log(
@@ -689,6 +729,10 @@ def main() -> None:
     parser.add_argument("--static-memory-reliability-target", type=float, default=0.5)
     parser.add_argument("--static-memory-replacement-weight", type=float, default=1.0)
     parser.add_argument("--static-memory-min-coverage", type=float, default=0.02)
+    parser.add_argument("--posterior-fusion", type=int, default=1)
+    parser.add_argument("--posterior-prior-variance", type=float, default=0.25)
+    parser.add_argument("--posterior-observation-floor", type=float, default=0.02)
+    parser.add_argument("--posterior-band-count", type=int, default=4)
     parser.add_argument("--member-filter", type=int, default=1)
     parser.add_argument("--appearance-weighting", type=int, default=1)
     parser.add_argument("--appearance-floor", type=float, default=0.05)

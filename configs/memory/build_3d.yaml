@@ -37,6 +37,10 @@ surfel_depth_sigma: 0.5
 static_memory_reliability_target: 0.5
 static_memory_replacement_weight: 1.0
 static_memory_min_coverage: 0.02
+posterior_fusion: 1
+posterior_prior_variance: 0.25
+posterior_observation_floor: 0.02
+posterior_band_count: 4
 member_filter: 1
 appearance_weighting: 1
 appearance_floor: 0.05

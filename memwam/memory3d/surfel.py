@@ -332,6 +332,7 @@ def fuse_surfels_for_prototype(
     cx, cy = float(intrinsic[0, 2]), float(intrinsic[1, 2])
     rendered = np.zeros((channels, latent_frames, latent_h, latent_w), dtype=np.float32)
     confidence = np.zeros((latent_frames, latent_h, latent_w), dtype=np.float32)
+    feature_variance = np.ones((latent_frames, latent_h, latent_w), dtype=np.float32)
     cells_per_frame = latent_h * latent_w
     for slot in range(min(latent_frames, len(prototype_camera_frames))):
         first_pose, center, rotation = prototype_camera_frames[slot]
@@ -377,26 +378,49 @@ def fuse_surfels_for_prototype(
         )
         feature_block = fused_features[chosen[near]]
         flat_rendered = rendered[:, slot].reshape(channels, cells_per_frame)
+        flat_second = np.zeros((channels, cells_per_frame), dtype=np.float64)
         for channel in range(channels):
+            weighted = feature_block[:, channel] * weights
             flat_rendered[channel] += np.bincount(
                 selected_cells,
-                weights=feature_block[:, channel] * weights,
+                weights=weighted,
+                minlength=cells_per_frame,
+            )
+            flat_second[channel] += np.bincount(
+                selected_cells,
+                weights=weighted * feature_block[:, channel],
                 minlength=cells_per_frame,
             )
         covered = weight_sum > 1e-8
         if np.any(covered):
             flat_rendered[:, covered] /= weight_sum[covered][None, :]
+            second_moment = flat_second[:, covered] / weight_sum[covered][None, :]
+            channel_variance = np.maximum(
+                second_moment - flat_rendered[:, covered].astype(np.float64) ** 2,
+                0.0,
+            )
+            feature_variance[slot].reshape(-1)[covered] = np.clip(
+                channel_variance.mean(axis=0), 0.0, 16.0
+            ).astype(np.float32)
             confidence[slot] = np.clip(weight_sum.reshape(latent_h, latent_w), 0.0, 1.0)
     coverage = float((confidence > 0.05).mean())
+    covered_cells = confidence > 0.05
+    mean_feature_variance = (
+        float(feature_variance[covered_cells].mean())
+        if np.any(covered_cells)
+        else float(feature_variance.mean())
+    )
     stats = {
         "selected_surfels": int(len(index)),
         "fused_surfels": int(len(fused_positions)),
         "mean_support": round(float(support.mean()) if len(support) else 0.0, 4),
         "latent_coverage": round(coverage, 4),
         "mean_confidence": round(float(confidence.mean()), 4),
+        "mean_feature_variance": round(mean_feature_variance, 4),
     }
     return {
         "latent": rendered,
         "confidence": confidence,
+        "variance": feature_variance,
         "stats": stats,
     }
