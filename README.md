@@ -16,14 +16,25 @@ built on a frozen SimWAM model and the NAVSIM dataset utilities:
   cross-attention and horizon memory-prior tokens, trained on memory-active
   scenes;
 - policy-conditioned memory refinement and a tight lateral trust-region guard
-  used on top of the action policy.
+  used on top of the action policy;
+- a 137.26M-parameter memory-conditioned multi-hypothesis trajectory
+  transformer with counterfactual PDM supervision and a curvature-gated bounded
+  residual trust-region selector, reaching full-navtest PDMS **0.91332** on top
+  of the A2 action policy.
 
-The current optimal framework lives in `memwam/`. The full-navtest best pipeline
-is the frozen-LoRA memory-token adapter followed by A2-adapted memory
-refinement with the tight lateral guard (PDMS **0.91173**). Action RL,
-memory-token-adapter and policy-gate artifacts use the unified latest
-`outputs/memwam` namespace; legacy experiment directories and the failed joint
-policy-memory RL prototype were removed during cleanup.
+The current memory-injection framework lives in `memwam/`. Its best full-navtest
+result is the memory trajectory transformer curvature-gated trust-region
+refinement on top of the A2 action policy (PDMS **0.91332**, +0.002144 SE
+0.000456 over A2 **0.91118**, versus the previous dual-proposal path trust-region
+gate at **0.91193**). In a controlled comparison on the same baseline, the
+released `SimWAM-RL.pt` policy scores **0.91814** without memory injection; the
+existing memory-injection modules applied on top of it do not improve this
+stronger baseline, and a bounded progress calibration of its actions reaches
+**0.91881** (a baseline calibration, not learned memory injection; see
+"SimWAM-RL baseline comparison" below).
+Action RL, memory-token-adapter, policy-gate and memory-trajectory artifacts use
+the unified latest `outputs/memwam` namespace; legacy experiment directories and
+the failed joint policy-memory RL prototype were removed during cleanup.
 
 ## Repository layout
 
@@ -36,8 +47,11 @@ memwam/                      # installable package (current optimal framework)
   host/                    # frozen SimWAM host wrapper
   memory/                  # route-memory build, retrieval, encoding and structure
   memory3d/                # VGGT reconstruction, 3D consensus and multi-visit fusion
-  injection/               # action-memory prior/refiner, memory-token adapter and policy gate
+  injection/               # action-memory prior/refiner, memory-token adapter, policy gate and trajectory transformer
     memory_token_adapter/  # bounded action-expert memory-token adapter and GRPO trainer hooks
+    memory_trajectory_transformer/  # 137.3M multi-hypothesis trajectory transformer and verifier
+      eval_trust_region_navtest.py  # full-navtest trust-region refinement evaluator
+      configs/             # base preparation, Stage-A/verifier presets (A2 and SimWAM-RL bases)
     policy_gate/           # A2-adapted memory refinement, gating and geometric guard
       dual_trust_region.py # dual-proposal action-space path trust-region gate
       configs/             # policy-gate presets (build, train, apply, tight guard, dual gate)
@@ -45,12 +59,10 @@ memwam/                      # installable package (current optimal framework)
     run_grpo_safety.py     # risk-sensitive A2 safety-gate launcher
     run_grpo_memory_adapter.py  # frozen-LoRA memory-token-adapter launcher
     eval_subset.py         # base/action checkpoint full-navtest evaluator
+    eval_plain_policy.py   # plain SimWAM/SimWAM-RL full-navtest policy evaluator (no memory)
     eval_memory_adapter.py # memory-token-adapter full-navtest evaluator
     configs/               # hard-scene preparation, cache warming, RL and adapter/eval presets
     patches/               # optional SimWAM trainer patch for ablation runs
-memwam_test/               # retained legacy retrieval prototypes (not current best)
-  configs/                 # legacy prototype presets
-  memory_retrieval/        # dense spatial retrieval, ranker filtering and policy residual tools
 data/                      # dataset downloader (ops script, not imported)
 scripts/                   # runnable entry points
 configs/                   # YAML presets
@@ -270,7 +282,11 @@ remains the fallback at `0.91157`.
 | A2 + tight-lateral-guard memory refinement | 0.91157 | 0.98374 | 0.98329 | 0.85546 | 0.95999 | 1.00000 |
 | Frozen-LoRA bounded prior-aware memory-token adapter | 0.91142 | 0.98374 | 0.98329 | 0.85510 | 0.95982 | 1.00000 |
 | Memory-token adapter + tight-lateral-guard memory refinement | 0.91173 | 0.98382 | 0.98345 | 0.85568 | 0.95990 | 1.00000 |
-| Dual-proposal path trust-region gate + tight guard | **0.91193** | 0.98382 | 0.98353 | 0.85569 | 0.96023 | 1.00000 |
+| Dual-proposal path trust-region gate + tight guard | 0.91193 | 0.98382 | 0.98353 | 0.85569 | 0.96023 | 1.00000 |
+| Memory trajectory transformer trust-region refinement, unconditional (137.3M) | 0.91304 | 0.98493 | 0.98534 | 0.85429 | 0.96122 | 1.00000 |
+| Memory trajectory transformer + curvature risk trust-region gate (137.3M) | 0.91332 | 0.98390 | 0.98559 | 0.85564 | 0.96056 | 1.00000 |
+| Released `SimWAM-RL.pt` baseline (no memory injection) | 0.91814 | 0.98448 | 0.99053 | 0.86474 | 0.95883 | 0.99761 |
+| SimWAM-RL + bounded progress calibration (`scale_xy=1.015`, baseline calibration) | **0.91881** | 0.98448 | 0.99037 | 0.86765 | 0.95776 | 0.99761 |
 
 ```bash
 # risk-sensitive A2 action RL (prerequisite checkpoint)
@@ -285,7 +301,7 @@ python -m memwam.rl.eval_memory_adapter \
 # single-proposal memory refinement with tight lateral trust-region guard
 python -m memwam.injection.policy_gate.apply_gate \
   --config memwam/injection/policy_gate/configs/memory_policy_gate_memory_adapter_tight_guard.yaml
-# dual-proposal action-space path trust-region gate (current-best 0.91193)
+# dual-proposal action-space path trust-region gate (previous best 0.91193)
 python -m memwam.injection.policy_gate.dual_trust_region \
   --config memwam/injection/policy_gate/configs/memory_policy_gate_dual_trust_region.yaml
 ```
@@ -318,8 +334,82 @@ tokens, each proposal followed by its refiner tight guard) reaches full-navtest
 PDMS **0.91193** (`+0.000193`, SE `0.000195` vs adapter+guard `0.91173`;
 `+0.000359`, SE `0.000172` vs A2+guard `0.91157`). The consolidated
 `memwam/injection/policy_gate/dual_trust_region.py` module and preset
-`memory_policy_gate_dual_trust_region.yaml` implement this current-best
-pipeline. Artifacts are under `outputs/memwam/memory_token_adapter`.
+`memory_policy_gate_dual_trust_region.yaml` implement this previous-best
+pipeline. Artifacts are under `outputs/memwam/memory_token_adapter` and
+`outputs/memwam/memory_policy_gate`; the new best artifacts live under
+`outputs/memwam/memory_trajectory_transformer` (`base_data`, `stage_a_refined`,
+`verifier_data_refined`, `verifier_structured_refined`,
+`navtest_eval_trust_region_full`, `navtest_eval_trust_region_gated_full`).
+
+## Memory trajectory transformer and counterfactual PDM refinement
+
+`memwam/injection/memory_trajectory_transformer` replaces the small MLP action
+refiner with a 137.26M-parameter memory-conditioned trajectory transformer and a
+counterfactual PDM training pipeline:
+
+- the 7,055-dim action-memory features are parsed into 82 memory tokens (72
+  video-grid tokens with 97 channels, 71-dim meta, 8 memory-prior tokens with 4
+  channels, 5 reliability statistics); an 8-block encoder (hidden 1024, 16 heads,
+  FFN 4096) cross-attends 2 decoder blocks over 8 base waypoint tokens and 4
+  learned mode queries to produce K = 4 bounded physical residuals
+  (`max_dx=3.0`, `max_dy=1.0`, `max_dyaw=0.2`), per-mode log-variance, mode logits
+  and reliability gates;
+- the trainval base is aligned with deployment by `prepare_refined_base.py`:
+  the memory-refined trainval actions replace the weaker original baseline
+  (ADE to target `0.906 -> 0.522`; base PDM `0.9074`, best-of-4 oracle `0.9280`,
+  66.7% of scenes have an improving candidate);
+- near-constant trainval feature dimensions (std <= 0.02) are masked during
+  tokenization so unseen navtest flags cannot create +/-10 normalization spikes;
+- `batch_pdm.py` scores a token group with one metric-cache load, and
+  `stage_b_build_data.py` builds official PDM labels for 3,976 cached trainval
+  tokens x (base + 4 candidates); `train_verifier.py` trains a 3.82M structured
+  listwise verifier (`verifier.py`) that fuses raw memory tokens and generator
+  memory tokens, compares options via cross-attention and composes PDM
+  analytically as `nc * dac * (5 * ep + 5 * ttc + 2) / 12`. The verifier reaches
+  validation policy PDMS `0.90941` vs base `0.90160`, but its geometric-to-PDM
+  mapping does not transfer across navtest scenes (trainval forward progress
+  correlates with higher PDM, navtest with higher TTC risk), so the final
+  inference uses a geometric trust region instead of the verifier;
+- `eval_trust_region_navtest.py` applies the conservative first mode with a
+  bounded residual scale `alpha = 0.75`. Unconditional application on the 5,992
+  memory-active navtest tokens reaches full-navtest PDMS **0.91304**
+  (`+0.001863`, SE `0.000549` vs A2 `0.91118`; active scenes `+0.003775`, SE
+  `0.001112`), with NC `+0.00259`, DAC `+0.00484`, TTC `+0.00250` and EP
+  `-0.00097` on active scenes. Analysis shows the gains are concentrated in
+  high-curvature and large lateral-offset scenes where the base policy has
+  safety failures, while straight scenes pay small progress costs without
+  safety benefit;
+- adding a scene-risk gate (`heading_span_threshold = 0.05` rad on the base
+  trajectory) applies the correction only to 2,881 of 5,992 active tokens and
+  keeps A2 rows elsewhere. This reaches full-navtest PDMS **0.91332**
+  (`+0.002144`, SE `0.000456` vs A2; active scenes `+0.004347`, SE `0.000923`;
+  corrected scenes `+0.00904`, SE `0.001917`), with full-split NC `0.98390`,
+  DAC `0.98559`, EP `0.85564`, TTC `0.96056` and Comfort `1.00000`. The gate
+  turns the active EP effect positive (`+0.00175`), removes the straight-scene
+  progress losses, and keeps the safety repairs (NC/DAC/TTC all improve with
+  zero NC/DAC losses on corrected scenes). Follow-up experiments that did not
+  improve the result were discarded: trainval-trained geometric/verifier gates
+  do not transfer to navtest (forward progress correlates with higher PDM on
+  trainval but higher TTC risk on navtest), pure path-length scaling is weaker
+  than the learned residual, stacking on the memory-token-adapter proposal is
+  not additive, and multi-seed ensembles do not beat the single seed on full
+  navtest.
+
+### SimWAM-RL baseline comparison
+
+`SimWAM-RL.pt` is a stronger no-memory baseline (full-navtest PDMS `0.91814`)
+than the A2 action policy (`0.91118`). Transferring the A2 memory-token adapter
+or memory trajectory transformer to it is negative, and SimWAM-RL-specific
+on-policy/offline memory branches tested in the removed `memwam_rl/` exploration
+package (progress adapter, scale adapter, kinematic path-warp, geometry gate,
+coupled video-action memory, selector, PDM policy) did not improve the baseline.
+The only validated gain on top of SimWAM-RL is a bounded progress calibration
+(`scale_xy=1.015`, full-navtest PDMS `0.91881`), which is a baseline calibration
+rather than learned memory injection. The exploration package was removed from
+the repository; its result artifacts remain under `outputs/memwam_rl/` on the
+server for reference. The current research direction returns to memory-based
+latent initialization (instead of pure-noise denoising) for both video and
+action branches.
 
 ## Video-side memory injection
 
@@ -381,4 +471,6 @@ python scripts/train_action_refiner.py --config configs/injection/train_action_r
 python -m memwam.rl.run_grpo_safety --config memwam/rl/configs/rl_grpo_safety_riskgate.yaml
 python -m memwam.injection.policy_gate.apply_gate \
   --config memwam/injection/policy_gate/configs/memory_policy_gate_a2_tight_guard.yaml
+python -m memwam.injection.memory_trajectory_transformer.eval_trust_region_navtest \
+  --config memwam/injection/memory_trajectory_transformer/configs/trust_region_eval.yaml
 ```

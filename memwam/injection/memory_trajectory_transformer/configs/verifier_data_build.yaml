@@ -1,0 +1,11 @@
+# Build counterfactual PDM data around the refined task base.
+checkpoint: outputs/memwam/memory_trajectory_transformer/stage_a_refined/checkpoint_best.pt
+features: outputs/memwam/memory_policy_gate/a2_refiner/trainval_features_high.npz
+base: outputs/memwam/memory_trajectory_transformer/base_data/trainval_refined_base_norm.npz
+base_rows: ""
+out: outputs/memwam/memory_trajectory_transformer/verifier_data_refined
+batch_size: 128
+device: cuda
+workers: 8
+limit: 0
+score_chunk: 128

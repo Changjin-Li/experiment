@@ -1,0 +1,15 @@
+# Full-navtest evaluation of the memory trajectory trust-region refinement.
+stage_a: outputs/memwam/memory_trajectory_transformer/stage_a_refined/checkpoint_best.pt
+features: outputs/evaluation/navtest_action_features.npz
+actions: outputs/memwam/rl_eval/safety_risk_gate_full/pred_actions
+rows: outputs/memwam/rl_eval/safety_risk_gate_full/rows.jsonl
+baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+out: outputs/memwam/memory_trajectory_transformer/navtest_eval_trust_region_gated_full
+mode_index: 0
+alpha: 0.75
+heading_span_threshold: 0.05
+batch_size: 128
+workers: 8
+device: cuda
+limit: 0
+save_actions: 1

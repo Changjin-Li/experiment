@@ -33,14 +33,17 @@ if (-not $LocalRoot) {
 }
 $RemoteRoot = $RemoteRoot.TrimEnd("/")
 
-$CodeDirs = @("memwam", "memwam_test", "data", "scripts", "tests", "configs")
+$CodeDirs = @("memwam", "data", "scripts", "tests", "configs")
 $CodeFiles = @("README.md", "pyproject.toml")
 $ResultDirs = @(
     "outputs/official_eval",
     "outputs/baseline",
     "outputs/memory",
     "outputs/injection",
-    "outputs/evaluation"
+    "outputs/evaluation",
+    "outputs/memwam/rl_eval",
+    "outputs/memwam/memory_trajectory_transformer/navtest_eval_trust_region_full",
+    "outputs/memwam/memory_trajectory_transformer/navtest_eval_trust_region_gated_full"
 )
 
 $SshArgs = @("-o", "StrictHostKeyChecking=accept-new")

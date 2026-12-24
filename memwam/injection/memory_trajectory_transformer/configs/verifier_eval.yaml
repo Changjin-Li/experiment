@@ -1,0 +1,14 @@
+# Navtest evaluation of the refined-base generator with structured verifier.
+stage_a: outputs/memwam/memory_trajectory_transformer/stage_a_refined/checkpoint_best.pt
+verifier: outputs/memwam/memory_trajectory_transformer/verifier_structured_refined/verifier_best.pt
+features: outputs/evaluation/navtest_action_features.npz
+actions: outputs/memwam/rl_eval/safety_risk_gate_full/pred_actions
+rows: outputs/memwam/rl_eval/safety_risk_gate_full/rows.jsonl
+baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+out: outputs/memwam/memory_trajectory_transformer/navtest_eval_verifier_refined
+batch_size: 128
+device: cuda
+workers: 10
+margin: null
+skip_score: 0
+limit: 0

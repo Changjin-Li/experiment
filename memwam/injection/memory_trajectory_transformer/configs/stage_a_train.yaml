@@ -1,0 +1,24 @@
+# Stage-A training with the refined trainval base aligned to deployment actions.
+features: outputs/memwam/memory_policy_gate/a2_refiner/trainval_features_high.npz
+base: outputs/memwam/memory_trajectory_transformer/base_data/trainval_refined_base_norm.npz
+out: outputs/memwam/memory_trajectory_transformer/stage_a_refined
+seed: 42
+val_log_fraction: 0.1
+epochs: 30
+batch_size: 64
+lr: 2.0e-4
+weight_decay: 0.01
+warmup_steps: 200
+grad_clip: 1.0
+hidden_dim: 1024
+encoder_blocks: 8
+decoder_blocks: 2
+num_heads: 16
+ffn_dim: 4096
+num_modes: 4
+max_dx: 3.0
+max_dy: 1.0
+max_dyaw: 0.2
+device: cuda
+log_every: 1
+eval_every: 1

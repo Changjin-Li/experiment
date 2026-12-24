@@ -1,0 +1,5 @@
+# Build the refined trainval base action cache aligned with deployment actions.
+features: outputs/memwam/memory_policy_gate/a2_refiner/trainval_features_high.npz
+actions: outputs/memwam/memory_policy_gate/a2_refiner/refined_trainval/pred_actions
+out: outputs/memwam/memory_trajectory_transformer/base_data
+workers: 32
