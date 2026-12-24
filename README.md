@@ -467,12 +467,12 @@ on both SimWAM branches with coupled memory posteriors:
   and joint confidence calibration; `evaluate.py` reports held-out prior and
   anchor-relative metrics. Both are fully config-driven:
   `configs/latent_init/train_joint.yaml` and `configs/latent_init/eval_joint.yaml`.
-  A server pilot on 130 joined trainval pairs (110 train / 20 val, 12 epochs)
-  reached video weighted latent MSE `0.6620 -> 0.5360` (20/20 val scenes
-  improved over the current-frame anchor) and physical action ADE
-  `0.8127 -> 0.7298` (45% improved over the kinematic anchor); this is a small
-  held-out pilot, not a full-navtest policy result. Artifacts are under
-  `outputs/latent_init/joint_pilot` and `outputs/latent_init/joint_pilot_eval`.
+  Formal experiments must use the complete NAVSIM split; partial-sample runs
+  are only allowed as disposable smoke tests under `/tmp` and are removed after
+  checking. Paths in `configs/latent_init/` and the joint data builder should
+  therefore be pointed at the full-scale trainval/navtest assets before
+  reporting results, and unsatisfactory runs should have their artifacts
+  cleaned promptly.
 
 ```bash
 # rebuild static memory with posterior variance and per-band precision
