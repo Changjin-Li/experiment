@@ -20,6 +20,7 @@ For each selected memory segment, the pipeline:
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -167,12 +168,13 @@ def _load_or_copy_memory_root(memory_path: str, out_root: str) -> None:
 def _encode_latents(
     vae,
     paths: list[str],
-    cache: dict[tuple[str, ...], np.ndarray],
+    cache: collections.OrderedDict,
     args,
     device: str,
 ) -> np.ndarray:
     key = tuple(paths)
     if key in cache:
+        cache.move_to_end(key)
         return cache[key]
     encoded = encode_clips_batch(
         vae,
@@ -184,6 +186,9 @@ def _encode_latents(
     )
     latent = encoded[0][0].astype(np.float32)
     cache[key] = latent
+    max_entries = max(int(getattr(args, "latent_cache_size", 64)), 1)
+    while len(cache) > max_entries:
+        cache.popitem(last=False)
     return latent
 
 
@@ -191,7 +196,7 @@ def _preload_prototype_latent(
     prototype: dict,
     memory_root: str,
     vae,
-    cache: dict[tuple[str, ...], np.ndarray],
+    cache: collections.OrderedDict,
     args,
     device: str,
 ) -> np.ndarray | None:
@@ -235,7 +240,7 @@ def _process_segment(
     vggt_model,
     vae,
     device: str,
-    latent_cache: dict,
+    latent_cache: collections.OrderedDict,
     descriptor_cache: dict,
 ) -> dict:
     started = time.time()
@@ -597,6 +602,11 @@ def _process_segment(
                             if bool(args.posterior_fusion)
                             else "visibility_surfel_static_memory"
                         ),
+                        "posterior_source": (
+                            "vggt_surfel_posterior"
+                            if bool(args.posterior_fusion)
+                            else "legacy_linear"
+                        ),
                         "evidence_mode": (
                             "intra_visit" if single_visit else "cross_visit"
                         ),
@@ -658,8 +668,13 @@ def _process_segment(
             fused_payload["variance"] = fused_variance.astype(np.float16)
         if fused_band_precision is not None:
             fused_payload["band_precision"] = fused_band_precision.astype(np.float16)
-        np.savez(fused_path, **fused_payload)
-        diagnostics_out["fused_path"] = fused_path
+        fused_abs = os.path.abspath(fused_path)
+        temp_path = (
+            os.path.splitext(fused_abs)[0] + f".tmp{os.getpid()}.npz"
+        )
+        np.savez(temp_path, **fused_payload)
+        os.replace(temp_path, fused_abs)
+        diagnostics_out["fused_path"] = os.path.join("fused_clips", fused_name)
         record["prototypes"].append(diagnostics_out)
         log(
             f"segment={segment_key} prototype={os.path.basename(clip_path)} "
@@ -740,8 +755,13 @@ def main() -> None:
     parser.add_argument("--encode-height", type=int, default=384)
     parser.add_argument("--encode-width", type=int, default=672)
     parser.add_argument("--encode-workers", type=int, default=32)
+    parser.add_argument("--latent-cache-size", type=int, default=64)
     parser.add_argument("--cache-dir", default="")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--shard-index", type=int, default=0)
+    parser.add_argument("--num-shards", type=int, default=1)
+    parser.add_argument("--resume", type=int, default=0)
+    parser.add_argument("--sidecar-name", default="")
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -789,14 +809,82 @@ def main() -> None:
     if args.segment_sampling == "random":
         rng = np.random.default_rng(int(args.seed))
         rng.shuffle(filtered_keys)
+    if int(args.num_shards) > 1:
+        if not 0 <= int(args.shard_index) < int(args.num_shards):
+            raise ValueError(
+                f"shard_index={args.shard_index} out of range for "
+                f"num_shards={args.num_shards}"
+            )
+        filtered_keys = [
+            key
+            for index, key in enumerate(filtered_keys)
+            if index % int(args.num_shards) == int(args.shard_index)
+        ]
     if int(args.max_segments) > 0:
         filtered_keys = filtered_keys[: int(args.max_segments)]
     log(
         f"memory={args.memory} segments={len(segments)} selected={len(filtered_keys)} "
-        f"out={args.out_root}"
+        f"shard={args.shard_index}/{args.num_shards} out={args.out_root}"
     )
     if not filtered_keys:
         raise ValueError("no memory segments selected")
+
+    sidecar_dir = os.path.join(args.out_root, "sidecar")
+    os.makedirs(sidecar_dir, exist_ok=True)
+    if args.sidecar_name:
+        sidecar_name = str(args.sidecar_name)
+    elif int(args.num_shards) > 1:
+        sidecar_name = f"segments_shard_{int(args.shard_index)}.jsonl"
+    else:
+        sidecar_name = "segments.jsonl"
+    sidecar_path = os.path.join(sidecar_dir, sidecar_name)
+    done_keys: set[str] = set()
+    if bool(args.resume) and os.path.isfile(sidecar_path):
+        with open(sidecar_path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                key = row.get("segment_key")
+                if not key or row.get("error"):
+                    continue
+                done_keys.add(str(key))
+        filtered_keys = [key for key in filtered_keys if key not in done_keys]
+        log(
+            f"resume sidecar={sidecar_path} completed={len(done_keys)} "
+            f"pending={len(filtered_keys)}"
+        )
+    summary_filename = (
+        f"summary_shard_{int(args.shard_index)}.json"
+        if int(args.num_shards) > 1
+        else "summary.json"
+    )
+    if not filtered_keys:
+        summary = {
+            "memory": args.memory,
+            "out_root": args.out_root,
+            "shard_index": int(args.shard_index),
+            "num_shards": int(args.num_shards),
+            "sidecar": sidecar_path,
+            "requested_segments": 0,
+            "pending_segments": 0,
+            "resumed_segments": len(done_keys),
+            "processed_segments": 0,
+            "fused_prototypes": 0,
+            "seconds": 0.0,
+            "config": vars(args),
+        }
+        save_json(
+            os.path.join(args.out_root, summary_filename),
+            summary,
+            config=vars(args),
+        )
+        log("no pending segments; skipping model load")
+        return
 
     raw_index, positions = load_index(args.index)
     log("loading VGGT and VAE")
@@ -806,67 +894,71 @@ def main() -> None:
     from memwam.memory.encoding import build_vae
 
     vae = build_vae(args.device)
-    latent_cache: dict[tuple[str, ...], np.ndarray] = {}
+    latent_cache: collections.OrderedDict = collections.OrderedDict()
     descriptor_cache: dict[str, np.ndarray] = {}
-    records = []
+    processed_count = 0
+    fused_count = 0
     started = time.time()
-    for number, segment_key in enumerate(filtered_keys):
-        segment = segments[segment_key]
-        try:
-            record = _process_segment(
-                segment_key,
-                segment,
-                args=args,
-                memory_config=memory_config,
-                memory_root=memory_root,
-                out_root=args.out_root,
-                raw_index=raw_index,
-                positions=positions,
-                vggt_model=vggt_model,
-                vae=vae,
-                device=args.device,
-                latent_cache=latent_cache,
-                descriptor_cache=descriptor_cache,
+    record_handle = open(
+        sidecar_path,
+        "a" if bool(args.resume) else "w",
+        encoding="utf-8",
+    )
+    try:
+        for number, segment_key in enumerate(filtered_keys):
+            segment = segments[segment_key]
+            try:
+                record = _process_segment(
+                    segment_key,
+                    segment,
+                    args=args,
+                    memory_config=memory_config,
+                    memory_root=memory_root,
+                    out_root=args.out_root,
+                    raw_index=raw_index,
+                    positions=positions,
+                    vggt_model=vggt_model,
+                    vae=vae,
+                    device=args.device,
+                    latent_cache=latent_cache,
+                    descriptor_cache=descriptor_cache,
+                )
+            except Exception as error:
+                log(f"segment={segment_key} failed: {error}")
+                record = {"segment_key": segment_key, "error": str(error)}
+            record_handle.write(json.dumps(record) + "\n")
+            record_handle.flush()
+            if record.get("visits_used", 0) >= 1:
+                processed_count += 1
+            fused_count += len(record.get("prototypes", []))
+            log(
+                f"[{number + 1}/{len(filtered_keys)}] segment={segment_key} "
+                f"visits={record.get('visits_used', 0)} "
+                f"prototypes={len(record.get('prototypes', []))} "
+                f"elapsed={time.time() - started:.0f}s"
             )
-        except Exception as error:
-            log(f"segment={segment_key} failed: {error}")
-            record = {"segment_key": segment_key, "error": str(error)}
-        records.append(record)
-        log(
-            f"[{number + 1}/{len(filtered_keys)}] segment={segment_key} "
-            f"visits={record.get('visits_used', 0)} "
-            f"prototypes={len(record.get('prototypes', []))} "
-            f"elapsed={time.time() - started:.0f}s"
-        )
-    sidecar_dir = os.path.join(args.out_root, "sidecar")
-    os.makedirs(sidecar_dir, exist_ok=True)
-    with open(
-        os.path.join(sidecar_dir, "segments.jsonl"), "w", encoding="utf-8"
-    ) as handle:
-        for record in records:
-            handle.write(json.dumps(record) + "\n")
+    finally:
+        record_handle.close()
     summary = {
         "memory": args.memory,
         "out_root": args.out_root,
+        "shard_index": int(args.shard_index),
+        "num_shards": int(args.num_shards),
+        "sidecar": sidecar_path,
         "requested_segments": len(filtered_keys),
-        "processed_segments": len(
-            [record for record in records if record.get("visits_used", 0) >= 1]
-        ),
-        "fused_prototypes": int(
-            sum(len(record.get("prototypes", [])) for record in records)
-        ),
+        "pending_segments": len(filtered_keys),
+        "resumed_segments": len(done_keys),
+        "processed_segments": processed_count,
+        "fused_prototypes": int(fused_count),
         "seconds": round(time.time() - started, 1),
         "config": vars(args),
     }
     save_json(
-        os.path.join(args.out_root, "summary.json"),
+        os.path.join(args.out_root, summary_filename),
         summary,
         config=vars(args),
     )
-    log(
-        f"done fused_prototypes={summary['fused_prototypes']} "
-        f"seconds={summary['seconds']}"
-    )
+    log(f"done fused_prototypes={summary['fused_prototypes']} seconds={summary['seconds']}")
 
 
 if __name__ == "__main__":

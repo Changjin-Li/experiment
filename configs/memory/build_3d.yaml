@@ -1,7 +1,7 @@
 # Unified single/multi-visit SSM static-scene memory construction.
-memory: outputs/memory/trainval_layered/memory_index.json
+memory: outputs/memory/trainval_3d_ssm_unified/memory_index.json
 index: outputs/clip_index_trainval.json
-out_root: outputs/memory/trainval_3d_ssm_unified
+out_root: outputs/memory/trainval_3d_ssm_posterior
 segment_file: ""
 max_segments: 0
 segment_sampling: ordered
@@ -48,6 +48,7 @@ appearance_power: 4.0
 encode_height: 384
 encode_width: 672
 encode_workers: 32
+latent_cache_size: 64
 cache_dir: ""
 seed: 0
 device: cuda

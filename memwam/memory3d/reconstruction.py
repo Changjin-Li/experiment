@@ -38,16 +38,20 @@ class VisitReconstruction:
 
 
 def load_vggt_model(vggt_root: str, checkpoint: str, device: str = "cuda"):
-    """Load the frozen VGGT-1B checkpoint from the local checkout."""
+    """Load the frozen VGGT-1B checkpoint directly on the target device."""
     if vggt_root not in sys.path:
         sys.path.insert(0, vggt_root)
     import torch
     from vggt.models.vggt import VGGT
 
-    model = VGGT()
-    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    with torch.device(device):
+        model = VGGT()
+    state = torch.load(checkpoint, map_location=device, weights_only=True)
     model.load_state_dict(state)
+    del state
     model = model.to(device).eval()
+    if str(device).startswith("cuda"):
+        torch.cuda.empty_cache()
     return model
 
 
@@ -67,14 +71,17 @@ def predict_visit_outputs(
 ) -> dict[str, np.ndarray]:
     """Run VGGT on one visit's sampled frames and return depth, confidence, cameras."""
     if cache_path and os.path.exists(cache_path):
-        with np.load(cache_path) as payload:
-            if "extrinsic" in payload and "intrinsic" in payload:
-                return {
-                    "depth": np.asarray(payload["depth"], dtype=np.float32),
-                    "depth_conf": np.asarray(payload["depth_conf"], dtype=np.float32),
-                    "extrinsic": np.asarray(payload["extrinsic"], dtype=np.float32),
-                    "intrinsic": np.asarray(payload["intrinsic"], dtype=np.float32),
-                }
+        try:
+            with np.load(cache_path) as payload:
+                if "extrinsic" in payload and "intrinsic" in payload:
+                    return {
+                        "depth": np.asarray(payload["depth"], dtype=np.float32),
+                        "depth_conf": np.asarray(payload["depth_conf"], dtype=np.float32),
+                        "extrinsic": np.asarray(payload["extrinsic"], dtype=np.float32),
+                        "intrinsic": np.asarray(payload["intrinsic"], dtype=np.float32),
+                    }
+        except Exception:
+            pass
     import torch
     from vggt.utils.load_fn import load_and_preprocess_images
     from vggt.utils.pose_enc import pose_encoding_to_extri_intri
@@ -94,14 +101,19 @@ def predict_visit_outputs(
     if str(device).startswith("cuda"):
         torch.cuda.empty_cache()
     if cache_path:
-        os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
+        cache_abs = os.path.abspath(cache_path)
+        os.makedirs(os.path.dirname(cache_abs), exist_ok=True)
+        temp_path = (
+            os.path.splitext(cache_abs)[0] + f".tmp{os.getpid()}.npz"
+        )
         np.savez_compressed(
-            cache_path,
+            temp_path,
             depth=depth.astype(np.float16),
             depth_conf=confidence.astype(np.float16),
             extrinsic=extrinsic.astype(np.float32),
             intrinsic=intrinsic.astype(np.float32),
         )
+        os.replace(temp_path, cache_abs)
     return {
         "depth": depth,
         "depth_conf": confidence,

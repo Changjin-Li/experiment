@@ -200,6 +200,15 @@ removes dynamic-scene distractors before injection:
   mixture mean, posterior variance and per-band spectral precision, and fused
   clips optionally carry `variance [3,24,42]` and `band_precision [4,3]` fields
   (enabled by default with `posterior_fusion: 1`);
+- `memwam.memory3d.pipeline` supports incremental full-trainval construction:
+  atomic cache/clip writes, bounded latent cache, deterministic sharding
+  (`--shard-index/--num-shards`), per-shard resumable sidecars (`--resume 1`),
+  and a new `outputs/memory/trainval_3d_ssm_posterior` root. Existing static
+  clips can be seeded/upgraded with `python -m memwam.memory3d.merge seed`
+  (adds posterior metadata to legacy clips) and missing segment lists with
+  `merge list-missing`; `scripts/supervise_static_memory.sh` runs resumable
+  shards with a memory-safe parallel limit and merges/verifies the final
+  bank via `merge merge`;
 - single-visit segments use intra-visit pseudo-view consensus with reliability
   scale `0.5`; multi-visit segments use cross-visit consensus with scale `1.0`.
 
@@ -209,6 +218,15 @@ python scripts/build_memory.py --config configs/memory/build.yaml
 python scripts/retrieve_memory.py --config configs/memory/retrieve.yaml
 # unified static-scene SSM memory (VGGT reconstruction, visibility and fusion)
 python -m memwam.memory3d.pipeline --config configs/memory/build_3d.yaml
+# full-trainval posterior bank: seed existing clips, list missing, shard, merge
+python -m memwam.memory3d.merge seed \
+  --source-root outputs/memory/trainval_3d_ssm_unified \
+  --out-root outputs/memory/trainval_3d_ssm_posterior
+python -m memwam.memory3d.merge list-missing \
+  --out-root outputs/memory/trainval_3d_ssm_posterior
+bash scripts/supervise_static_memory.sh
+python -m memwam.memory3d.merge merge \
+  --out-root outputs/memory/trainval_3d_ssm_posterior
 ```
 
 ## Action-side memory injection
