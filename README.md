@@ -54,6 +54,7 @@ memwam/                      # installable package (current optimal framework)
     data.py                # joint full-trainval video/action dataset loader
     encode_targets.py      # job planning and sharded parallel pre-encoding of target latents
     build_dataset.py       # build full joint trainval pairs and cached video-latent targets
+    pack_cache.py          # pack full joint records into contiguous local memmaps for fast loading
     train.py               # config-driven training with bf16 and gradient accumulation
   injection/               # action-memory prior/refiner, memory-token adapter, policy gate and trajectory transformer
     latent_init/           # deprecated small posterior initializer prototypes (superseded by memflow)
@@ -548,10 +549,16 @@ spectral gain or post-hoc trajectory fusion:
 - **Configs and commands.** `configs/memflow/build_dataset.yaml` builds the
   full-trainval joint dataset (`outputs/memflow/joint_trainval.json` and cached
   targets); `configs/memflow/train_joint.yaml` trains the 238.6M prior.
+  `encode_targets.py` shards missing-target encoding across parallel workers,
+  and `pack_cache.py` packs the joint records into contiguous local memmaps
+  (`--packed-cache`) so training is GPU-bound instead of NFS-latency-bound.
 
 ```bash
 python -m memwam.memflow.build_dataset --config configs/memflow/build_dataset.yaml
-python -m memwam.memflow.train --config configs/memflow/train_joint.yaml
+python -m memwam.memflow.pack_cache --records outputs/memflow/joint_trainval.json \
+  --out /tmp/memflow_packed
+python -m memwam.memflow.train --config configs/memflow/train_joint.yaml \
+  --packed-cache /tmp/memflow_packed
 ```
 
 ## Video-side memory injection

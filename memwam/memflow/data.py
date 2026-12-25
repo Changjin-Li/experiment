@@ -170,6 +170,157 @@ def load_joint_record(
     }
 
 
+def load_packed_records(cache_dir: str) -> List[dict]:
+    meta_path = os.path.join(os.path.abspath(cache_dir), "meta.json")
+    with open(meta_path, "r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    records = []
+    for index, record in enumerate(payload.get("records", [])):
+        entry = dict(record)
+        entry.setdefault("packed_index", index)
+        records.append(entry)
+    return records
+
+
+class PackedMemFlowDataset(torch.utils.data.Dataset):
+    """Read packed local memmaps with the same interface as ``MemFlowDataset``."""
+
+    def __init__(
+        self,
+        records: List[dict],
+        cache_dir: str,
+        *,
+        latent_channels: int = 48,
+        latent_frames: int = 3,
+        action_horizon: int = 8,
+        action_dim: int = 3,
+        bands: int = 4,
+        context_dim: int = 9,
+        proprio_dim: int = 8,
+        retime_frames: int = 9,
+    ) -> None:
+        self.records = list(records)
+        self.cache_dir = os.path.abspath(cache_dir)
+        meta_path = os.path.join(self.cache_dir, "meta.json")
+        with open(meta_path, "r", encoding="utf-8") as handle:
+            meta = json.load(handle)
+        dims = meta.get("dims", {})
+        expected = {
+            "latent_channels": int(latent_channels),
+            "latent_frames": int(latent_frames),
+            "action_horizon": int(action_horizon),
+            "action_dim": int(action_dim),
+            "bands": int(bands),
+            "context_dim": int(context_dim),
+            "proprio_dim": int(proprio_dim),
+            "retime_frames": int(retime_frames),
+        }
+        for key, value in expected.items():
+            if key in dims and int(dims[key]) != value:
+                raise ValueError(
+                    f"packed cache dim {key}={dims[key]} != requested {value}"
+                )
+        names = (
+            "target_latents",
+            "memory_latents",
+            "memory_reliability",
+            "memory_variance",
+            "memory_band_precision",
+            "action_target",
+            "action_prior",
+            "action_prior_weights",
+            "action_quality",
+            "context",
+            "proprio",
+            "retime",
+            "frame_confidence",
+        )
+        arrays = {}
+        for name in names:
+            path = os.path.join(self.cache_dir, f"{name}.npy")
+            arrays[name] = np.load(path, mmap_mode="r")
+        self.target_latents = arrays["target_latents"]
+        self.memory_latents = arrays["memory_latents"]
+        self.memory_reliability = arrays["memory_reliability"]
+        self.memory_variance = arrays["memory_variance"]
+        self.memory_band_precision = arrays["memory_band_precision"]
+        self.action_target = arrays["action_target"]
+        self.action_prior = arrays["action_prior"]
+        self.action_prior_weights = arrays["action_prior_weights"]
+        self.action_quality = arrays["action_quality"]
+        self.context = arrays["context"]
+        self.proprio = arrays["proprio"]
+        self.retime = arrays["retime"]
+        self.frame_confidence = arrays["frame_confidence"]
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, index: int) -> Dict[str, object]:
+        record = self.records[index]
+        row = int(record.get("packed_index", index))
+        memory_row = int(record["memory_index"])
+        latents = np.array(self.target_latents[row], dtype=np.float32)
+        memory = np.array(self.memory_latents[memory_row], dtype=np.float32)
+        if latents.shape != memory.shape:
+            raise ValueError(
+                f"packed target {latents.shape} != memory {memory.shape}"
+            )
+        return {
+            "video_target": torch.from_numpy(latents),
+            "memory_latent": torch.from_numpy(memory),
+            "memory_reliability": torch.from_numpy(
+                np.clip(
+                    np.array(self.memory_reliability[memory_row], dtype=np.float32),
+                    0.0,
+                    1.0,
+                )
+            ),
+            "memory_variance": torch.from_numpy(
+                np.maximum(
+                    np.array(self.memory_variance[memory_row], dtype=np.float32),
+                    1e-4,
+                )
+            ),
+            "memory_band_precision": torch.from_numpy(
+                np.clip(
+                    np.array(
+                        self.memory_band_precision[memory_row], dtype=np.float32
+                    ),
+                    0.0,
+                    1.0,
+                )
+            ),
+            "current_latent": torch.from_numpy(latents[:, 0:1].copy()),
+            "action_target": torch.from_numpy(
+                np.array(self.action_target[row], dtype=np.float32)
+            ),
+            "action_prior_norm": torch.from_numpy(
+                np.array(self.action_prior[row], dtype=np.float32)
+            ),
+            "action_prior_weights": torch.from_numpy(
+                np.array(self.action_prior_weights[row], dtype=np.float32)
+            ),
+            "action_quality": torch.tensor(
+                float(self.action_quality[row]), dtype=torch.float32
+            ),
+            "context": torch.from_numpy(
+                np.array(self.context[row], dtype=np.float32)
+            ),
+            "proprio": torch.from_numpy(
+                np.array(self.proprio[row], dtype=np.float32)
+            ),
+            "retime": torch.from_numpy(
+                np.array(self.retime[row], dtype=np.float32)
+            ),
+            "frame_confidence": torch.from_numpy(
+                np.array(self.frame_confidence[row], dtype=np.float32)
+            ),
+            "token": str(record.get("token", "")),
+            "log": str(record.get("log", "")),
+        }
+
+
 class MemFlowDataset(torch.utils.data.Dataset):
     def __init__(
         self,

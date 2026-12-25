@@ -20,7 +20,13 @@ if REPO_ROOT not in sys.path:
 
 from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
-from memwam.memflow.data import MemFlowDataset, load_records, split_records
+from memwam.memflow.data import (
+    MemFlowDataset,
+    PackedMemFlowDataset,
+    load_packed_records,
+    load_records,
+    split_records,
+)
 from memwam.memflow.flow_model import MemoryConditionedFlowPrior
 from memwam.memflow.objectives import flow_matching_loss, sample_flow_state
 
@@ -69,17 +75,21 @@ def evaluate(
     model.eval()
     totals: dict[str, float] = {}
     samples = 0.0
+    generator = torch.Generator(device=device).manual_seed(0)
     with torch.no_grad():
         for index, batch in enumerate(loader):
             if max_batches > 0 and index >= max_batches:
                 break
             batch = move_batch(batch, device)
             batch_size = int(batch["video_target"].shape[0])
-            timesteps = torch.rand((batch_size,), device=device, dtype=torch.float32)
+            timesteps = torch.full(
+                (batch_size,), 0.5, device=device, dtype=torch.float32
+            )
             video_noisy, action_noisy, eps_video, eps_action = sample_flow_state(
                 batch["video_target"],
                 batch["action_target"],
                 timesteps,
+                generator=generator,
             )
             inputs = model_inputs(batch)
             inputs.pop("memory_mask")
@@ -111,6 +121,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
     parser.add_argument("--records", default=DEFAULT_RECORDS)
+    parser.add_argument("--packed-cache", default="")
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument("--resume", default="")
     parser.add_argument("--seed", type=int, default=0)
@@ -119,6 +130,9 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum", type=int, default=4)
     parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--prefetch-factor", type=int, default=4)
+    parser.add_argument("--persistent-workers", type=int, default=1)
+    parser.add_argument("--pin-memory", type=int, default=1)
     parser.add_argument("--lr", type=float, default=1.0e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--grad-clip", type=float, default=1.0)
@@ -155,7 +169,7 @@ def main() -> None:
     if args.config:
         apply_defaults(parser, args.config)
         args = parser.parse_args()
-    for name in ("records", "out", "resume"):
+    for name in ("records", "out", "resume", "packed_cache"):
         value = getattr(args, name)
         if value and not os.path.isabs(value):
             setattr(args, name, os.path.join(REPO_ROOT, value))
@@ -163,7 +177,12 @@ def main() -> None:
     torch.manual_seed(int(args.seed))
     torch.set_num_threads(max(int(args.num_threads), 1))
     device = torch.device(args.device)
-    records = load_records(args.records)
+    packed_cache = args.packed_cache
+    if packed_cache:
+        records = load_packed_records(packed_cache)
+        log(f"packed_cache={packed_cache}")
+    else:
+        records = load_records(args.records)
     if int(args.max_records) > 0:
         records = records[: int(args.max_records)]
     if not records:
@@ -182,20 +201,34 @@ def main() -> None:
         "proprio_dim": int(args.proprio_dim),
         "retime_frames": int(args.retime_frames),
     }
+    num_workers = max(int(args.num_workers), 0)
+    loader_kwargs = {
+        "num_workers": num_workers,
+        "pin_memory": bool(args.pin_memory),
+    }
+    if num_workers > 0:
+        loader_kwargs["prefetch_factor"] = max(int(args.prefetch_factor), 1)
+        loader_kwargs["persistent_workers"] = bool(args.persistent_workers)
+
+    def make_dataset(subset: list[dict]):
+        if packed_cache:
+            return PackedMemFlowDataset(subset, packed_cache, **dataset_kwargs)
+        return MemFlowDataset(subset, **dataset_kwargs)
+
     train_loader = DataLoader(
-        MemFlowDataset(train_records, **dataset_kwargs),
+        make_dataset(train_records),
         batch_size=max(int(args.batch_size), 1),
         shuffle=True,
         drop_last=False,
-        num_workers=max(int(args.num_workers), 0),
+        **loader_kwargs,
     )
     val_loader = (
         DataLoader(
-            MemFlowDataset(val_records, **dataset_kwargs),
+            make_dataset(val_records),
             batch_size=max(int(args.batch_size), 1),
             shuffle=False,
             drop_last=False,
-            num_workers=max(int(args.num_workers), 0),
+            **loader_kwargs,
         )
         if val_records
         else None
