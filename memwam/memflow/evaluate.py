@@ -365,7 +365,7 @@ def run_action_stage(
         for token, action in zip(tokens, outputs.numpy()):
             physical = denormalize_action_poses(action).astype(np.float32)
             target = os.path.join(pred_dir, f"{token}.npy")
-            temp = target + f".tmp{os.getpid()}"
+            temp = target + f".tmp{os.getpid()}.npy"
             np.save(temp, physical)
             os.replace(temp, target)
             written += 1

@@ -7,12 +7,12 @@ baseline_actions: outputs/official_eval/navtest/pred_actions
 simwam_checkpoint: ""
 out: outputs/evaluation/navtest_memflow
 stage: both
-batch_size: 4
+batch_size: 8
 prior_steps: 4
 handoff_t: 0.5
 cfg_scale: 1.0
 video_steps: 4
-action_steps: 16
+action_steps: 8
 seed: 0
 limit: 0
 stride: 1
