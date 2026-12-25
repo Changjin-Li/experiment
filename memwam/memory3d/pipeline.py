@@ -762,6 +762,7 @@ def main() -> None:
     parser.add_argument("--num-shards", type=int, default=1)
     parser.add_argument("--resume", type=int, default=0)
     parser.add_argument("--sidecar-name", default="")
+    parser.add_argument("--summary-name", default="")
     args = parser.parse_args()
     if args.config:
         apply_defaults(parser, args.config)
@@ -858,11 +859,14 @@ def main() -> None:
             f"resume sidecar={sidecar_path} completed={len(done_keys)} "
             f"pending={len(filtered_keys)}"
         )
-    summary_filename = (
-        f"summary_shard_{int(args.shard_index)}.json"
-        if int(args.num_shards) > 1
-        else "summary.json"
-    )
+    if args.summary_name:
+        summary_filename = str(args.summary_name)
+    else:
+        summary_filename = (
+            f"summary_shard_{int(args.shard_index)}.json"
+            if int(args.num_shards) > 1
+            else "summary.json"
+        )
     if not filtered_keys:
         summary = {
             "memory": args.memory,
