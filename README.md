@@ -52,6 +52,7 @@ memwam/                      # installable package (current optimal framework)
     transformer.py         # dual-stream flow blocks, AdaLN modulation and condition encoder
     objectives.py          # conditional flow matching for joint video/action latents
     data.py                # joint full-trainval video/action dataset loader
+    encode_targets.py      # job planning and sharded parallel pre-encoding of target latents
     build_dataset.py       # build full joint trainval pairs and cached video-latent targets
     train.py               # config-driven training with bf16 and gradient accumulation
   injection/               # action-memory prior/refiner, memory-token adapter, policy gate and trajectory transformer
