@@ -1,0 +1,4 @@
+# Combine full-navtest video and action memory-injection metrics.
+video_summary: outputs/evaluation/navtest_video_posterior/summary.json;outputs/evaluation/navtest_video/summary.json
+action_summary: outputs/evaluation/navtest_action_posterior/summary_pdm.json
+out: outputs/evaluation/navtest_dual_memory/summary.json

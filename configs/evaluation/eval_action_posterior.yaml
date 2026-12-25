@@ -1,0 +1,16 @@
+# Calibrate posterior action-memory fusion on trainval and score navtest PDMS.
+trainval_features: outputs/injection/action_refiner/trainval_features.npz
+trainval_baseline_norm: outputs/injection/action_refiner/trainval_baseline_norm.npz
+navtest_features: outputs/evaluation/navtest_action_features.npz
+base_actions: outputs/official_eval/navtest/pred_actions
+base_rows: outputs/baseline/navtest_action/rows.jsonl
+out: outputs/evaluation/navtest_action_posterior
+seed: 0
+val_fraction: 0.2
+weight_powers: "0.0,0.5,1.0"
+quality_powers: "0.0,0.5,1.0"
+alpha_max: 1.0
+link_baseline: 1
+score: 1
+workers: 10
+score_batch: 32

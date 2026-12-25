@@ -493,6 +493,15 @@ on both SimWAM branches with coupled memory posteriors:
   `configs/injection/train_video_posterior.yaml` and
   `configs/evaluation/eval_video_posterior.yaml` on the full official navtest
   split (`12,146` scenes).
+- **Action-side posterior memory injection.** `latent_init/action_posterior.py`
+  fits closed-form precision/quality-weighted fusion coefficients between the
+  memory action posterior and the frozen SimWAM action baseline on the complete
+  trainval action cache, applies them to navtest, and scores official NAVSIM
+  metrics (`PDMS`, `NC`, `DAC`, `EP`, `TTC`, `Comfort`) via
+  `scripts/eval_action_posterior.py` and
+  `configs/evaluation/eval_action_posterior.yaml`; `scripts/report_dual_memory.py`
+  combines full-navtest video and action metrics into one dual-branch report
+  (`configs/evaluation/report_dual_memory.yaml`).
   Formal experiments must use the complete NAVSIM split; partial-sample runs
   are only allowed as disposable smoke tests under `/tmp` and are removed after
   checking. Paths in `configs/latent_init/` and the joint data builder should
