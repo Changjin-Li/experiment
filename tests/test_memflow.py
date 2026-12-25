@@ -1,0 +1,134 @@
+"""Tests for the MAC-Flow coupled video-action flow prior."""
+
+from __future__ import annotations
+
+import pytest
+
+torch = pytest.importorskip("torch")
+torch.set_num_threads(1)
+
+from memwam.memflow.flow_model import MemoryConditionedFlowPrior
+from memwam.memflow.objectives import flow_matching_loss, sample_flow_state
+
+
+def _model() -> MemoryConditionedFlowPrior:
+    return MemoryConditionedFlowPrior(
+        latent_channels=4,
+        latent_frames=3,
+        latent_height=4,
+        latent_width=6,
+        action_horizon=4,
+        action_dim=3,
+        bands=3,
+        context_dim=9,
+        proprio_dim=8,
+        patch_t=1,
+        patch_h=2,
+        patch_w=3,
+        d_model=32,
+        depth=2,
+        condition_depth=1,
+        heads=4,
+        ffn_dim=64,
+        modulation_hidden=16,
+        memory_dropout=0.0,
+    )
+
+
+def _batch(batch: int = 2):
+    torch.manual_seed(0)
+    return {
+        "video_target": torch.randn(batch, 4, 3, 4, 6),
+        "action_target": torch.randn(batch, 4, 3),
+        "memory_latent": torch.randn(batch, 4, 3, 4, 6),
+        "current_latent": torch.randn(batch, 4, 1, 4, 6),
+        "memory_reliability": torch.rand(batch, 3, 4, 6),
+        "memory_variance": torch.rand(batch, 3, 4, 6) * 0.5 + 0.02,
+        "memory_band_precision": torch.rand(batch, 3, 3),
+        "action_prior_norm": torch.randn(batch, 4, 3) * 0.1,
+        "action_prior_weights": torch.rand(batch, 4),
+        "action_quality": torch.rand(batch),
+        "context": torch.randn(batch, 9),
+        "proprio": torch.randn(batch, 8),
+        "retime": torch.linspace(0.0, 8.0, 9).unsqueeze(0).repeat(batch, 1),
+        "frame_confidence": torch.ones(batch, 3),
+    }
+
+
+def test_flow_prior_shapes_and_loss_backward():
+    model = _model().train()
+    batch = _batch(2)
+    timesteps = torch.rand(2)
+    video_noisy, action_noisy, eps_v, eps_a = sample_flow_state(
+        batch["video_target"], batch["action_target"], timesteps
+    )
+    outputs = model(
+        video_latent=video_noisy,
+        action_latent=action_noisy,
+        timestep=timesteps,
+        memory_latent=batch["memory_latent"],
+        current_latent=batch["current_latent"],
+        retime=batch["retime"],
+        frame_confidence=batch["frame_confidence"],
+        memory_reliability=batch["memory_reliability"],
+        memory_variance=batch["memory_variance"],
+        memory_band_precision=batch["memory_band_precision"],
+        action_prior_norm=batch["action_prior_norm"],
+        action_prior_weights=batch["action_prior_weights"],
+        action_quality=batch["action_quality"],
+        context=batch["context"],
+        proprio=batch["proprio"],
+        memory_mask=torch.ones(2),
+    )
+    assert outputs["video_velocity"].shape == batch["video_target"].shape
+    assert outputs["action_velocity"].shape == batch["action_target"].shape
+    assert torch.isfinite(outputs["video_velocity"]).all()
+    losses = flow_matching_loss(
+        outputs,
+        batch["video_target"],
+        batch["action_target"],
+        eps_v,
+        eps_a,
+    )
+    assert torch.isfinite(losses["loss"])
+    losses["loss"].backward()
+    gradients = [p.grad for p in model.parameters() if p.grad is not None]
+    assert gradients
+    assert all(torch.isfinite(g).all() for g in gradients)
+
+
+def test_flow_prior_sampling_handoff_and_memory_conditioning():
+    model = _model().eval()
+    batch = _batch(1)
+    kwargs = {
+        "memory_latent": batch["memory_latent"],
+        "current_latent": batch["current_latent"],
+        "retime": batch["retime"],
+        "frame_confidence": batch["frame_confidence"],
+        "memory_reliability": batch["memory_reliability"],
+        "memory_variance": batch["memory_variance"],
+        "memory_band_precision": batch["memory_band_precision"],
+        "action_prior_norm": batch["action_prior_norm"],
+        "action_prior_weights": batch["action_prior_weights"],
+        "action_quality": batch["action_quality"],
+        "context": batch["context"],
+        "proprio": batch["proprio"],
+    }
+    with torch.no_grad():
+        result = model.sample(
+            steps=2,
+            handoff_t=0.5,
+            cfg_scale=1.0,
+            **kwargs,
+        )
+    assert result["video_latent"].shape == batch["video_target"].shape
+    assert result["action_latent"].shape == batch["action_target"].shape
+    assert torch.isfinite(result["video_latent"]).all()
+    with torch.no_grad():
+        condition_keep, _ = model.encode_condition(
+            memory_mask=torch.ones(1), **kwargs
+        )
+        condition_drop, _ = model.encode_condition(
+            memory_mask=torch.zeros(1), **kwargs
+        )
+    assert float((condition_keep - condition_drop).abs().max()) > 0.0

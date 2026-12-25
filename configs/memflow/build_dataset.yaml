@@ -1,0 +1,26 @@
+# Build the full trainval joint video-action dataset for MAC-Flow.
+action_features: outputs/injection/action_refiner/trainval_features.npz
+memory: outputs/memory/trainval_3d_ssm_posterior/memory_index.json
+index: outputs/clip_index_trainval.json
+targets_dir: outputs/injection/targets_trainval
+out: outputs/memflow/joint_trainval.json
+max_records: 0
+frames: 9
+retrieve_context: 1
+encode_targets: 1
+device: cuda
+encode_height: 384
+encode_width: 672
+encode_workers: 32
+encode_batch_size: 4
+min_retrieval_score: 0.2
+top_k_prototypes: 1
+max_segment_candidates: 1
+trajectory_modes: 4
+trajectory_mode_distance: 1.0
+trajectory_mode_speed_weight: 0.5
+structure_bands: 4
+structure_weight: 0.9
+structure_band_decay: 1.0
+structure_variance_tau: 4.0
+structure_consistency_tau: 4.0
