@@ -54,7 +54,10 @@ memwam/                      # installable package (current optimal framework)
     data.py                # joint full-trainval video/action dataset loader
     encode_targets.py      # job planning and sharded parallel pre-encoding of target latents
     build_dataset.py       # build full joint trainval pairs and cached video-latent targets
+    build_navtest.py       # build active navtest records from the posterior memory bank
     pack_cache.py          # pack full joint records into contiguous local memmaps for fast loading
+    rollout.py             # stage-2 frozen SimWAM action rollout from prior states
+    evaluate.py            # two-stage full-navtest video/action evaluation and PDMS scoring
     train.py               # config-driven training with bf16 and gradient accumulation
   injection/               # action-memory prior/refiner, memory-token adapter, policy gate and trajectory transformer
     latent_init/           # deprecated small posterior initializer prototypes (superseded by memflow)
@@ -559,6 +562,8 @@ python -m memwam.memflow.pack_cache --records outputs/memflow/joint_trainval.jso
   --out /tmp/memflow_packed
 python -m memwam.memflow.train --config configs/memflow/train_joint.yaml \
   --packed-cache /tmp/memflow_packed
+python -m memwam.memflow.build_navtest --config configs/memflow/build_navtest.yaml
+python -m memwam.memflow.evaluate --config configs/memflow/eval_navtest.yaml
 ```
 
 ## Video-side memory injection

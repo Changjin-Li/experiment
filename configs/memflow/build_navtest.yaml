@@ -1,0 +1,18 @@
+# Build active MAC-Flow navtest records from the posterior memory bank.
+features: outputs/evaluation/navtest_action_features.npz
+memory: outputs/memory/trainval_3d_ssm_posterior/memory_index.json
+index: outputs/clip_index_test.json
+out: outputs/memflow/navtest_records.json
+max_records: 0
+frames: 9
+min_retrieval_score: 0.2
+top_k_prototypes: 1
+max_segment_candidates: 1
+trajectory_modes: 4
+trajectory_mode_distance: 1.0
+trajectory_mode_speed_weight: 0.5
+structure_bands: 4
+structure_weight: 0.9
+structure_band_decay: 1.0
+structure_variance_tau: 4.0
+structure_consistency_tau: 4.0
