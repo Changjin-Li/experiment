@@ -485,6 +485,14 @@ on both SimWAM branches with coupled memory posteriors:
   and joint confidence calibration; `evaluate.py` reports held-out prior and
   anchor-relative metrics. Both are fully config-driven:
   `configs/latent_init/train_joint.yaml` and `configs/latent_init/eval_joint.yaml`.
+- **Video-side posterior initializer.** `latent_init/video_adapter.py` exposes
+  the posterior-aware video branch as a drop-in initializer for the frozen
+  SimWAM video rollout. It consumes the full-trainval posterior bank
+  (`outputs/memory/trainval_3d_ssm_posterior/memory_index.json`), including
+  `variance` and `band_precision`, and is trained/evaluated with
+  `configs/injection/train_video_posterior.yaml` and
+  `configs/evaluation/eval_video_posterior.yaml` on the full official navtest
+  split (`12,146` scenes).
   Formal experiments must use the complete NAVSIM split; partial-sample runs
   are only allowed as disposable smoke tests under `/tmp` and are removed after
   checking. Paths in `configs/latent_init/` and the joint data builder should
