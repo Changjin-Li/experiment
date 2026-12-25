@@ -200,6 +200,8 @@ class SpectralMemoryAdapter(nn.Module):
         retime_frames: int = 9,
         frame_confidence: Optional[torch.Tensor] = None,
         memory_reliability: Optional[torch.Tensor] = None,
+        memory_variance: Optional[torch.Tensor] = None,
+        memory_band_precision: Optional[torch.Tensor] = None,
     ) -> dict[str, torch.Tensor]:
         """Return memory prior, band gains, initialization weight and correction."""
         if memory.ndim != 5:

@@ -27,11 +27,16 @@ from memwam.experiments.provenance import save_json
 from memwam.host import DEFAULT_PROMPT, SimWAMHost, SimWAMHostConfig, load_cached_context
 from memwam.injection import SpectralMemoryAdapter, context_vector, memory_conditioned_rollout
 from memwam.injection.config import AdapterConfig
+from memwam.injection.latent_init.video_adapter import PosteriorVideoInitializer
 from memwam.injection.rollout import denoise_from_state
 from memwam.memory import MemoryConfig, load_memory, retrieve_memory
 from memwam.memory.appearance import image_descriptor
 from memwam.memory.encoding import encode_clips_batch, fusion_cache_name
 from memwam.memory.structure import fuse_prototype_from_visits
+from memwam.memory3d.posterior import (
+    derive_variance_from_reliability,
+    spectral_precision_summary,
+)
 from memwam.paths import OUTPUTS_ROOT, SIMWAM_CHECKPOINT, clip_index_path
 
 FRAME_SIZE = (672, 384)  # cv2 (width, height)
@@ -213,6 +218,9 @@ def summarize(rows: list[dict]) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="")
+    parser.add_argument(
+        "--initializer", choices=("", "spectral", "posterior"), default=""
+    )
     parser.add_argument("--memory", default="")
     parser.add_argument("--adapter", default="")
     parser.add_argument("--index", default="")
@@ -412,28 +420,54 @@ def main() -> None:
     text_mask = text_mask[None]
     lpips_metric = LpipsMetric(net=args.lpips_net, device=str(device))
 
-    checkpoint = torch.load(adapter_path, map_location="cpu", weights_only=False)
-    adapter_config = AdapterConfig.from_mapping(checkpoint.get("config", {}))
+    checkpoint = torch.load(adapter_path, map_location=device, weights_only=False)
+    checkpoint_config = dict(checkpoint.get("config", {}))
+    adapter_config = AdapterConfig.from_mapping(checkpoint_config)
     beta_max = (
         float(args.adapter_beta_max)
         if args.adapter_beta_max >= 0.0
         else adapter_config.beta_max
     )
-    adapter = SpectralMemoryAdapter(
-        context_dim=int(checkpoint["context_dim"]),
-        latent_channels=adapter_config.latent_channels,
-        latent_frames=adapter_config.latent_frames,
-        bands=adapter_config.bands,
-        hidden=adapter_config.hidden,
-        rank=adapter_config.rank,
-        grid=(adapter_config.grid_h, adapter_config.grid_w),
-        beta_min=adapter_config.beta_min,
-        beta_max=beta_max,
-        band_prior_end=adapter_config.band_prior_end,
-        spatial_gains=int(adapter_config.spatial_gains),
-    ).to(device)
+    initializer_type = args.initializer or str(
+        checkpoint_config.get("initializer", "spectral")
+    )
+    if initializer_type == "posterior":
+        with torch.device(device):
+            adapter = PosteriorVideoInitializer(
+                context_dim=int(checkpoint["context_dim"]),
+                latent_channels=adapter_config.latent_channels,
+                latent_frames=adapter_config.latent_frames,
+                bands=adapter_config.bands,
+                hidden=adapter_config.hidden,
+                rank=adapter_config.rank,
+                grid=(adapter_config.grid_h, adapter_config.grid_w),
+                beta_min=adapter_config.beta_min,
+                beta_max=beta_max,
+                band_prior_end=adapter_config.band_prior_end,
+                spatial_gains=int(adapter_config.spatial_gains),
+                token_layers=int(checkpoint_config.get("token_layers", 1)),
+                token_heads=int(checkpoint_config.get("token_heads", 4)),
+                token_ffn=int(checkpoint_config.get("token_ffn", 256)),
+                dropout=float(checkpoint_config.get("dropout", 0.0)),
+                beta_init_bias=float(checkpoint_config.get("beta_init_bias", -0.5)),
+            )
+    else:
+        adapter = SpectralMemoryAdapter(
+            context_dim=int(checkpoint["context_dim"]),
+            latent_channels=adapter_config.latent_channels,
+            latent_frames=adapter_config.latent_frames,
+            bands=adapter_config.bands,
+            hidden=adapter_config.hidden,
+            rank=adapter_config.rank,
+            grid=(adapter_config.grid_h, adapter_config.grid_w),
+            beta_min=adapter_config.beta_min,
+            beta_max=beta_max,
+            band_prior_end=adapter_config.band_prior_end,
+            spatial_gains=int(adapter_config.spatial_gains),
+        ).to(device)
     adapter.load_state_dict(checkpoint["state_dict"], strict=False)
     adapter.eval()
+    log(f"initializer={initializer_type}")
 
     unique_prototypes = {}
     prototype_segment_keys = {}
@@ -445,6 +479,8 @@ def main() -> None:
     fused_cache_paths = {}
     prototype_latents = {}
     prototype_reliabilities = {}
+    prototype_variances = {}
+    prototype_band_precisions = {}
     for clip_path in unique_prototypes:
         fused_path = os.path.normpath(
             os.path.join(
@@ -454,13 +490,28 @@ def main() -> None:
         fused_cache_paths[clip_path] = fused_path
         if os.path.exists(fused_path):
             with np.load(fused_path) as data:
-                prototype_latents[clip_path] = np.asarray(
-                    data["latents"], dtype=np.float32
+                latent_np = np.asarray(data["latents"], dtype=np.float32)
+                prototype_latents[clip_path] = latent_np
+                reliability_np = (
+                    np.asarray(data["reliability"], dtype=np.float32)
+                    if "reliability" in data.files
+                    else np.ones(latent_np.shape[1:], dtype=np.float32)
                 )
-                if "reliability" in data.files:
-                    prototype_reliabilities[clip_path] = np.asarray(
-                        data["reliability"], dtype=np.float32
-                    )
+                prototype_reliabilities[clip_path] = reliability_np
+                prototype_variances[clip_path] = (
+                    np.asarray(data["variance"], dtype=np.float32)
+                    if "variance" in data.files
+                    else derive_variance_from_reliability(reliability_np)
+                )
+                prototype_band_precisions[clip_path] = (
+                    np.asarray(data["band_precision"], dtype=np.float32)
+                    if "band_precision" in data.files
+                    else spectral_precision_summary(
+                        latent_np,
+                        reliability_np,
+                        bands=int(adapter_config.bands),
+                    )[0]
+                )
     cache_hits = len(prototype_latents)
     task_paths: dict[tuple[str, ...], list[str]] = {}
     for clip_path, prototype in unique_prototypes.items():
@@ -528,10 +579,30 @@ def main() -> None:
         else:
             latent_value = prototype_latent.astype(np.float16)
         prototype_latents[clip_path] = latent_value
+        reliability_value = prototype_reliabilities.get(
+            clip_path, np.ones(latent_value.shape[1:], dtype=np.float32)
+        )
+        variance_value = derive_variance_from_reliability(reliability_value)
+        band_value, _ = spectral_precision_summary(
+            latent_value.astype(np.float32),
+            reliability_value,
+            bands=int(adapter_config.bands),
+        )
+        prototype_reliabilities.setdefault(
+            clip_path, np.asarray(reliability_value, dtype=np.float32)
+        )
+        prototype_variances[clip_path] = variance_value
+        prototype_band_precisions[clip_path] = band_value
         fused_path = fused_cache_paths.get(clip_path)
         if fused_path:
             os.makedirs(os.path.dirname(fused_path), exist_ok=True)
-            np.savez(fused_path, latents=latent_value)
+            np.savez(
+                fused_path,
+                latents=latent_value,
+                reliability=np.asarray(reliability_value, dtype=np.float16),
+                variance=variance_value.astype(np.float16),
+                band_precision=band_value.astype(np.float16),
+            )
     log(f"prototype latents ready: {len(prototype_latents)}")
 
     started = time.time()
@@ -578,6 +649,8 @@ def main() -> None:
         latent_shape = (1, latent_channels, 3, latent_height, latent_width)
         memory_tensors = []
         memory_reliabilities = []
+        memory_variances = []
+        memory_band_precisions = []
         noise_tensors = []
         contexts = []
         retimes = []
@@ -643,6 +716,22 @@ def main() -> None:
                         dtype=torch.float32,
                     )
                 )
+            variance_np = prototype_variances[
+                plan["prototype"]["clip_path"]
+            ]
+            band_np = prototype_band_precisions[
+                plan["prototype"]["clip_path"]
+            ]
+            memory_variances.append(
+                torch.from_numpy(np.asarray(variance_np, dtype=np.float32))
+                .unsqueeze(0)
+                .to(device=device, dtype=torch.float32)
+            )
+            memory_band_precisions.append(
+                torch.from_numpy(np.asarray(band_np, dtype=np.float32))
+                .unsqueeze(0)
+                .to(device=device, dtype=torch.float32)
+            )
             noise_tensors.append(noise)
             contexts.append(
                 torch.tensor(
@@ -686,6 +775,8 @@ def main() -> None:
             batch_retime = torch.stack(retimes, dim=0)
         batch_proprio = torch.tensor(proprio_rows, dtype=torch.float32, device=device)
         batch_reliability = torch.cat(memory_reliabilities, dim=0)
+        batch_variance = torch.cat(memory_variances, dim=0)
+        batch_band_precision = torch.cat(memory_band_precisions, dim=0)
         context_b, mask_b = model._append_proprio_to_context(
             text_context.expand(len(memory_tensors), -1, -1),
             text_mask.expand(len(memory_tensors), -1),
@@ -710,6 +801,8 @@ def main() -> None:
                     if bool(args.use_memory_reliability)
                     else None
                 ),
+                memory_variance=batch_variance,
+                memory_band_precision=batch_band_precision,
                 use_guidance=bool(args.guidance_enabled),
                 sigma_stop=float(args.sigma_stop),
             )

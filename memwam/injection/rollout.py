@@ -162,6 +162,8 @@ def memory_conditioned_rollout(
     retime_frames: int = 9,
     frame_confidence: Optional[torch.Tensor] = None,
     memory_reliability: Optional[torch.Tensor] = None,
+    memory_variance: Optional[torch.Tensor] = None,
+    memory_band_precision: Optional[torch.Tensor] = None,
     use_guidance: bool = True,
     sigma_stop: float = 0.0,
     velocity_fn: Optional[Callable[[torch.Tensor, torch.Tensor], torch.Tensor]] = None,
@@ -176,6 +178,8 @@ def memory_conditioned_rollout(
         retime_frames=retime_frames,
         frame_confidence=frame_confidence,
         memory_reliability=memory_reliability,
+        memory_variance=memory_variance,
+        memory_band_precision=memory_band_precision,
     )
     memory_prior = encoded["memory_prior"]
     band_gains = encoded["band_gains"]

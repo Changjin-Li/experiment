@@ -27,8 +27,13 @@ import torch
 from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
 from memwam.injection import SpectralMemoryAdapter
+from memwam.injection.latent_init.video_adapter import PosteriorVideoInitializer
 from memwam.injection.rollout import denoise_from_state, memory_conditioned_rollout
 from memwam.injection.spectral import band_relative_mse, radial_band_masks
+from memwam.memory3d.posterior import (
+    derive_variance_from_reliability,
+    spectral_precision_summary,
+)
 from memwam.paths import SIMWAM_CHECKPOINT
 
 
@@ -43,25 +48,48 @@ def load_latent(path: str, device: torch.device) -> torch.Tensor:
 
 
 def load_memory_clip(
-    path: str, device: torch.device
-) -> tuple[torch.Tensor, torch.Tensor | None]:
+    path: str, device: torch.device, bands: int = 4
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
     with np.load(path) as data:
         array = np.asarray(data["latents"], dtype=np.float32)
-        memory = torch.from_numpy(array).unsqueeze(0).to(device=device)
-        reliability = None
-        if "reliability" in data.files:
-            reliability = torch.from_numpy(
-                np.asarray(data["reliability"], dtype=np.float32)
-            ).unsqueeze(0).to(device=device)
-    return memory, reliability
+        reliability_np = (
+            np.asarray(data["reliability"], dtype=np.float32)
+            if "reliability" in data.files
+            else np.ones(array.shape[1:], dtype=np.float32)
+        )
+        variance_np = (
+            np.asarray(data["variance"], dtype=np.float32)
+            if "variance" in data.files
+            else derive_variance_from_reliability(reliability_np)
+        )
+        band_np = (
+            np.asarray(data["band_precision"], dtype=np.float32)
+            if "band_precision" in data.files
+            else spectral_precision_summary(
+                array, reliability_np, bands=int(bands)
+            )[0]
+        )
+    memory = torch.from_numpy(array).unsqueeze(0).to(device=device)
+    reliability = torch.from_numpy(reliability_np).unsqueeze(0).to(device=device)
+    variance = torch.from_numpy(variance_np).unsqueeze(0).to(device=device)
+    band_precision = torch.from_numpy(band_np).unsqueeze(0).to(device=device)
+    return memory, reliability, variance, band_precision
 
 
 def load_pair(
-    record: dict, device: torch.device
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    memory, reliability = load_memory_clip(record["memory_latent"], device)
+    record: dict, device: torch.device, bands: int = 4
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor | None,
+    torch.Tensor | None,
+    torch.Tensor | None,
+]:
+    memory, reliability, variance, band_precision = load_memory_clip(
+        record["memory_latent"], device, bands=bands
+    )
     target = load_latent(record["target_latent"], device)
-    return memory, target, reliability
+    return memory, target, reliability, variance, band_precision
 
 
 def split_records(records: list[dict], val_fraction: float, seed: int) -> tuple[list, list]:
@@ -89,8 +117,11 @@ def prepare_inputs(
     record: dict,
     device: torch.device,
     model_dtype: torch.dtype | None = None,
+    bands: int = 4,
 ):
-    memory, target, reliability = load_pair(record, device)
+    memory, target, reliability, variance, band_precision = load_pair(
+        record, device, bands=bands
+    )
     current = target[:, :, 0:1].clone()
     context = torch.tensor(record["context"], dtype=torch.float32, device=device).unsqueeze(0)
     retime = None
@@ -113,6 +144,8 @@ def prepare_inputs(
         "retime": retime,
         "frame_confidence": frame_confidence,
         "reliability": reliability,
+        "variance": variance,
+        "band_precision": band_precision,
     }
 
 
@@ -127,9 +160,11 @@ def collate_records(
     model_dtype: torch.dtype | None,
     seed: int,
     latent_frames: int,
+    bands: int = 4,
 ):
     prepared = [
-        prepare_inputs(record, device, model_dtype=model_dtype) for record in records
+        prepare_inputs(record, device, model_dtype=model_dtype, bands=bands)
+        for record in records
     ]
     shapes = {tuple(item["memory"].shape) for item in prepared}
     if len(shapes) != 1:
@@ -141,6 +176,8 @@ def collate_records(
     retime = []
     confidence = []
     reliability = []
+    variances = []
+    band_precisions = []
     proprio = []
     frames = 9
     latent_frames_shape = int(memory.shape[2])
@@ -170,6 +207,8 @@ def collate_records(
                     dtype=torch.float32,
                 )
             )
+        variances.append(item["variance"])
+        band_precisions.append(item["band_precision"])
         proprio.append(
             torch.tensor(
                 [record.get("proprio", [0.0] * 8)],
@@ -182,6 +221,8 @@ def collate_records(
     return {
         "memory": memory,
         "memory_reliability": torch.cat(reliability, dim=0),
+        "memory_variance": torch.cat(variances, dim=0),
+        "memory_band_precision": torch.cat(band_precisions, dim=0),
         "target": target,
         "current": current,
         "context": context,
@@ -239,6 +280,14 @@ def main() -> None:
     parser.add_argument("--pairs", default="")
     parser.add_argument("--out", default="")
     parser.add_argument("--init-adapter", default="")
+    parser.add_argument(
+        "--initializer", choices=("spectral", "posterior"), default="spectral"
+    )
+    parser.add_argument("--token-layers", type=int, default=1)
+    parser.add_argument("--token-heads", type=int, default=4)
+    parser.add_argument("--token-ffn", type=int, default=256)
+    parser.add_argument("--dropout", type=float, default=0.0)
+    parser.add_argument("--beta-init-bias", type=float, default=-0.5)
     parser.add_argument("--mode", choices=("surrogate", "rollout"), default="rollout")
     parser.add_argument("--checkpoint", default=SIMWAM_CHECKPOINT)
     parser.add_argument("--steps", type=int, default=4)
@@ -294,19 +343,40 @@ def main() -> None:
         f"context_dim={context_dim} mode={args.mode}"
     )
 
-    adapter = SpectralMemoryAdapter(
-        context_dim=context_dim,
-        latent_channels=args.latent_channels,
-        latent_frames=args.latent_frames,
-        bands=args.bands,
-        hidden=args.hidden,
-        rank=args.rank,
-        grid=(args.grid_h, args.grid_w),
-        beta_min=args.beta_min,
-        beta_max=args.beta_max,
-        band_prior_end=args.band_prior_end,
-        spatial_gains=int(args.spatial_gains),
-    ).to(device)
+    if args.initializer == "posterior":
+        with torch.device(device):
+            adapter = PosteriorVideoInitializer(
+                context_dim=context_dim,
+                latent_channels=args.latent_channels,
+                latent_frames=args.latent_frames,
+                bands=args.bands,
+                hidden=args.hidden,
+                rank=args.rank,
+                grid=(args.grid_h, args.grid_w),
+                beta_min=args.beta_min,
+                beta_max=args.beta_max,
+                band_prior_end=args.band_prior_end,
+                spatial_gains=int(args.spatial_gains),
+                token_layers=int(args.token_layers),
+                token_heads=int(args.token_heads),
+                token_ffn=int(args.token_ffn),
+                dropout=float(args.dropout),
+                beta_init_bias=float(args.beta_init_bias),
+            )
+    else:
+        adapter = SpectralMemoryAdapter(
+            context_dim=context_dim,
+            latent_channels=args.latent_channels,
+            latent_frames=args.latent_frames,
+            bands=args.bands,
+            hidden=args.hidden,
+            rank=args.rank,
+            grid=(args.grid_h, args.grid_w),
+            beta_min=args.beta_min,
+            beta_max=args.beta_max,
+            band_prior_end=args.band_prior_end,
+            spatial_gains=int(args.spatial_gains),
+        ).to(device)
     band_weight_values = [float(value) for value in args.band_weights.split(",") if value]
     if len(band_weight_values) != args.bands:
         raise ValueError(
@@ -314,7 +384,7 @@ def main() -> None:
         )
     band_weights = torch.tensor(band_weight_values, dtype=torch.float32, device=device)
     if args.init_adapter:
-        payload = torch.load(args.init_adapter, map_location="cpu", weights_only=False)
+        payload = torch.load(args.init_adapter, map_location=device, weights_only=False)
         adapter.load_state_dict(payload["state_dict"], strict=False)
         log(f"initialised adapter from {args.init_adapter}")
     optimizer = torch.optim.AdamW(
@@ -350,7 +420,12 @@ def main() -> None:
     def forward_batch(batch_records: list[dict], seed: int, training: bool) -> tuple[torch.Tensor | None, dict]:
         model_dtype = torch.bfloat16 if args.mode == "rollout" else None
         batch = collate_records(
-            batch_records, device, model_dtype, seed, args.latent_frames
+            batch_records,
+            device,
+            model_dtype,
+            seed,
+            args.latent_frames,
+            bands=int(args.bands),
         )
         if (
             batch["memory"].shape[1] != args.latent_channels
@@ -387,6 +462,8 @@ def main() -> None:
                 retime_frames=batch["retime_frames"],
                 frame_confidence=batch["frame_confidence"],
                 memory_reliability=batch["memory_reliability"],
+                memory_variance=batch["memory_variance"],
+                memory_band_precision=batch["memory_band_precision"],
                 use_guidance=bool(args.guidance_enabled),
                 sigma_stop=args.sigma_stop,
             )
@@ -399,6 +476,8 @@ def main() -> None:
                 retime_frames=batch["retime_frames"],
                 frame_confidence=batch["frame_confidence"],
                 memory_reliability=batch["memory_reliability"],
+                memory_variance=batch["memory_variance"],
+                memory_band_precision=batch["memory_band_precision"],
             )
         loss, metrics = compute_loss(
             out, batch["target"], masks, loss_weights, band_weights=band_weights
@@ -490,6 +569,7 @@ def main() -> None:
         "state_dict": best_state if best_state is not None else adapter.state_dict(),
         "context_dim": context_dim,
         "config": {
+            "initializer": args.initializer,
             "latent_channels": args.latent_channels,
             "latent_frames": args.latent_frames,
             "grid_h": args.grid_h,
@@ -503,6 +583,11 @@ def main() -> None:
             "guidance_enabled": args.guidance_enabled,
             "sigma_stop": args.sigma_stop,
             "spatial_gains": int(args.spatial_gains),
+            "token_layers": int(args.token_layers),
+            "token_heads": int(args.token_heads),
+            "token_ffn": int(args.token_ffn),
+            "dropout": float(args.dropout),
+            "beta_init_bias": float(args.beta_init_bias),
         },
         "train_config": vars(args),
         "history": history,
