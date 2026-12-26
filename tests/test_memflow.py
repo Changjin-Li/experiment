@@ -8,7 +8,13 @@ torch = pytest.importorskip("torch")
 torch.set_num_threads(1)
 
 from memwam.memflow.flow_model import MemoryConditionedFlowPrior
-from memwam.memflow.objectives import flow_matching_loss, sample_flow_state
+from memwam.memflow.objectives import (
+    flow_matching_loss,
+    sample_flow_state,
+    spectral_initializer_loss,
+)
+from memwam.memflow.spectral import radial_band_masks, split_bands
+from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
 
 
 def _model() -> MemoryConditionedFlowPrior:
@@ -203,3 +209,122 @@ def test_condition_attention_isolates_branch_information():
     assert captured["action"][0].shape == condition.shape
     assert torch.allclose(captured["video"][0], static)
     assert torch.allclose(captured["action"][0], condition)
+
+
+def _spectral_model() -> SpectralMemoryInitializer:
+    return SpectralMemoryInitializer(
+        latent_channels=4,
+        latent_frames=3,
+        latent_height=4,
+        latent_width=6,
+        action_horizon=4,
+        action_dim=3,
+        bands=3,
+        context_dim=9,
+        proprio_dim=8,
+        patch_t=1,
+        patch_h=2,
+        patch_w=3,
+        d_model=32,
+        depth=2,
+        condition_depth=1,
+        heads=4,
+        ffn_dim=64,
+        modulation_hidden=16,
+        memory_dropout=0.0,
+    )
+
+
+def _spectral_inputs(batch: dict) -> dict:
+    return {
+        "memory_latent": batch["memory_latent"],
+        "current_latent": batch["current_latent"],
+        "retime": batch["retime"],
+        "retime_frames": 9,
+        "frame_confidence": batch["frame_confidence"],
+        "memory_reliability": batch["memory_reliability"],
+        "memory_variance": batch["memory_variance"],
+        "memory_band_precision": batch["memory_band_precision"],
+        "action_prior_norm": batch["action_prior_norm"],
+        "action_prior_weights": batch["action_prior_weights"],
+        "action_quality": batch["action_quality"],
+        "context": batch["context"],
+        "proprio": batch["proprio"],
+    }
+
+
+def test_spectral_bands_reconstruct_signal():
+    tensor = torch.randn(2, 4, 3, 4, 6)
+    masks = radial_band_masks(4, 6, 3)
+    parts = split_bands(tensor, masks)
+    assert len(parts) == 3
+    assert torch.allclose(sum(parts), tensor, atol=1e-4)
+
+
+def test_spectral_initializer_clean_prediction_and_loss():
+    model = _spectral_model().train()
+    batch = _batch(2)
+    inputs = _spectral_inputs(batch)
+    outputs = model.predict_clean(**inputs)
+    assert outputs["video_latent"].shape == batch["video_target"].shape
+    assert torch.allclose(
+        outputs["video_latent"][:, :, 0:1], batch["current_latent"]
+    )
+    assert outputs["action_latent"].shape == batch["action_target"].shape
+    assert outputs["band_gates"].shape == (2, 3)
+    losses = spectral_initializer_loss(
+        outputs,
+        batch["video_target"],
+        batch["current_latent"],
+        batch["action_target"],
+        model.spectral_band_masks,
+        band_weights=(1.0, 0.5, 0.15),
+        memory_reliability=batch["memory_reliability"],
+    )
+    assert torch.isfinite(losses["loss"])
+    assert "future_mse" in losses and "copy_future_mse" in losses
+    losses["loss"].backward()
+    gradients = [p.grad for p in model.parameters() if p.grad is not None]
+    assert gradients
+    assert all(torch.isfinite(g).all() for g in gradients)
+
+
+def test_spectral_initializer_handoff_state_and_cfg():
+    model = _spectral_model().eval()
+    batch = _batch(2)
+    inputs = _spectral_inputs(batch)
+    video_noise = torch.randn(2, 4, 3, 4, 6)
+    action_noise = torch.randn(2, 4, 3)
+    with torch.no_grad():
+        result = model.sample(
+            steps=1,
+            handoff_t=0.5,
+            cfg_scale=1.0,
+            video_noise=video_noise,
+            action_noise=action_noise,
+            **inputs,
+        )
+    assert torch.allclose(
+        result["video_latent"][:, :, 0:1], batch["current_latent"]
+    )
+    assert torch.allclose(
+        result["video_latent"][:, :, 1:],
+        0.5 * result["video_clean"][:, :, 1:] + 0.5 * video_noise[:, :, 1:],
+        atol=1e-5,
+    )
+    assert torch.allclose(
+        result["action_latent"],
+        0.5 * result["action_clean"] + 0.5 * action_noise,
+        atol=1e-5,
+    )
+    with torch.no_grad():
+        cfg_result = model.sample(
+            steps=1,
+            handoff_t=0.5,
+            cfg_scale=1.5,
+            video_noise=video_noise,
+            action_noise=action_noise,
+            **inputs,
+        )
+    assert torch.isfinite(cfg_result["video_latent"]).all()
+    assert torch.isfinite(cfg_result["action_latent"]).all()

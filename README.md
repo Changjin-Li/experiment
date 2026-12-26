@@ -49,6 +49,8 @@ memwam/                      # installable package (current optimal framework)
   memory3d/                # VGGT reconstruction, 3D consensus and multi-visit fusion
   memflow/                 # MAC-Flow: memory-anchored coupled video-action flow prior (current mainline)
     flow_model.py          # 276.3M coupled video/action flow prior with isolated condition pathways
+    spectral.py            # radial spatial-frequency band decomposition utilities
+    spectral_initializer.py # one-step spectral-anchored memory initializer with band/cell gating
     transformer.py         # dual-stream flow blocks, AdaLN modulation and condition encoder
     objectives.py          # conditional flow matching for joint video/action latents
     data.py                # joint full-trainval video/action dataset loader
@@ -556,9 +558,19 @@ spectral gain or post-hoc trajectory fusion:
   self-attention, shared latent FFN and per-modality AdaLN time modulation, so
   both branches are initialized jointly and consistently without mixing their
   conditional inputs.
+- **Spectral-anchored initializer.** `spectral_initializer.py` is the
+  memory-initialization formulation for the frozen SimWAM. Instead of
+  generating a complete future latent from noise, it predicts only the future
+  spectral residual relative to the current frame, with per-band gates from
+  memory band precision and per-cell gates from posterior reliability. The
+  clean latent estimate forms the initial state
+  `x_sigma0 = (1 - sigma0) z_hat + sigma0 noise`; frame 0 is pinned to the
+  current latent. Training masks frame 0 out and uses reliability-weighted
+  radial-band loss. `configs/memflow/train_spectral.yaml` and
+  `configs/memflow/eval_spectral.yaml` train and evaluate this initializer.
 - **Configs and commands.** `configs/memflow/build_dataset.yaml` builds the
   full-trainval joint dataset (`outputs/memflow/joint_trainval.json` and cached
-  targets); `configs/memflow/train_joint.yaml` trains the 276.3M prior.
+  targets); `configs/memflow/train_joint.yaml` trains the 276.3M flow prior.
   `encode_targets.py` shards missing-target encoding across parallel workers,
   and `pack_cache.py` packs the joint records into contiguous local memmaps
   (`--packed-cache`) so training is GPU-bound instead of NFS-latency-bound.
@@ -569,8 +581,11 @@ python -m memwam.memflow.pack_cache --records outputs/memflow/joint_trainval.jso
   --out /tmp/memflow_packed
 python -m memwam.memflow.train --config configs/memflow/train_joint.yaml \
   --packed-cache /tmp/memflow_packed
+python -m memwam.memflow.train --config configs/memflow/train_spectral.yaml \
+  --packed-cache /tmp/memflow_packed
 python -m memwam.memflow.build_navtest --config configs/memflow/build_navtest.yaml
 python -m memwam.memflow.evaluate --config configs/memflow/eval_navtest.yaml
+python -m memwam.memflow.evaluate --config configs/memflow/eval_spectral.yaml
 ```
 
 ## Video-side memory injection

@@ -28,7 +28,11 @@ from memwam.memflow.data import (
     split_records,
 )
 from memwam.memflow.flow_model import MemoryConditionedFlowPrior
-from memwam.memflow.objectives import flow_matching_loss, sample_flow_state
+from memwam.memflow.objectives import (
+    flow_matching_loss,
+    sample_flow_state,
+    spectral_initializer_loss,
+)
 
 DEFAULT_RECORDS = "outputs/memflow/joint_trainval.json"
 DEFAULT_OUT = "outputs/memflow/train_joint"
@@ -71,8 +75,10 @@ def evaluate(
     video_weight: float,
     action_weight: float,
     max_batches: int = 0,
+    spectral_band_weights=None,
 ) -> dict[str, float]:
     model.eval()
+    spectral = bool(getattr(model, "uses_spectral_initialization", False))
     totals: dict[str, float] = {}
     samples = 0.0
     generator = torch.Generator(device=device).manual_seed(0)
@@ -82,33 +88,50 @@ def evaluate(
                 break
             batch = move_batch(batch, device)
             batch_size = int(batch["video_target"].shape[0])
-            timesteps = torch.full(
-                (batch_size,), 0.5, device=device, dtype=torch.float32
-            )
-            video_noisy, action_noisy, eps_video, eps_action = sample_flow_state(
-                batch["video_target"],
-                batch["action_target"],
-                timesteps,
-                generator=generator,
-            )
             inputs = model_inputs(batch)
             inputs.pop("memory_mask")
-            outputs = model(
-                video_latent=video_noisy,
-                action_latent=action_noisy,
-                timestep=timesteps,
-                **inputs,
-                memory_mask=torch.ones(batch_size, device=device),
-            )
-            losses = flow_matching_loss(
-                outputs,
-                batch["video_target"],
-                batch["action_target"],
-                eps_video,
-                eps_action,
-                video_weight=video_weight,
-                action_weight=action_weight,
-            )
+            if spectral:
+                outputs = model.predict_clean(
+                    **inputs,
+                    memory_mask=torch.ones(batch_size, device=device),
+                )
+                losses = spectral_initializer_loss(
+                    outputs,
+                    batch["video_target"],
+                    batch["current_latent"],
+                    batch["action_target"],
+                    model.spectral_band_masks,
+                    band_weights=spectral_band_weights
+                    or (1.0, 0.5, 0.15, 0.05),
+                    memory_reliability=batch["memory_reliability"],
+                    action_weight=action_weight,
+                )
+            else:
+                timesteps = torch.full(
+                    (batch_size,), 0.5, device=device, dtype=torch.float32
+                )
+                video_noisy, action_noisy, eps_video, eps_action = sample_flow_state(
+                    batch["video_target"],
+                    batch["action_target"],
+                    timesteps,
+                    generator=generator,
+                )
+                outputs = model(
+                    video_latent=video_noisy,
+                    action_latent=action_noisy,
+                    timestep=timesteps,
+                    **inputs,
+                    memory_mask=torch.ones(batch_size, device=device),
+                )
+                losses = flow_matching_loss(
+                    outputs,
+                    batch["video_target"],
+                    batch["action_target"],
+                    eps_video,
+                    eps_action,
+                    video_weight=video_weight,
+                    action_weight=action_weight,
+                )
             for key, value in losses.items():
                 totals[key] = totals.get(key, 0.0) + float(value.item()) * batch_size
             samples += batch_size
@@ -122,6 +145,8 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument("--records", default=DEFAULT_RECORDS)
     parser.add_argument("--packed-cache", default="")
+    parser.add_argument("--model-class", choices=("flow", "spectral"), default="flow")
+    parser.add_argument("--spectral-band-weights", default="1.0,0.5,0.15,0.05")
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument("--resume", default="")
     parser.add_argument("--seed", type=int, default=0)
@@ -255,13 +280,32 @@ def main() -> None:
         "dropout": float(args.dropout),
         "memory_dropout": float(args.memory_dropout),
     }
-    with torch.device(device):
-        model = MemoryConditionedFlowPrior(**model_kwargs)
+    spectral = str(args.model_class) == "spectral"
+    band_weights = [
+        float(item)
+        for item in str(args.spectral_band_weights).split(",")
+        if item.strip()
+    ]
+    if spectral and len(band_weights) != int(args.bands):
+        raise ValueError(
+            f"spectral_band_weights has {len(band_weights)} values for bands={args.bands}"
+        )
+    if spectral:
+        from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
+
+        with torch.device(device):
+            model = SpectralMemoryInitializer(**model_kwargs)
+    else:
+        with torch.device(device):
+            model = MemoryConditionedFlowPrior(**model_kwargs)
     if args.resume:
         payload = torch.load(args.resume, map_location=device, weights_only=False)
         model.load_state_dict(payload["state_dict"])
         log(f"resumed from {args.resume}")
-    log(f"model params={model.parameter_count() / 1e6:.3f}M")
+    log(
+        f"model_class={args.model_class} "
+        f"params={model.parameter_count() / 1e6:.3f}M"
+    )
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=float(args.lr),
@@ -297,14 +341,6 @@ def main() -> None:
                 break
             batch = move_batch(batch, device)
             batch_size = int(batch["video_target"].shape[0])
-            timesteps = torch.rand(
-                (batch_size,), device=device, dtype=torch.float32
-            )
-            video_noisy, action_noisy, eps_video, eps_action = sample_flow_state(
-                batch["video_target"],
-                batch["action_target"],
-                timesteps,
-            )
             inputs = model_inputs(batch)
             inputs.pop("memory_mask")
             with torch.autocast(
@@ -312,22 +348,45 @@ def main() -> None:
                 dtype=torch.bfloat16,
                 enabled=str(device).startswith("cuda"),
             ):
-                outputs = model(
-                    video_latent=video_noisy,
-                    action_latent=action_noisy,
-                    timestep=timesteps,
-                    **inputs,
-                    memory_mask=None,
-                )
-                losses = flow_matching_loss(
-                    outputs,
-                    batch["video_target"],
-                    batch["action_target"],
-                    eps_video,
-                    eps_action,
-                    video_weight=float(args.video_weight),
-                    action_weight=float(args.action_weight),
-                )
+                if spectral:
+                    outputs = model.predict_clean(**inputs)
+                    losses = spectral_initializer_loss(
+                        outputs,
+                        batch["video_target"],
+                        inputs["current_latent"],
+                        batch["action_target"],
+                        model.spectral_band_masks,
+                        band_weights=band_weights,
+                        memory_reliability=batch["memory_reliability"],
+                        action_weight=float(args.action_weight),
+                    )
+                else:
+                    timesteps = torch.rand(
+                        (batch_size,), device=device, dtype=torch.float32
+                    )
+                    video_noisy, action_noisy, eps_video, eps_action = (
+                        sample_flow_state(
+                            batch["video_target"],
+                            batch["action_target"],
+                            timesteps,
+                        )
+                    )
+                    outputs = model(
+                        video_latent=video_noisy,
+                        action_latent=action_noisy,
+                        timestep=timesteps,
+                        **inputs,
+                        memory_mask=None,
+                    )
+                    losses = flow_matching_loss(
+                        outputs,
+                        batch["video_target"],
+                        batch["action_target"],
+                        eps_video,
+                        eps_action,
+                        video_weight=float(args.video_weight),
+                        action_weight=float(args.action_weight),
+                    )
                 scaled_loss = losses["loss"] / max(int(args.grad_accum), 1)
             scaled_loss.backward()
             for key, value in losses.items():
@@ -347,13 +406,24 @@ def main() -> None:
                 scheduler.step()
                 global_step += 1
                 if int(args.log_every) > 0 and global_step % int(args.log_every) == 0:
-                    log(
-                        f"step={global_step} "
-                        f"loss={losses['loss'].item():.4f} "
-                        f"video={losses['video_flow_mse'].item():.4f} "
-                        f"action={losses['action_flow_mse'].item():.4f} "
-                        f"elapsed={time.time() - started:.0f}s"
-                    )
+                    if spectral:
+                        log(
+                            f"step={global_step} "
+                            f"loss={losses['loss'].item():.4f} "
+                            f"video={losses['video_spectral_mse'].item():.4f} "
+                            f"action={losses['action_mse'].item():.4f} "
+                            f"future={losses['future_mse'].item():.4f} "
+                            f"copy={losses['copy_future_mse'].item():.4f} "
+                            f"elapsed={time.time() - started:.0f}s"
+                        )
+                    else:
+                        log(
+                            f"step={global_step} "
+                            f"loss={losses['loss'].item():.4f} "
+                            f"video={losses['video_flow_mse'].item():.4f} "
+                            f"action={losses['action_flow_mse'].item():.4f} "
+                            f"elapsed={time.time() - started:.0f}s"
+                        )
         train_metrics = {
             key: value / max(samples, 1.0) for key, value in running.items()
         }
@@ -365,6 +435,7 @@ def main() -> None:
                 float(args.video_weight),
                 float(args.action_weight),
                 max_batches=int(args.limit_batches),
+                spectral_band_weights=band_weights if spectral else None,
             )
             if val_loader is not None
             else train_metrics
@@ -382,6 +453,7 @@ def main() -> None:
             best_val = monitored
             torch.save(
                 {
+                    "model_class": args.model_class,
                     "config": model.config(),
                     "state_dict": model.state_dict(),
                     "args": vars(args),
@@ -392,6 +464,7 @@ def main() -> None:
             )
         torch.save(
             {
+                "model_class": args.model_class,
                 "config": model.config(),
                 "state_dict": model.state_dict(),
                 "args": vars(args),
@@ -407,6 +480,7 @@ def main() -> None:
             f"elapsed={time.time() - started:.0f}s"
         )
     summary = {
+        "model_class": args.model_class,
         "records": len(records),
         "train_records": len(train_records),
         "val_records": len(val_records),

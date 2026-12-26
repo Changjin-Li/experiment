@@ -1,0 +1,25 @@
+# Two-stage full-navtest evaluation of the spectral-anchored MAC-Flow initializer.
+checkpoint: outputs/memflow/train_spectral/checkpoint_best.pt
+records: outputs/memflow/navtest_records.json
+baseline_video_rows: outputs/baseline/navtest_video/rows.jsonl
+baseline_action_rows: outputs/baseline/navtest_action/rows.jsonl
+baseline_actions: outputs/official_eval/navtest/pred_actions
+simwam_checkpoint: ""
+out: outputs/evaluation/navtest_memflow_spectral
+stage: both
+batch_size: 8
+prior_steps: 4
+handoff_t: 0.5
+cfg_scale: 1.0
+video_steps: 4
+action_steps: 8
+seed: 0
+limit: 0
+stride: 1
+device: cuda
+lpips_net: alex
+link_baseline: 1
+score_action: 1
+score_workers: 10
+score_batch: 32
+log_every: 10
