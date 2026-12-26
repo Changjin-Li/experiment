@@ -50,7 +50,10 @@ class _Attention(nn.Module):
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
 
     def forward(
-        self, query: torch.Tensor, key_value: torch.Tensor | None = None
+        self,
+        query: torch.Tensor,
+        key_value: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         kv_source = query if key_value is None else key_value
         batch, seq_q, _ = query.shape
@@ -66,10 +69,24 @@ class _Attention(nn.Module):
         k, v = kv.unbind(dim=2)
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
+        mask = None
+        if attention_mask is not None:
+            mask = attention_mask.to(device=q.device)
+            if mask.dtype == torch.bool:
+                mask = torch.zeros_like(mask, dtype=q.dtype).masked_fill_(
+                    ~mask, float("-inf")
+                )
+            else:
+                mask = mask.to(dtype=q.dtype)
+            if mask.ndim == 2:
+                mask = mask.unsqueeze(0).unsqueeze(0)
+            elif mask.ndim == 3:
+                mask = mask.unsqueeze(1)
         attended = F.scaled_dot_product_attention(
             q,
             k,
             v,
+            attn_mask=mask,
             dropout_p=self.dropout if self.training else 0.0,
         )
         attended = attended.transpose(1, 2).reshape(batch, seq_q, self.d_model)
@@ -133,16 +150,24 @@ class ConditionBlock(nn.Module):
         )
         self.dropout = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
 
-    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, tokens: torch.Tensor, attention_mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
         tokens = tokens + self.dropout(
-            self.attention(self.norm_attention(tokens))
+            self.attention(self.norm_attention(tokens), attention_mask=attention_mask)
         )
         tokens = tokens + self.dropout(self.ffn(self.norm_ffn(tokens)))
         return tokens
 
 
 class CoupledFlowBlock(nn.Module):
-    """Joint video/action flow block with memory cross-attention and AdaLN."""
+    """Joint video/action flow block with isolated conditional attention.
+
+    Joint latent self-attention still couples video and action tokens, while
+    conditional cross-attention is modality-isolated: video queries attend only
+    to the static condition bank (memory, current frame, reliability bands) and
+    action queries attend to the full bank including trajectory/dynamic tokens.
+    """
 
     def __init__(
         self,
@@ -158,7 +183,8 @@ class CoupledFlowBlock(nn.Module):
         self.self_attention = _Attention(d_model, heads, dropout=dropout)
         self.norm_ca_video = nn.LayerNorm(d_model)
         self.norm_ca_action = nn.LayerNorm(d_model)
-        self.cross_attention = _Attention(d_model, heads, dropout=dropout)
+        self.cross_attention_video = _Attention(d_model, heads, dropout=dropout)
+        self.cross_attention_action = _Attention(d_model, heads, dropout=dropout)
         self.norm_ffn_video = nn.LayerNorm(d_model)
         self.norm_ffn_action = nn.LayerNorm(d_model)
         self.ffn = nn.Sequential(
@@ -176,6 +202,7 @@ class CoupledFlowBlock(nn.Module):
         video_tokens: torch.Tensor,
         action_tokens: torch.Tensor,
         condition_tokens: torch.Tensor,
+        static_condition_tokens: torch.Tensor,
         time_embedding: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         (
@@ -221,11 +248,10 @@ class CoupledFlowBlock(nn.Module):
         action_cross_q = _modulate(
             action_tokens, self.norm_ca_action, shift_ca_a, scale_ca_a
         )
-        cross_q = torch.cat([video_cross_q, action_cross_q], dim=1)
-        cross = self.cross_attention(cross_q, condition_tokens)
-        cross_video, cross_action = cross.split(
-            [video_len, action_tokens.shape[1]], dim=1
+        cross_video = self.cross_attention_video(
+            video_cross_q, static_condition_tokens
         )
+        cross_action = self.cross_attention_action(action_cross_q, condition_tokens)
         video_tokens = video_tokens + gate_ca_v * self.dropout(cross_video)
         action_tokens = action_tokens + gate_ca_a * self.dropout(cross_action)
 

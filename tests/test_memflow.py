@@ -125,10 +125,81 @@ def test_flow_prior_sampling_handoff_and_memory_conditioning():
     assert result["action_latent"].shape == batch["action_target"].shape
     assert torch.isfinite(result["video_latent"]).all()
     with torch.no_grad():
-        condition_keep, _ = model.encode_condition(
+        cfg_result = model.sample(
+            steps=1,
+            handoff_t=0.5,
+            cfg_scale=1.5,
+            **kwargs,
+        )
+    assert torch.isfinite(cfg_result["video_latent"]).all()
+    assert torch.isfinite(cfg_result["action_latent"]).all()
+    with torch.no_grad():
+        condition_keep, static_keep, _ = model.encode_condition(
             memory_mask=torch.ones(1), **kwargs
         )
-        condition_drop, _ = model.encode_condition(
+        condition_drop, static_drop, _ = model.encode_condition(
             memory_mask=torch.zeros(1), **kwargs
         )
     assert float((condition_keep - condition_drop).abs().max()) > 0.0
+    assert static_keep.shape[1] < condition_keep.shape[1]
+    assert float((static_keep - static_drop).abs().max()) > 0.0
+
+
+def test_condition_attention_isolates_branch_information():
+    model = _model().eval()
+    batch = _batch(2)
+    kwargs = {
+        "memory_latent": batch["memory_latent"],
+        "current_latent": batch["current_latent"],
+        "retime": batch["retime"],
+        "frame_confidence": batch["frame_confidence"],
+        "memory_reliability": batch["memory_reliability"],
+        "memory_variance": batch["memory_variance"],
+        "memory_band_precision": batch["memory_band_precision"],
+        "action_prior_norm": batch["action_prior_norm"],
+        "action_prior_weights": batch["action_prior_weights"],
+        "action_quality": batch["action_quality"],
+        "context": batch["context"],
+        "proprio": batch["proprio"],
+    }
+    with torch.no_grad():
+        condition, static, _ = model.encode_condition(
+            memory_mask=torch.ones(2), **kwargs
+        )
+        modified_kwargs = dict(kwargs)
+        modified_kwargs["action_prior_norm"] = kwargs["action_prior_norm"] + 1.0
+        modified_kwargs["action_prior_weights"] = (
+            kwargs["action_prior_weights"] + 0.5
+        )
+        modified_kwargs["action_quality"] = kwargs["action_quality"] + 0.3
+        modified_kwargs["context"] = kwargs["context"] + 1.0
+        modified_kwargs["proprio"] = kwargs["proprio"] + 1.0
+        modified, modified_static, _ = model.encode_condition(
+            memory_mask=torch.ones(2), **modified_kwargs
+        )
+    assert torch.allclose(static, modified_static, atol=1e-6)
+    assert not torch.allclose(condition, modified, atol=1e-4)
+
+    captured = {"video": [], "action": []}
+    video_hook = model.flow_blocks[0].cross_attention_video.register_forward_pre_hook(
+        lambda module, args: captured["video"].append(args[1].detach())
+    )
+    action_hook = model.flow_blocks[0].cross_attention_action.register_forward_pre_hook(
+        lambda module, args: captured["action"].append(args[1].detach())
+    )
+    try:
+        with torch.no_grad():
+            model(
+                video_latent=batch["video_target"],
+                action_latent=batch["action_target"],
+                timestep=torch.full((2,), 0.5),
+                memory_mask=torch.ones(2),
+                **kwargs,
+            )
+    finally:
+        video_hook.remove()
+        action_hook.remove()
+    assert captured["video"][0].shape == static.shape
+    assert captured["action"][0].shape == condition.shape
+    assert torch.allclose(captured["video"][0], static)
+    assert torch.allclose(captured["action"][0], condition)

@@ -20,9 +20,12 @@ class MemoryConditionedFlowPrior(nn.Module):
     """Joint video/action rectified-flow prior conditioned on 3D memory tokens.
 
     The model learns ``p_theta(z_video, z_action | memory, current scene)``
-    directly with conditional flow matching.  At inference its velocity field
-    is integrated from pure noise to a handoff time ``t0 < 1`` to produce the
-    initial latent states consumed by the frozen SimWAM world model.
+    directly with conditional flow matching.  Static memory/current tokens are
+    isolated from trajectory/dynamic condition tokens: video flow queries only
+    cross-attend to the static bank, while action queries read both banks.  At
+    inference its velocity field is integrated from pure noise to a handoff
+    time ``t0 < 1`` to produce the initial latent states consumed by the frozen
+    SimWAM world model.
     """
 
     MODALITY_VIDEO = 0
@@ -262,7 +265,7 @@ class MemoryConditionedFlowPrior(nn.Module):
         context: Optional[torch.Tensor] = None,
         proprio: Optional[torch.Tensor] = None,
         memory_mask: Optional[torch.Tensor] = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         device = memory_latent.device
         batch = int(memory_latent.shape[0])
         memory = memory_latent.float()
@@ -460,22 +463,40 @@ class MemoryConditionedFlowPrior(nn.Module):
             ],
             dim=1,
         )
+        static_length = (
+            memory_tokens.shape[1] + current_tokens.shape[1] + band_tokens.shape[1]
+        )
+        condition_mask = torch.ones(
+            condition.shape[1],
+            condition.shape[1],
+            dtype=torch.bool,
+            device=condition.device,
+        )
+        # Static token queries never attend to trajectory/dynamic condition keys,
+        # while action tokens can read both banks.
+        condition_mask[:static_length, static_length:] = False
         for block in self.condition_blocks:
-            condition = block(condition)
+            condition = block(condition, attention_mask=condition_mask)
         condition = self.condition_norm(condition)
-        return condition, keep
+        static_condition = condition[:, :static_length]
+        return condition, static_condition, keep
 
     def _velocity_from_condition(
         self,
         video_tokens: torch.Tensor,
         action_tokens: torch.Tensor,
         condition_tokens: torch.Tensor,
+        static_condition_tokens: torch.Tensor,
         timesteps: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         time_embedding = self.time_embed(timesteps)
         for block in self.flow_blocks:
             video_tokens, action_tokens = block(
-                video_tokens, action_tokens, condition_tokens, time_embedding
+                video_tokens,
+                action_tokens,
+                condition_tokens,
+                static_condition_tokens,
+                time_embedding,
             )
         video_tokens = self.final_norm_video(video_tokens)
         action_tokens = self.final_norm_action(action_tokens)
@@ -506,7 +527,7 @@ class MemoryConditionedFlowPrior(nn.Module):
         memory_mask: Optional[torch.Tensor] = None,
     ) -> dict[str, torch.Tensor]:
         """Predict video/action velocities for a noisy latent state."""
-        condition, keep = self.encode_condition(
+        condition, static_condition, keep = self.encode_condition(
             memory_latent=memory_latent,
             current_latent=current_latent,
             retime=retime,
@@ -533,13 +554,14 @@ class MemoryConditionedFlowPrior(nn.Module):
             + self.modality_embedding.weight[self.MODALITY_ACTION]
         )
         video_velocity, action_velocity = self._velocity_from_condition(
-            video_tokens, action_tokens, condition, timestep
+            video_tokens, action_tokens, condition, static_condition, timestep
         )
         return {
             "video_velocity": video_velocity,
             "action_velocity": action_velocity,
             "memory_mask": keep,
             "condition_tokens": condition,
+            "static_condition_tokens": static_condition,
         }
 
     @torch.no_grad()
@@ -615,12 +637,13 @@ class MemoryConditionedFlowPrior(nn.Module):
             "context": context,
             "proprio": proprio,
         }
-        condition_cond, _ = self.encode_condition(
+        condition_cond, static_cond, _ = self.encode_condition(
             memory_mask=torch.ones(batch, device=device), **condition_kwargs
         )
         condition_uncond = None
+        static_uncond = None
         if abs(float(cfg_scale) - 1.0) > 1e-6:
-            condition_uncond, _ = self.encode_condition(
+            condition_uncond, static_uncond, _ = self.encode_condition(
                 memory_mask=torch.zeros(batch, device=device), **condition_kwargs
             )
         schedule = torch.linspace(
@@ -641,11 +664,19 @@ class MemoryConditionedFlowPrior(nn.Module):
                 + self.modality_embedding.weight[self.MODALITY_ACTION]
             )
             video_velocity, action_velocity = self._velocity_from_condition(
-                video_tokens, action_tokens, condition_cond, timesteps
+                video_tokens,
+                action_tokens,
+                condition_cond,
+                static_cond,
+                timesteps,
             )
             if condition_uncond is not None:
                 video_uncond, action_uncond = self._velocity_from_condition(
-                    video_tokens, action_tokens, condition_uncond, timesteps
+                    video_tokens,
+                    action_tokens,
+                    condition_uncond,
+                    static_uncond,
+                    timesteps,
                 )
                 video_velocity = video_uncond + float(cfg_scale) * (
                     video_velocity - video_uncond

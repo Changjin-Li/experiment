@@ -1,4 +1,4 @@
-# Train the ~240M MAC-Flow coupled video-action conditional flow prior.
+# Train the ~276M MAC-Flow coupled video-action flow prior with isolated condition banks.
 records: outputs/memflow/joint_trainval.json
 packed_cache: ""
 out: outputs/memflow/train_joint
