@@ -199,6 +199,7 @@ def sample_prior_batch(
     tokens: list[str],
     args,
     device: torch.device,
+    handoff_t: float,
 ) -> dict[str, torch.Tensor]:
     batch = len(tokens)
     video_shape = (
@@ -226,7 +227,7 @@ def sample_prior_batch(
                 memory_latent=condition["memory_latent"],
                 current_latent=condition["current_latent"],
                 steps=int(args.prior_steps),
-                handoff_t=float(args.handoff_t),
+                handoff_t=float(handoff_t),
                 cfg_scale=float(args.cfg_scale),
                 retime=condition["retime"],
                 retime_frames=int(condition["retime"].shape[1]),
@@ -355,7 +356,14 @@ def run_action_stage(
             first_latent = first_latent.unsqueeze(0)
         condition = prepare_condition(batch, first_latent, prior, device)
         tokens = [str(record["token"]) for record in batch]
-        sampled = sample_prior_batch(prior, condition, tokens, args, device)
+        sampled = sample_prior_batch(
+            prior,
+            condition,
+            tokens,
+            args,
+            device,
+            handoff_t=float(args.action_handoff_t),
+        )
         action_state = sampled["action_latent"].to(device=device, dtype=torch.bfloat16)
         with torch.no_grad():
             outputs = infer_action_from_state_batch(
@@ -365,7 +373,7 @@ def run_action_stage(
                 context_masks=text_mask.expand(len(batch), -1),
                 proprios=condition["proprio"],
                 action_state=action_state,
-                start_sigma=float(args.handoff_t),
+                start_sigma=float(args.action_handoff_t),
                 num_inference_steps=int(args.action_steps),
                 tiled=False,
             )
@@ -448,7 +456,14 @@ def run_video_stage(
             )
         condition = prepare_condition(batch, first_latent, prior, device)
         tokens = [str(record["token"]) for record in batch]
-        sampled = sample_prior_batch(prior, condition, tokens, args, device)
+        sampled = sample_prior_batch(
+            prior,
+            condition,
+            tokens,
+            args,
+            device,
+            handoff_t=float(args.video_handoff_t),
+        )
         context_b, mask_b = simwam._append_proprio_to_context(
             text_context.expand(len(batch), -1, -1),
             text_mask.expand(len(batch), -1),
@@ -461,7 +476,7 @@ def run_video_stage(
             latents = denoise_from_state(
                 simwam,
                 video_state,
-                float(args.handoff_t),
+                float(args.video_handoff_t),
                 int(args.video_steps),
                 context_b,
                 mask_b,
@@ -798,6 +813,8 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--prior-steps", type=int, default=4)
     parser.add_argument("--handoff-t", type=float, default=0.5)
+    parser.add_argument("--video-handoff-t", type=float, default=-1.0)
+    parser.add_argument("--action-handoff-t", type=float, default=-1.0)
     parser.add_argument("--cfg-scale", type=float, default=1.0)
     parser.add_argument("--video-steps", type=int, default=4)
     parser.add_argument("--action-steps", type=int, default=16)
@@ -829,6 +846,10 @@ def main() -> None:
             setattr(args, name, resolve_path(value))
     if not args.simwam_checkpoint:
         args.simwam_checkpoint = SIMWAM_CHECKPOINT
+    if float(args.video_handoff_t) < 0.0:
+        args.video_handoff_t = float(args.handoff_t)
+    if float(args.action_handoff_t) < 0.0:
+        args.action_handoff_t = float(args.handoff_t)
     out_dir = args.out
     os.makedirs(out_dir, exist_ok=True)
     device = torch.device(args.device)
