@@ -21,7 +21,7 @@ video_weight: 1.0
 action_weight: 25.0
 cross_static_weight: 1.0
 cross_video_weight: 0.05
-hypothesis_tau: 0.0005
+hypothesis_tau: 0.0002
 plan_tokens: 8
 hypotheses: 4
 latent_channels: 48

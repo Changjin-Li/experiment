@@ -79,7 +79,7 @@ def evaluate(
     spectral_band_weights=None,
     cross_static_weight: float = 1.0,
     cross_video_weight: float = 0.05,
-    hypothesis_tau: float = 0.0005,
+    hypothesis_tau: float = 0.0002,
 ) -> dict[str, float]:
     model.eval()
     spectral = bool(getattr(model, "uses_spectral_initialization", False))
@@ -190,7 +190,7 @@ def main() -> None:
     parser.add_argument("--action-weight", type=float, default=1.0)
     parser.add_argument("--cross-static-weight", type=float, default=1.0)
     parser.add_argument("--cross-video-weight", type=float, default=0.05)
-    parser.add_argument("--hypothesis-tau", type=float, default=0.0005)
+    parser.add_argument("--hypothesis-tau", type=float, default=0.0002)
     parser.add_argument("--plan-tokens", type=int, default=8)
     parser.add_argument("--hypotheses", type=int, default=4)
     parser.add_argument("--latent-channels", type=int, default=48)

@@ -91,6 +91,29 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
                 )
         return reliability.clamp(0.0, 1.0)
 
+    def _precision_map(
+        self,
+        memory_variance: Optional[torch.Tensor],
+        batch: int,
+        device: torch.device,
+        retime=None,
+        retime_frames: int = 9,
+    ) -> torch.Tensor:
+        if memory_variance is None:
+            return torch.ones(
+                (batch, self.latent_frames, self.latent_height, self.latent_width),
+                device=device,
+                dtype=torch.float32,
+            )
+        variance = memory_variance.float().to(device)
+        if variance.ndim == 3:
+            variance = variance.unsqueeze(0)
+        if variance.shape[0] == 1 and batch > 1:
+            variance = variance.expand(batch, -1, -1, -1)
+        if retime is not None:
+            variance = self._retime_map(variance, retime, int(retime_frames))
+        return (1.0 / (1.0 + variance.clamp_min(0.0))).clamp(0.0, 1.0)
+
     def _band_confidence(
         self,
         memory_band_precision: Optional[torch.Tensor],
@@ -160,6 +183,14 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
             retime=retime,
             retime_frames=retime_frames,
         )
+        precision = self._precision_map(
+            memory_variance,
+            batch,
+            device,
+            retime=retime,
+            retime_frames=retime_frames,
+        )
+        precision_summary = precision.mean(dim=(1, 2, 3))
         band_confidence = self._band_confidence(
             memory_band_precision, batch, device
         )
@@ -219,13 +250,13 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
             align_corners=False,
         )
         cell_scale = torch.sigmoid(cell_logits) * (
-            0.25 + 0.75 * reliability[:, None]
+            0.25 + 0.75 * reliability[:, None] * precision
         )
         band_logits = self.band_gate_out(
             static_condition.float().mean(dim=1)
         ).float()
         band_gates = torch.sigmoid(band_logits) * (
-            0.25 + 0.75 * band_confidence
+            0.25 + 0.75 * band_confidence * precision_summary[:, None]
         )
         parts = split_bands(delta_video, self.spectral_band_masks)
         delta_video = combine_bands(parts, band_gates) * cell_scale

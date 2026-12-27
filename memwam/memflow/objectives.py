@@ -123,7 +123,7 @@ def coupled_initializer_loss(
     action_weight: float = 25.0,
     cross_static_weight: float = 1.0,
     cross_video_weight: float = 0.05,
-    hypothesis_tau: float = 0.0005,
+    hypothesis_tau: float = 0.0002,
 ) -> dict[str, torch.Tensor]:
     """Coupled spectral video loss, multimodal action loss and cross-modal probes."""
     base = spectral_initializer_loss(
@@ -148,7 +148,9 @@ def coupled_initializer_loss(
     selector_loss = F.cross_entropy(logits, weights.detach())
     log_probs = torch.log_softmax(logits, dim=-1)
     entropy = -(log_probs.exp() * log_probs).sum(dim=-1).mean()
-    action_loss = softmin + 0.005 * selector_loss - 0.005 * entropy
+    usage = weights.mean(dim=0).clamp_min(1e-6)
+    usage_entropy = -(usage * usage.log()).sum()
+    action_loss = softmin
 
     probe_static = (outputs["static_action_probe"].float() - target).pow(2).mean()
     video_proxy = video_target.float()[:, :, 1:].mean(dim=(2, 3, 4))
@@ -158,6 +160,9 @@ def coupled_initializer_loss(
     total = (
         base["loss"]
         + float(action_weight) * action_loss
+        + 0.05 * selector_loss
+        + 0.01 * (-usage_entropy)
+        + 0.005 * (-entropy)
         + float(cross_static_weight) * probe_static
         + float(cross_video_weight) * probe_video
     )
@@ -168,6 +173,7 @@ def coupled_initializer_loss(
         "action_best_mse": best_mse.detach(),
         "action_selector_loss": selector_loss.detach(),
         "action_entropy": entropy.detach(),
+        "action_usage_entropy": usage_entropy.detach(),
         "cross_static_mse": probe_static.detach(),
         "cross_video_mse": probe_video.detach(),
         "future_mse": base["future_mse"],

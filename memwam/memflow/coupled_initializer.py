@@ -66,7 +66,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         self.action_hyp_out = nn.Linear(
             self.d_model, self.hypotheses * self.action_dim
         )
-        nn.init.normal_(self.action_hyp_out.weight, std=0.0005)
+        nn.init.normal_(self.action_hyp_out.weight, std=0.0015)
         nn.init.zeros_(self.action_hyp_out.bias)
         self.hypothesis_logits = nn.Linear(self.d_model, self.hypotheses)
         nn.init.zeros_(self.hypothesis_logits.weight)
