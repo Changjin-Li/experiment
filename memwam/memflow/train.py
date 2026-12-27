@@ -93,6 +93,9 @@ def evaluate(
     cross_static_weight: float = 1.0,
     cross_video_weight: float = 0.05,
     hypothesis_tau: float = 0.0002,
+    mean_weight: float = 0.0,
+    verifier_weight: float = 1.0,
+    selector_weight: float = 0.05,
 ) -> dict[str, float]:
     model.eval()
     spectral = bool(getattr(model, "uses_spectral_initialization", False))
@@ -130,6 +133,9 @@ def evaluate(
                         cross_static_weight=cross_static_weight,
                         cross_video_weight=cross_video_weight,
                         hypothesis_tau=hypothesis_tau,
+                        mean_weight=mean_weight,
+                        verifier_weight=verifier_weight,
+                        selector_weight=selector_weight,
                     )
                 else:
                     losses = spectral_initializer_loss(
@@ -191,6 +197,9 @@ def main() -> None:
     parser.add_argument("--resume", default="")
     parser.add_argument("--init-from", default="")
     parser.add_argument("--use-retrieval-posterior", type=int, default=1)
+    parser.add_argument("--use-mean-head", type=int, default=0)
+    parser.add_argument("--use-utility-verifier", type=int, default=0)
+    parser.add_argument("--mean-weight", type=float, default=0.0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--val-fraction", type=float, default=0.02)
     parser.add_argument("--epochs", type=int, default=30)
@@ -209,6 +218,8 @@ def main() -> None:
     parser.add_argument("--cross-static-weight", type=float, default=1.0)
     parser.add_argument("--cross-video-weight", type=float, default=0.05)
     parser.add_argument("--hypothesis-tau", type=float, default=0.0002)
+    parser.add_argument("--verifier-weight", type=float, default=1.0)
+    parser.add_argument("--selector-weight", type=float, default=0.05)
     parser.add_argument("--plan-tokens", type=int, default=8)
     parser.add_argument("--hypotheses", type=int, default=4)
     parser.add_argument("--latent-channels", type=int, default=48)
@@ -352,6 +363,8 @@ def main() -> None:
         model_kwargs["plan_tokens"] = int(args.plan_tokens)
         model_kwargs["hypotheses"] = int(args.hypotheses)
         model_kwargs["use_retrieval_posterior"] = bool(args.use_retrieval_posterior)
+        model_kwargs["use_mean_head"] = bool(args.use_mean_head)
+        model_kwargs["use_utility_verifier"] = bool(args.use_utility_verifier)
         with torch.device(device):
             model = CoupledMemoryInitializer(**model_kwargs)
     elif spectral:
@@ -440,6 +453,9 @@ def main() -> None:
                             cross_static_weight=float(args.cross_static_weight),
                             cross_video_weight=float(args.cross_video_weight),
                             hypothesis_tau=float(args.hypothesis_tau),
+                            mean_weight=float(args.mean_weight),
+                            verifier_weight=float(args.verifier_weight),
+                            selector_weight=float(args.selector_weight),
                         )
                     else:
                         losses = spectral_initializer_loss(
@@ -531,6 +547,9 @@ def main() -> None:
                 cross_static_weight=float(args.cross_static_weight),
                 cross_video_weight=float(args.cross_video_weight),
                 hypothesis_tau=float(args.hypothesis_tau),
+                mean_weight=float(args.mean_weight),
+                verifier_weight=float(args.verifier_weight),
+                selector_weight=float(args.selector_weight),
             )
             if val_loader is not None
             else train_metrics

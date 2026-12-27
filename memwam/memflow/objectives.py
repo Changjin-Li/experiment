@@ -125,6 +125,8 @@ def coupled_initializer_loss(
     cross_video_weight: float = 0.05,
     hypothesis_tau: float = 0.0002,
     selector_weight: float = 0.05,
+    mean_weight: float = 0.0,
+    verifier_weight: float = 1.0,
 ) -> dict[str, torch.Tensor]:
     """Coupled spectral video loss, multimodal action loss and cross-modal probes."""
     base = spectral_initializer_loss(
@@ -138,8 +140,8 @@ def coupled_initializer_loss(
         action_weight=0.0,
     )
     target = action_target.float()
-    hypotheses = outputs["action_hypotheses"].float()
-    mse_k = (hypotheses - target[:, None]).pow(2).mean(dim=(2, 3))
+    candidates = outputs.get("candidates", outputs["action_hypotheses"]).float()
+    mse_k = (candidates - target[:, None]).pow(2).mean(dim=(2, 3))
     tau = max(float(hypothesis_tau), 1e-6)
     weights = torch.softmax(-mse_k / tau, dim=-1)
     softmin = -tau * torch.logsumexp(-mse_k / tau, dim=-1).mean()
@@ -157,6 +159,20 @@ def coupled_initializer_loss(
     usage_entropy = -(usage * usage.log()).sum()
     action_loss = softmin
 
+    mean_loss = torch.zeros((), device=target.device)
+    action_mean = outputs.get("action_mean")
+    if action_mean is not None and float(mean_weight) > 0.0:
+        mean_loss = (action_mean.float() - target).pow(2).mean()
+    verifier_loss = torch.zeros((), device=target.device)
+    verifier_scores = outputs.get("verifier_scores")
+    if verifier_scores is not None and float(verifier_weight) > 0.0:
+        log_mse = torch.log(mse_k.clamp_min(1e-8))
+        centered = log_mse - log_mse.mean(dim=-1, keepdim=True)
+        scale = centered.std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-6)
+        target_utility = -centered / scale
+        verifier_loss = F.mse_loss(
+            verifier_scores.float(), target_utility.detach()
+        )
     probe_static = (outputs["static_action_probe"].float() - target).pow(2).mean()
     video_proxy = video_target.float()[:, :, 1:].mean(dim=(2, 3, 4))
     probe_video = (
@@ -165,6 +181,8 @@ def coupled_initializer_loss(
     total = (
         base["loss"]
         + float(action_weight) * action_loss
+        + float(mean_weight) * mean_loss
+        + float(verifier_weight) * verifier_loss
         + float(selector_weight) * selector_loss
         + 0.01 * (-usage_entropy)
         + 0.005 * (-entropy)
@@ -176,6 +194,8 @@ def coupled_initializer_loss(
         "video_spectral_mse": base["video_spectral_mse"],
         "action_mse": base["action_mse"],
         "action_best_mse": best_mse.detach(),
+        "action_mean_mse": mean_loss.detach(),
+        "action_verifier_mse": verifier_loss.detach(),
         "action_selector_loss": selector_loss.detach(),
         "action_entropy": entropy.detach(),
         "action_usage_entropy": usage_entropy.detach(),

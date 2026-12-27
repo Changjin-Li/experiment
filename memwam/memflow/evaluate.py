@@ -117,6 +117,10 @@ def build_prior(checkpoint_path: str, device: torch.device):
 
         if "use_retrieval_posterior" not in config:
             config["use_retrieval_posterior"] = False
+        if "use_mean_head" not in config:
+            config["use_mean_head"] = False
+        if "use_utility_verifier" not in config:
+            config["use_utility_verifier"] = False
         with torch.device(device):
             model = CoupledMemoryInitializer(**config)
     elif model_class == "spectral":
@@ -127,7 +131,12 @@ def build_prior(checkpoint_path: str, device: torch.device):
     else:
         with torch.device(device):
             model = MemoryConditionedFlowPrior(**config)
-    model.load_state_dict(payload["state_dict"])
+    report = model.load_state_dict(payload["state_dict"], strict=False)
+    if report.unexpected_keys:
+        raise ValueError(
+            f"unexpected checkpoint keys for {model_class}: "
+            f"{report.unexpected_keys[:8]}"
+        )
     return model.to(device).eval()
 
 

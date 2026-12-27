@@ -4,8 +4,10 @@ A shared static plan is derived only from the static condition bank and is
 consumed by both the video and action decoders.  A separate dynamic plan is
 derived from the action/dynamic bank and is only visible to the action decoder,
 preserving the static/dynamic isolation of the video pathway.  Action outputs
-are a mixture of trajectory hypotheses with a learned selector, avoiding the
-conditional-mean collapse of a single MSE trajectory.  Lightweight
+combine a direct conditional-mean trajectory head with multimodal hypotheses
+anchored on retrieved trajectory modes.  A trajectory utility verifier scores
+each candidate from its own geometry and the static/behavior context to avoid
+the conditional-mean collapse of a single MSE trajectory.  Lightweight
 cross-modal probes enforce that the shared static plan encodes route-relevant
 information and that the action representation predicts low-frequency future
 video content.
@@ -37,6 +39,10 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         self.shared_action_residual = bool(kwargs.pop("shared_action_residual", True))
         self.use_retrieval_posterior = bool(
             kwargs.pop("use_retrieval_posterior", True)
+        )
+        self.use_mean_head = bool(kwargs.pop("use_mean_head", False))
+        self.use_utility_verifier = bool(
+            kwargs.pop("use_utility_verifier", False)
         )
         super().__init__(**kwargs)
         self.plan_tokens = int(plan_tokens)
@@ -81,6 +87,13 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         self.hypothesis_logits = nn.Linear(self.d_model, self.hypotheses)
         nn.init.zeros_(self.hypothesis_logits.weight)
         nn.init.zeros_(self.hypothesis_logits.bias)
+        if self.use_mean_head:
+            self.action_mean_out = nn.Linear(self.d_model, self.action_dim)
+            nn.init.zeros_(self.action_mean_out.weight)
+            nn.init.zeros_(self.action_mean_out.bias)
+            self.mean_logit = nn.Linear(self.d_model, 1)
+            nn.init.zeros_(self.mean_logit.weight)
+            nn.init.zeros_(self.mean_logit.bias)
         self.static_action_probe = nn.Sequential(
             nn.Linear(self.d_model, self.d_model // 2),
             nn.GELU(),
@@ -127,6 +140,8 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         payload["hypotheses"] = self.hypotheses
         payload["shared_action_residual"] = self.shared_action_residual
         payload["use_retrieval_posterior"] = self.use_retrieval_posterior
+        payload["use_mean_head"] = self.use_mean_head
+        payload["use_utility_verifier"] = self.use_utility_verifier
         return payload
 
     def _build_plans(
@@ -227,10 +242,40 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         mode_base = prior[:, None].expand(
             batch, self.hypotheses, self.action_horizon, self.action_dim
         )
+        anchor_mean = prior
+        static_for_verify = (
+            static_features.float()
+            if static_features is not None
+            else torch.zeros(batch, STATIC_FEATURE_DIM, device=device)
+        )
+        behavior_for_verify = (
+            behavior_features.float()
+            if behavior_features is not None
+            else torch.zeros(batch, BEHAVIOR_FEATURE_DIM, device=device)
+        )
+        if context is not None:
+            context_for_verify = context.float().to(device)
+            if context_for_verify.ndim == 1:
+                context_for_verify = context_for_verify.unsqueeze(0)
+        else:
+            context_for_verify = torch.zeros(
+                batch, self.context_dim, device=device
+            )
+        if proprio is not None:
+            proprio_for_verify = proprio.float().to(device)
+            if proprio_for_verify.ndim == 1:
+                proprio_for_verify = proprio_for_verify.unsqueeze(0)
+        else:
+            proprio_for_verify = torch.zeros(
+                batch, self.proprio_dim, device=device
+            )
+        quality_for_verify = (
+            action_quality.float().to(device).view(batch, 1)
+            if action_quality is not None
+            else torch.ones(batch, 1, device=device)
+        )
         mode_verifier_logits = None
-        raw_static = static_features
-        raw_behavior = behavior_features
-        raw_mode_weights = action_mode_weights
+        mode_count = self.hypotheses
         if self.use_retrieval_posterior:
             if static_features is None:
                 static_features = torch.zeros(
@@ -301,56 +346,38 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
                 modes = torch.cat([modes, pad], dim=1)
             keep4 = keep.view(batch, 1, 1, 1)
             mode_base = keep4 * modes + (1.0 - keep4) * prior[:, None]
-            static_for_verify = (
-                raw_static.float()
-                if raw_static is not None
-                else torch.zeros(batch, STATIC_FEATURE_DIM, device=device)
+            anchor_weights = (
+                action_mode_weights.float()[:, :mode_count].clamp_min(0.0)
+                if action_mode_weights is not None
+                else torch.ones(batch, mode_count, device=device)
             )
-            behavior_for_verify = (
-                raw_behavior.float()
-                if raw_behavior is not None
-                else torch.zeros(batch, BEHAVIOR_FEATURE_DIM, device=device)
-            )
-            context_for_verify = (
-                context.float().to(device)
-                if context is not None
-                else torch.zeros(batch, self.context_dim, device=device)
-            )
-            if context_for_verify.ndim == 1:
-                context_for_verify = context_for_verify.unsqueeze(0)
-            proprio_for_verify = (
-                proprio.float().to(device)
-                if proprio is not None
-                else torch.zeros(batch, self.proprio_dim, device=device)
-            )
-            if proprio_for_verify.ndim == 1:
-                proprio_for_verify = proprio_for_verify.unsqueeze(0)
-            quality_for_verify = (
-                action_quality.float().to(device).view(batch, 1)
-                if action_quality is not None
-                else torch.ones(batch, 1, device=device)
-            )
-            if raw_mode_weights is not None:
-                weights_for_verify = raw_mode_weights.float()[:, :mode_count]
-            else:
-                weights_for_verify = torch.ones(
-                    batch, mode_count, device=device
+            anchor_weights = anchor_weights / anchor_weights.sum(
+                dim=-1, keepdim=True
+            ).clamp_min(1e-6)
+            anchor_mean = (
+                mode_base[:, :mode_count] * anchor_weights[:, :, None, None]
+            ).sum(dim=1)
+            if not self.use_utility_verifier:
+                weights_for_verify = (
+                    action_mode_weights.float()[:, :mode_count]
+                    if action_mode_weights is not None
+                    else torch.ones(batch, mode_count, device=device)
                 )
-            verifier_tokens = torch.cat(
-                [
-                    action_modes.float()[:, :mode_count].reshape(
-                        batch, mode_count, -1
-                    ),
-                    weights_for_verify.unsqueeze(-1),
-                    static_for_verify[:, None].expand(batch, mode_count, -1),
-                    behavior_for_verify[:, None].expand(batch, mode_count, -1),
-                    context_for_verify[:, None].expand(batch, mode_count, -1),
-                    proprio_for_verify[:, None].expand(batch, mode_count, -1),
-                    quality_for_verify[:, None].expand(batch, mode_count, 1),
-                ],
-                dim=-1,
-            )
-            mode_verifier_logits = self.mode_verifier(verifier_tokens).squeeze(-1)
+                verifier_tokens = torch.cat(
+                    [
+                        action_modes.float()[:, :mode_count].reshape(
+                            batch, mode_count, -1
+                        ),
+                        weights_for_verify.unsqueeze(-1),
+                        static_for_verify[:, None].expand(batch, mode_count, -1),
+                        behavior_for_verify[:, None].expand(batch, mode_count, -1),
+                        context_for_verify[:, None].expand(batch, mode_count, -1),
+                        proprio_for_verify[:, None].expand(batch, mode_count, -1),
+                        quality_for_verify[:, None].expand(batch, mode_count, 1),
+                    ],
+                    dim=-1,
+                )
+                mode_verifier_logits = self.mode_verifier(verifier_tokens).squeeze(-1)
         static_plan, dynamic_plan = self._build_plans(condition, static_condition, keep)
         condition = torch.cat([condition, static_plan, dynamic_plan], dim=1)
         static_condition = torch.cat([static_condition, static_plan], dim=1)
@@ -409,6 +436,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         z_hat = z_hat.clone()
         z_hat[:, :, 0:1] = current
 
+        shared_delta = self.action_out(action_tokens).float()
         delta_hyp = self.action_hyp_out(action_tokens).float().view(
             batch,
             self.action_horizon,
@@ -417,18 +445,29 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         )
         delta_hyp = delta_hyp.permute(0, 2, 1, 3).contiguous()
         if self.shared_action_residual:
-            shared_delta = self.action_out(action_tokens).float()[:, None]
+            shared = shared_delta[:, None]
         else:
-            shared_delta = torch.zeros(
+            shared = torch.zeros(
                 batch, 1, self.action_horizon, self.action_dim, device=device
             )
-        action_hypotheses = mode_base + shared_delta + delta_hyp
+        action_hypotheses = mode_base + shared + delta_hyp
+        action_mean = None
+        if self.use_mean_head:
+            action_mean = anchor_mean + self.action_mean_out(action_tokens).float()
+            candidates = torch.cat(
+                [action_mean.unsqueeze(1), action_hypotheses], dim=1
+            )
+        else:
+            candidates = action_hypotheses
         plan_summary = (
             action_tokens.mean(dim=1)
             + static_plan.mean(dim=1)
             + dynamic_plan.mean(dim=1)
         ) / 3.0
         hyp_logits = self.hypothesis_logits(plan_summary).float()
+        if self.use_mean_head:
+            mean_logit = self.mean_logit(plan_summary).float()
+            hyp_logits = torch.cat([mean_logit, hyp_logits], dim=1)
         if mode_verifier_logits is not None:
             if mode_verifier_logits.shape[1] == hyp_logits.shape[1]:
                 hyp_logits = hyp_logits + mode_verifier_logits
@@ -437,17 +476,44 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
                     hyp_logits[:, : mode_verifier_logits.shape[1]]
                     + mode_verifier_logits
                 )
+        verifier_scores = None
+        if self.use_utility_verifier:
+            candidate_count = int(candidates.shape[1])
+            trajectories = candidates.float().detach().reshape(
+                batch, candidate_count, -1
+            )
+            mean_flag = torch.zeros(
+                batch, candidate_count, 1, device=device, dtype=torch.float32
+            )
+            if self.use_mean_head:
+                mean_flag[:, 0, 0] = 1.0
+            candidate_tokens = torch.cat(
+                [
+                    trajectories,
+                    mean_flag,
+                    static_for_verify[:, None].expand(batch, candidate_count, -1),
+                    behavior_for_verify[:, None].expand(batch, candidate_count, -1),
+                    context_for_verify[:, None].expand(batch, candidate_count, -1),
+                    proprio_for_verify[:, None].expand(batch, candidate_count, -1),
+                    quality_for_verify[:, None].expand(batch, candidate_count, 1),
+                ],
+                dim=-1,
+            )
+            verifier_scores = (
+                self.mode_verifier(candidate_tokens).squeeze(-1).float()
+            )
+            hyp_logits = hyp_logits + verifier_scores
         selected = hyp_logits.argmax(dim=-1)
         gather_index = selected.view(batch, 1, 1, 1).expand(
             -1, 1, self.action_horizon, self.action_dim
         )
-        action_latent = action_hypotheses.gather(1, gather_index).squeeze(1)
+        action_latent = candidates.gather(1, gather_index).squeeze(1)
         static_pool = static_plan.mean(dim=1)
         static_action_probe = self.static_action_probe(static_pool).float().view(
             batch, self.action_horizon, self.action_dim
         )
         action_video_probe = self.action_video_probe(plan_summary).float()
-        return {
+        output = {
             "video_latent": z_hat,
             "action_latent": action_latent,
             "action_hypotheses": action_hypotheses,
@@ -463,3 +529,9 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             "dynamic_plan_tokens": dynamic_plan,
             "memory_mask": keep,
         }
+        if self.use_mean_head:
+            output["action_mean"] = action_mean
+        if self.use_utility_verifier:
+            output["candidates"] = candidates
+            output["verifier_scores"] = verifier_scores
+        return output
