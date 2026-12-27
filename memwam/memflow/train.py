@@ -57,6 +57,7 @@ RETRIEVAL_KEYS = (
     "static_features",
     "behavior_features",
 )
+ROUTE_KEYS = ("route_bev",)
 
 
 def model_inputs(batch: dict) -> dict:
@@ -76,7 +77,7 @@ def model_inputs(batch: dict) -> dict:
         "proprio": batch["proprio"],
         "memory_mask": None,
     }
-    for key in RETRIEVAL_KEYS:
+    for key in RETRIEVAL_KEYS + ROUTE_KEYS:
         if key in batch:
             inputs[key] = batch[key]
     return inputs
@@ -112,7 +113,7 @@ def evaluate(
             inputs = model_inputs(batch)
             inputs.pop("memory_mask")
             if not coupled:
-                for key in RETRIEVAL_KEYS:
+                for key in RETRIEVAL_KEYS + ROUTE_KEYS:
                     inputs.pop(key, None)
             if spectral:
                 outputs = model.predict_clean(
@@ -189,6 +190,7 @@ def main() -> None:
     parser.add_argument("--records", default=DEFAULT_RECORDS)
     parser.add_argument("--packed-cache", default="")
     parser.add_argument("--retrieval-sidecar", default="")
+    parser.add_argument("--route-sidecar", default="")
     parser.add_argument(
         "--model-class", choices=("flow", "spectral", "coupled"), default="flow"
     )
@@ -197,6 +199,7 @@ def main() -> None:
     parser.add_argument("--resume", default="")
     parser.add_argument("--init-from", default="")
     parser.add_argument("--use-retrieval-posterior", type=int, default=1)
+    parser.add_argument("--use-route-bev", type=int, default=0)
     parser.add_argument("--use-mean-head", type=int, default=0)
     parser.add_argument("--use-utility-verifier", type=int, default=0)
     parser.add_argument("--mean-weight", type=float, default=0.0)
@@ -259,6 +262,7 @@ def main() -> None:
         "init_from",
         "packed_cache",
         "retrieval_sidecar",
+        "route_sidecar",
     ):
         value = getattr(args, name)
         if value and not os.path.isabs(value):
@@ -291,6 +295,7 @@ def main() -> None:
         "proprio_dim": int(args.proprio_dim),
         "retime_frames": int(args.retime_frames),
         "retrieval_sidecar": str(args.retrieval_sidecar),
+        "route_sidecar": str(args.route_sidecar),
     }
     num_workers = max(int(args.num_workers), 0)
     loader_kwargs = {
@@ -365,6 +370,7 @@ def main() -> None:
         model_kwargs["use_retrieval_posterior"] = bool(args.use_retrieval_posterior)
         model_kwargs["use_mean_head"] = bool(args.use_mean_head)
         model_kwargs["use_utility_verifier"] = bool(args.use_utility_verifier)
+        model_kwargs["use_route_bev"] = bool(args.use_route_bev)
         with torch.device(device):
             model = CoupledMemoryInitializer(**model_kwargs)
     elif spectral:
@@ -431,7 +437,7 @@ def main() -> None:
             inputs = model_inputs(batch)
             inputs.pop("memory_mask")
             if not coupled:
-                for key in RETRIEVAL_KEYS:
+                for key in RETRIEVAL_KEYS + ROUTE_KEYS:
                     inputs.pop(key, None)
             with torch.autocast(
                 device_type="cuda" if str(device).startswith("cuda") else "cpu",

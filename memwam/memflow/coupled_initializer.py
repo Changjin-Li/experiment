@@ -27,6 +27,11 @@ from memwam.memflow.retrieval_posterior import (
     RETRIEVAL_CANDIDATE_COUNT,
     STATIC_FEATURE_DIM,
 )
+from memwam.memflow.route_geometry import (
+    ROUTE_BEV_CHANNELS,
+    ROUTE_BEV_HEIGHT,
+    ROUTE_BEV_WIDTH,
+)
 from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
 
 
@@ -44,6 +49,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         self.use_utility_verifier = bool(
             kwargs.pop("use_utility_verifier", False)
         )
+        self.use_route_bev = bool(kwargs.pop("use_route_bev", False))
         super().__init__(**kwargs)
         self.plan_tokens = int(plan_tokens)
         self.hypotheses = int(hypotheses)
@@ -117,6 +123,20 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         self.mode_pos = nn.Parameter(
             torch.randn(1, self.hypotheses, self.d_model) * 0.02
         )
+        if self.use_route_bev:
+            self.route_bev_encoder = nn.Sequential(
+                nn.Conv2d(ROUTE_BEV_CHANNELS, 32, kernel_size=3, stride=2, padding=1),
+                nn.GELU(),
+                nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1),
+                nn.GELU(),
+                nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1),
+                nn.GELU(),
+            )
+            self.route_token_proj = nn.Linear(128, self.d_model)
+            self.route_token_pos = nn.Parameter(
+                torch.randn(1, 16, self.d_model) * 0.02
+            )
+            self.route_type = nn.Parameter(torch.randn(1, 1, self.d_model) * 0.02)
         verifier_input_dim = (
             self.action_horizon * self.action_dim
             + 1
@@ -142,6 +162,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         payload["use_retrieval_posterior"] = self.use_retrieval_posterior
         payload["use_mean_head"] = self.use_mean_head
         payload["use_utility_verifier"] = self.use_utility_verifier
+        payload["use_route_bev"] = self.use_route_bev
         return payload
 
     def _build_plans(
@@ -195,6 +216,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         candidate_features: Optional[torch.Tensor] = None,
         static_features: Optional[torch.Tensor] = None,
         behavior_features: Optional[torch.Tensor] = None,
+        route_bev: Optional[torch.Tensor] = None,
     ) -> dict[str, torch.Tensor]:
         device = memory_latent.device
         batch = int(memory_latent.shape[0])
@@ -378,6 +400,30 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
                     dim=-1,
                 )
                 mode_verifier_logits = self.mode_verifier(verifier_tokens).squeeze(-1)
+        if self.use_route_bev:
+            if route_bev is None:
+                route_bev = torch.zeros(
+                    batch,
+                    ROUTE_BEV_CHANNELS,
+                    ROUTE_BEV_HEIGHT,
+                    ROUTE_BEV_WIDTH,
+                    device=device,
+                )
+            route_features = self.route_bev_encoder(route_bev.float())
+            route_tokens = (
+                self.route_token_proj(
+                    route_features.flatten(2).transpose(1, 2)
+                )
+                + self.route_token_pos
+                + self.route_type
+            )
+            route_keep = keep.view(batch, 1, 1)
+            route_null = self.null_memory_token.expand(
+                batch, route_tokens.shape[1], self.d_model
+            )
+            route_tokens = route_tokens * route_keep + (1.0 - route_keep) * route_null
+            condition = torch.cat([condition, route_tokens], dim=1)
+            static_condition = torch.cat([static_condition, route_tokens], dim=1)
         static_plan, dynamic_plan = self._build_plans(condition, static_condition, keep)
         condition = torch.cat([condition, static_plan, dynamic_plan], dim=1)
         static_condition = torch.cat([static_condition, static_plan], dim=1)

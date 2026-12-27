@@ -36,7 +36,9 @@ from memwam.injection.rollout import denoise_from_state
 from memwam.memflow.data import (
     load_clip_posterior,
     load_retrieval_sidecar,
+    load_route_sidecar,
     retrieval_fields,
+    route_fields,
 )
 from memwam.memflow.flow_model import MemoryConditionedFlowPrior
 from memwam.memflow.rollout import infer_action_from_state_batch
@@ -121,6 +123,8 @@ def build_prior(checkpoint_path: str, device: torch.device):
             config["use_mean_head"] = False
         if "use_utility_verifier" not in config:
             config["use_utility_verifier"] = False
+        if "use_route_bev" not in config:
+            config["use_route_bev"] = False
         with torch.device(device):
             model = CoupledMemoryInitializer(**config)
     elif model_class == "spectral":
@@ -159,6 +163,7 @@ def prepare_condition(
     prior: MemoryConditionedFlowPrior,
     device: torch.device,
     retrieval: dict | None = None,
+    route: dict | None = None,
 ) -> dict:
     memory_list = []
     reliability_list = []
@@ -172,6 +177,7 @@ def prepare_condition(
     context_list = []
     proprio_list = []
     retrieval_list = {key: [] for key in RETRIEVAL_KEYS}
+    route_list = []
     for record in records:
         memory, reliability, variance, band = load_clip_posterior(
             resolve_path(record["memory_latent"]), bands=prior.bands
@@ -208,6 +214,10 @@ def prepare_condition(
             fields = retrieval_fields(retrieval, str(record.get("token", "")))
             for key in RETRIEVAL_KEYS:
                 retrieval_list[key].append(fields[key].numpy())
+        if route:
+            route_list.append(
+                route_fields(route, str(record.get("token", "")))["route_bev"].numpy()
+            )
 
     def tensor(values):
         return torch.from_numpy(np.stack(values, axis=0)).to(device=device)
@@ -229,6 +239,8 @@ def prepare_condition(
     if retrieval:
         for key in RETRIEVAL_KEYS:
             condition[key] = tensor(retrieval_list[key])
+    if route:
+        condition["route_bev"] = tensor(route_list)
     return condition
 
 
@@ -261,6 +273,8 @@ def sample_prior_batch(
         for key in RETRIEVAL_KEYS:
             if key in condition:
                 retrieval_kwargs[key] = condition[key]
+    if getattr(prior, "use_route_bev", False) and "route_bev" in condition:
+        retrieval_kwargs["route_bev"] = condition["route_bev"]
     with torch.no_grad():
         with torch.autocast(
             device_type="cuda" if str(device).startswith("cuda") else "cpu",
@@ -366,6 +380,7 @@ def run_action_stage(
     text_mask,
     device: torch.device,
     retrieval: dict | None = None,
+    route: dict | None = None,
 ) -> None:
     pred_dir = os.path.join(out_dir, "pred_actions")
     os.makedirs(pred_dir, exist_ok=True)
@@ -401,7 +416,7 @@ def run_action_stage(
         if first_latent.ndim == 4:
             first_latent = first_latent.unsqueeze(0)
         condition = prepare_condition(
-            batch, first_latent, prior, device, retrieval=retrieval
+            batch, first_latent, prior, device, retrieval=retrieval, route=route
         )
         tokens = [str(record["token"]) for record in batch]
         sampled = sample_prior_batch(
@@ -455,6 +470,7 @@ def run_video_stage(
     base_video_rows: dict[str, dict],
     device: torch.device,
     retrieval: dict | None = None,
+    route: dict | None = None,
 ) -> None:
     rows_path = os.path.join(out_dir, "video_rows.jsonl")
     done = set()
@@ -504,7 +520,7 @@ def run_video_stage(
                 f"first-frame batch {tuple(first_latent.shape)} != {len(batch)}"
             )
         condition = prepare_condition(
-            batch, first_latent, prior, device, retrieval=retrieval
+            batch, first_latent, prior, device, retrieval=retrieval, route=route
         )
         tokens = [str(record["token"]) for record in batch]
         sampled = sample_prior_batch(
@@ -871,6 +887,7 @@ def main() -> None:
     parser.add_argument("--action-steps", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--retrieval-sidecar", default="")
+    parser.add_argument("--route-sidecar", default="")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--device", default="cuda")
@@ -893,6 +910,7 @@ def main() -> None:
         "simwam_checkpoint",
         "out",
         "retrieval_sidecar",
+        "route_sidecar",
     ):
         value = getattr(args, name)
         if value:
@@ -914,10 +932,12 @@ def main() -> None:
     base_video_rows = load_rows_map(args.baseline_video_rows)
     base_action_rows = load_rows_map(args.baseline_action_rows)
     retrieval = load_retrieval_sidecar(args.retrieval_sidecar)
+    route = load_route_sidecar(args.route_sidecar)
     log(
         f"stage={args.stage} records={len(records)} "
         f"baseline_video={len(base_video_rows)} baseline_action={len(base_action_rows)} "
-        f"retrieval_tokens={len(retrieval.get('index', {}))}"
+        f"retrieval_tokens={len(retrieval.get('index', {}))} "
+        f"route_tokens={len(route.get('index', {}))}"
     )
 
     if args.stage in ("both", "action", "video"):
@@ -944,6 +964,7 @@ def main() -> None:
                 text_mask,
                 device,
                 retrieval=retrieval,
+                route=route,
             )
         if args.stage in ("both", "video"):
             run_video_stage(
@@ -957,6 +978,7 @@ def main() -> None:
                 base_video_rows,
                 device,
                 retrieval=retrieval,
+                route=route,
             )
         del prior, host, simwam
         torch.cuda.empty_cache()

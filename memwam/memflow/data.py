@@ -20,6 +20,11 @@ from memwam.memflow.retrieval_posterior import (
     RETRIEVAL_CANDIDATE_COUNT,
     STATIC_FEATURE_DIM,
 )
+from memwam.memflow.route_geometry import (
+    ROUTE_BEV_CHANNELS,
+    ROUTE_BEV_HEIGHT,
+    ROUTE_BEV_WIDTH,
+)
 
 
 def _pad_last(array: np.ndarray, size: int) -> np.ndarray:
@@ -133,6 +138,36 @@ def retrieval_fields(
         "behavior_features": torch.from_numpy(
             np.array(sidecar["behavior_features"][index], dtype=np.float32)
         ),
+    }
+
+
+def load_route_sidecar(path: str) -> Dict[str, np.ndarray]:
+    if not path:
+        return {}
+    with np.load(path, allow_pickle=True) as payload:
+        tokens = [str(item) for item in payload["tokens"].tolist()]
+        return {
+            "index": {token: i for i, token in enumerate(tokens)},
+            "route_bev": np.asarray(payload["route_bev"], dtype=np.float16),
+        }
+
+
+def route_fields(
+    sidecar: Dict[str, np.ndarray], token: str
+) -> Dict[str, torch.Tensor]:
+    if not sidecar:
+        return {}
+    index = sidecar["index"].get(str(token))
+    if index is None:
+        return {
+            "route_bev": torch.zeros(
+                ROUTE_BEV_CHANNELS, ROUTE_BEV_HEIGHT, ROUTE_BEV_WIDTH
+            )
+        }
+    return {
+        "route_bev": torch.from_numpy(
+            np.asarray(sidecar["route_bev"][index], dtype=np.float32)
+        )
     }
 
 
@@ -264,10 +299,12 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
         proprio_dim: int = 8,
         retime_frames: int = 9,
         retrieval_sidecar: str = "",
+        route_sidecar: str = "",
     ) -> None:
         self.records = list(records)
         self.cache_dir = os.path.abspath(cache_dir)
         self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
+        self.route_sidecar = load_route_sidecar(route_sidecar)
         meta_path = os.path.join(self.cache_dir, "meta.json")
         with open(meta_path, "r", encoding="utf-8") as handle:
             meta = json.load(handle)
@@ -388,6 +425,7 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
             **retrieval_fields(
                 self.retrieval_sidecar, str(record.get("token", ""))
             ),
+            **route_fields(self.route_sidecar, str(record.get("token", ""))),
         }
 
 
@@ -405,6 +443,7 @@ class MemFlowDataset(torch.utils.data.Dataset):
         proprio_dim: int = 8,
         retime_frames: int = 9,
         retrieval_sidecar: str = "",
+        route_sidecar: str = "",
     ) -> None:
         self.records = list(records)
         self.kwargs = {
@@ -418,6 +457,7 @@ class MemFlowDataset(torch.utils.data.Dataset):
             "retime_frames": int(retime_frames),
         }
         self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
+        self.route_sidecar = load_route_sidecar(route_sidecar)
 
     def __len__(self) -> int:
         return len(self.records)
@@ -431,6 +471,8 @@ class MemFlowDataset(torch.utils.data.Dataset):
                     self.retrieval_sidecar, str(record.get("token", ""))
                 )
             )
+        if self.route_sidecar:
+            item.update(route_fields(self.route_sidecar, str(record.get("token", ""))))
         return item
 
 

@@ -312,6 +312,7 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
         candidate_features: Optional[torch.Tensor] = None,
         static_features: Optional[torch.Tensor] = None,
         behavior_features: Optional[torch.Tensor] = None,
+        route_bev: Optional[torch.Tensor] = None,
         video_noise: Optional[torch.Tensor] = None,
         action_noise: Optional[torch.Tensor] = None,
         generator: Optional[torch.Generator] = None,
@@ -364,6 +365,8 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
                     "behavior_features": behavior_features,
                 }
             )
+        if getattr(self, "use_route_bev", False):
+            condition_kwargs["route_bev"] = route_bev
         outputs = self.predict_clean(
             memory_mask=torch.ones(batch, device=device), **condition_kwargs
         )
