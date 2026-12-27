@@ -29,6 +29,7 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
     uses_spectral_initialization = True
 
     def __init__(self, **kwargs) -> None:
+        self.variance_precision = bool(kwargs.pop("variance_precision", True))
         super().__init__(**kwargs)
         self.cell_gate_out = nn.Linear(self.d_model, 1)
         nn.init.xavier_uniform_(self.cell_gate_out.weight)
@@ -45,6 +46,11 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
             self.latent_height, self.latent_width, self.bands
         )
         self.register_buffer("spectral_band_masks", masks, persistent=False)
+
+    def config(self) -> dict:
+        payload = super().config()
+        payload["variance_precision"] = self.variance_precision
+        return payload
 
     def _current_latent(
         self, current_latent: torch.Tensor, batch: int, device: torch.device
@@ -249,9 +255,13 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
             mode="trilinear",
             align_corners=False,
         )
-        cell_scale = torch.sigmoid(cell_logits) * (
-            0.25 + 0.75 * reliability[:, None] * precision
-        )
+        if self.variance_precision:
+            cell_confidence = reliability[:, None] * precision
+            precision_summary = precision.mean(dim=(1, 2, 3))
+        else:
+            cell_confidence = reliability[:, None]
+            precision_summary = torch.ones(batch, device=device)
+        cell_scale = torch.sigmoid(cell_logits) * (0.25 + 0.75 * cell_confidence)
         band_logits = self.band_gate_out(
             static_condition.float().mean(dim=1)
         ).float()
