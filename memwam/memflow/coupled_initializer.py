@@ -28,6 +28,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
     uses_coupled_initialization = True
 
     def __init__(self, *, plan_tokens: int = 8, hypotheses: int = 4, **kwargs) -> None:
+        self.shared_action_residual = bool(kwargs.pop("shared_action_residual", True))
         super().__init__(**kwargs)
         self.plan_tokens = int(plan_tokens)
         self.hypotheses = int(hypotheses)
@@ -86,6 +87,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         payload = super().config()
         payload["plan_tokens"] = self.plan_tokens
         payload["hypotheses"] = self.hypotheses
+        payload["shared_action_residual"] = self.shared_action_residual
         return payload
 
     def _build_plans(
@@ -230,8 +232,13 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             self.action_dim,
         )
         delta_hyp = delta_hyp.permute(0, 2, 1, 3).contiguous()
-        shared_delta = self.action_out(action_tokens).float()
-        action_hypotheses = prior[:, None] + shared_delta[:, None] + delta_hyp
+        if self.shared_action_residual:
+            shared_delta = self.action_out(action_tokens).float()[:, None]
+        else:
+            shared_delta = torch.zeros(
+                batch, 1, self.action_horizon, self.action_dim, device=device
+            )
+        action_hypotheses = prior[:, None] + shared_delta + delta_hyp
         plan_summary = (
             action_tokens.mean(dim=1)
             + static_plan.mean(dim=1)

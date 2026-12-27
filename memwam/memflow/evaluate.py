@@ -104,6 +104,8 @@ def build_prior(checkpoint_path: str, device: torch.device):
     if model_class == "coupled":
         from memwam.memflow.coupled_initializer import CoupledMemoryInitializer
 
+        if "shared_action_residual" not in config:
+            config["shared_action_residual"] = False
         with torch.device(device):
             model = CoupledMemoryInitializer(**config)
     elif model_class == "spectral":
