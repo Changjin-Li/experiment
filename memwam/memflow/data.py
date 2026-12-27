@@ -78,6 +78,64 @@ def _retime_schedule(values, retime_frames: int) -> np.ndarray:
     return raw[:retime_frames]
 
 
+def load_retrieval_sidecar(path: str) -> Dict[str, np.ndarray]:
+    if not path:
+        return {}
+    with np.load(path, allow_pickle=True) as payload:
+        tokens = [str(item) for item in payload["tokens"].tolist()]
+        return {
+            "index": {token: i for i, token in enumerate(tokens)},
+            "action_modes": np.asarray(payload["action_modes"], dtype=np.float32),
+            "action_mode_weights": np.asarray(
+                payload["action_mode_weights"], dtype=np.float32
+            ),
+            "candidate_features": np.asarray(
+                payload["candidate_features"], dtype=np.float32
+            ),
+            "static_features": np.asarray(
+                payload["static_features"], dtype=np.float32
+            ),
+            "behavior_features": np.asarray(
+                payload["behavior_features"], dtype=np.float32
+            ),
+        }
+
+
+def retrieval_fields(
+    sidecar: Dict[str, np.ndarray], token: str
+) -> Dict[str, torch.Tensor]:
+    if not sidecar:
+        return {}
+    index = sidecar["index"].get(str(token))
+    if index is None:
+        return {
+            "action_modes": torch.zeros(ACTION_MODE_COUNT, 8, 3),
+            "action_mode_weights": torch.zeros(ACTION_MODE_COUNT),
+            "candidate_features": torch.zeros(
+                RETRIEVAL_CANDIDATE_COUNT, CANDIDATE_FEATURE_DIM
+            ),
+            "static_features": torch.zeros(STATIC_FEATURE_DIM),
+            "behavior_features": torch.zeros(BEHAVIOR_FEATURE_DIM),
+        }
+    return {
+        "action_modes": torch.from_numpy(
+            np.array(sidecar["action_modes"][index], dtype=np.float32)
+        ),
+        "action_mode_weights": torch.from_numpy(
+            np.array(sidecar["action_mode_weights"][index], dtype=np.float32)
+        ),
+        "candidate_features": torch.from_numpy(
+            np.array(sidecar["candidate_features"][index], dtype=np.float32)
+        ),
+        "static_features": torch.from_numpy(
+            np.array(sidecar["static_features"][index], dtype=np.float32)
+        ),
+        "behavior_features": torch.from_numpy(
+            np.array(sidecar["behavior_features"][index], dtype=np.float32)
+        ),
+    }
+
+
 def load_clip_posterior(
     path: str,
     bands: int = 4,
@@ -209,7 +267,7 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
     ) -> None:
         self.records = list(records)
         self.cache_dir = os.path.abspath(cache_dir)
-        self.retrieval_sidecar = self._load_retrieval_sidecar(retrieval_sidecar)
+        self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
         meta_path = os.path.join(self.cache_dir, "meta.json")
         with open(meta_path, "r", encoding="utf-8") as handle:
             meta = json.load(handle)
@@ -261,64 +319,6 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
         self.proprio = arrays["proprio"]
         self.retime = arrays["retime"]
         self.frame_confidence = arrays["frame_confidence"]
-
-    @staticmethod
-    def _load_retrieval_sidecar(path: str) -> Dict[str, np.ndarray]:
-        if not path:
-            return {}
-        with np.load(path, allow_pickle=True) as payload:
-            tokens = [str(item) for item in payload["tokens"].tolist()]
-            return {
-                "index": {token: i for i, token in enumerate(tokens)},
-                "action_modes": np.asarray(payload["action_modes"], dtype=np.float32),
-                "action_mode_weights": np.asarray(
-                    payload["action_mode_weights"], dtype=np.float32
-                ),
-                "candidate_features": np.asarray(
-                    payload["candidate_features"], dtype=np.float32
-                ),
-                "static_features": np.asarray(
-                    payload["static_features"], dtype=np.float32
-                ),
-                "behavior_features": np.asarray(
-                    payload["behavior_features"], dtype=np.float32
-                ),
-            }
-
-    @staticmethod
-    def _retrieval_fields(
-        sidecar: Dict[str, np.ndarray], token: str
-    ) -> Dict[str, torch.Tensor]:
-        if not sidecar:
-            return {}
-        index = sidecar["index"].get(str(token))
-        if index is None:
-            return {
-                "action_modes": torch.zeros(ACTION_MODE_COUNT, 8, 3),
-                "action_mode_weights": torch.zeros(ACTION_MODE_COUNT),
-                "candidate_features": torch.zeros(
-                    RETRIEVAL_CANDIDATE_COUNT, CANDIDATE_FEATURE_DIM
-                ),
-                "static_features": torch.zeros(STATIC_FEATURE_DIM),
-                "behavior_features": torch.zeros(BEHAVIOR_FEATURE_DIM),
-            }
-        return {
-            "action_modes": torch.from_numpy(
-                np.array(sidecar["action_modes"][index], dtype=np.float32)
-            ),
-            "action_mode_weights": torch.from_numpy(
-                np.array(sidecar["action_mode_weights"][index], dtype=np.float32)
-            ),
-            "candidate_features": torch.from_numpy(
-                np.array(sidecar["candidate_features"][index], dtype=np.float32)
-            ),
-            "static_features": torch.from_numpy(
-                np.array(sidecar["static_features"][index], dtype=np.float32)
-            ),
-            "behavior_features": torch.from_numpy(
-                np.array(sidecar["behavior_features"][index], dtype=np.float32)
-            ),
-        }
 
     def __len__(self) -> int:
         return len(self.records)
@@ -385,7 +385,7 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
             ),
             "token": str(record.get("token", "")),
             "log": str(record.get("log", "")),
-            **self._retrieval_fields(
+            **retrieval_fields(
                 self.retrieval_sidecar, str(record.get("token", ""))
             ),
         }
@@ -417,9 +417,7 @@ class MemFlowDataset(torch.utils.data.Dataset):
             "proprio_dim": int(proprio_dim),
             "retime_frames": int(retime_frames),
         }
-        self.retrieval_sidecar = PackedMemFlowDataset._load_retrieval_sidecar(
-            retrieval_sidecar
-        )
+        self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
 
     def __len__(self) -> int:
         return len(self.records)
@@ -429,7 +427,7 @@ class MemFlowDataset(torch.utils.data.Dataset):
         item = load_joint_record(record, **self.kwargs)
         if self.retrieval_sidecar:
             item.update(
-                PackedMemFlowDataset._retrieval_fields(
+                retrieval_fields(
                     self.retrieval_sidecar, str(record.get("token", ""))
                 )
             )

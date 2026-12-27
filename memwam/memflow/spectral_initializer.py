@@ -307,6 +307,11 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
         action_quality: Optional[torch.Tensor] = None,
         context: Optional[torch.Tensor] = None,
         proprio: Optional[torch.Tensor] = None,
+        action_modes: Optional[torch.Tensor] = None,
+        action_mode_weights: Optional[torch.Tensor] = None,
+        candidate_features: Optional[torch.Tensor] = None,
+        static_features: Optional[torch.Tensor] = None,
+        behavior_features: Optional[torch.Tensor] = None,
         video_noise: Optional[torch.Tensor] = None,
         action_noise: Optional[torch.Tensor] = None,
         generator: Optional[torch.Generator] = None,
@@ -349,6 +354,16 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
             "context": context,
             "proprio": proprio,
         }
+        if getattr(self, "use_retrieval_posterior", False):
+            condition_kwargs.update(
+                {
+                    "action_modes": action_modes,
+                    "action_mode_weights": action_mode_weights,
+                    "candidate_features": candidate_features,
+                    "static_features": static_features,
+                    "behavior_features": behavior_features,
+                }
+            )
         outputs = self.predict_clean(
             memory_mask=torch.ones(batch, device=device), **condition_kwargs
         )

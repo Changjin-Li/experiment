@@ -33,7 +33,11 @@ from memwam.host import (
 )
 from memwam.injection.action_memory import denormalize_action_poses
 from memwam.injection.rollout import denoise_from_state
-from memwam.memflow.data import load_clip_posterior
+from memwam.memflow.data import (
+    load_clip_posterior,
+    load_retrieval_sidecar,
+    retrieval_fields,
+)
 from memwam.memflow.flow_model import MemoryConditionedFlowPrior
 from memwam.memflow.rollout import infer_action_from_state_batch
 from memwam.paths import SIMWAM_CHECKPOINT
@@ -42,6 +46,13 @@ FRAME_SIZE = (672, 384)  # cv2 (width, height)
 FUTURE_FRAMES = tuple(range(1, 9))
 ACTION_KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort", "ddc")
 VIDEO_KEYS = ("psnr", "ssim", "lpips")
+RETRIEVAL_KEYS = (
+    "action_modes",
+    "action_mode_weights",
+    "candidate_features",
+    "static_features",
+    "behavior_features",
+)
 
 
 def log(message: str) -> None:
@@ -138,6 +149,7 @@ def prepare_condition(
     current_latents: torch.Tensor,
     prior: MemoryConditionedFlowPrior,
     device: torch.device,
+    retrieval: dict | None = None,
 ) -> dict:
     memory_list = []
     reliability_list = []
@@ -150,6 +162,7 @@ def prepare_condition(
     quality_list = []
     context_list = []
     proprio_list = []
+    retrieval_list = {key: [] for key in RETRIEVAL_KEYS}
     for record in records:
         memory, reliability, variance, band = load_clip_posterior(
             resolve_path(record["memory_latent"]), bands=prior.bands
@@ -182,11 +195,15 @@ def prepare_condition(
         quality_list.append(float(record.get("action_quality", 1.0)))
         context_list.append(pad_vector(record.get("context"), prior.context_dim))
         proprio_list.append(pad_vector(record.get("proprio"), prior.proprio_dim))
+        if retrieval:
+            fields = retrieval_fields(retrieval, str(record.get("token", "")))
+            for key in RETRIEVAL_KEYS:
+                retrieval_list[key].append(fields[key].numpy())
 
     def tensor(values):
         return torch.from_numpy(np.stack(values, axis=0)).to(device=device)
 
-    return {
+    condition = {
         "memory_latent": tensor(memory_list),
         "current_latent": current_latents.to(device=device, dtype=torch.float32),
         "memory_reliability": tensor(reliability_list),
@@ -200,6 +217,10 @@ def prepare_condition(
         "context": tensor(context_list),
         "proprio": tensor(proprio_list),
     }
+    if retrieval:
+        for key in RETRIEVAL_KEYS:
+            condition[key] = tensor(retrieval_list[key])
+    return condition
 
 
 def sample_prior_batch(
@@ -226,6 +247,11 @@ def sample_prior_batch(
         [token_noise(args.seed + 100003, token, action_shape, device) for token in tokens],
         dim=0,
     )
+    retrieval_kwargs = {}
+    if getattr(prior, "use_retrieval_posterior", False):
+        for key in RETRIEVAL_KEYS:
+            if key in condition:
+                retrieval_kwargs[key] = condition[key]
     with torch.no_grad():
         with torch.autocast(
             device_type="cuda" if str(device).startswith("cuda") else "cpu",
@@ -251,6 +277,7 @@ def sample_prior_batch(
                 proprio=condition["proprio"],
                 video_noise=video_noise,
                 action_noise=action_noise,
+                **retrieval_kwargs,
             )
     return {
         "video_latent": result["video_latent"].float(),
@@ -329,6 +356,7 @@ def run_action_stage(
     text_context,
     text_mask,
     device: torch.device,
+    retrieval: dict | None = None,
 ) -> None:
     pred_dir = os.path.join(out_dir, "pred_actions")
     os.makedirs(pred_dir, exist_ok=True)
@@ -363,7 +391,9 @@ def run_action_stage(
             ).to(device=device, dtype=torch.bfloat16)
         if first_latent.ndim == 4:
             first_latent = first_latent.unsqueeze(0)
-        condition = prepare_condition(batch, first_latent, prior, device)
+        condition = prepare_condition(
+            batch, first_latent, prior, device, retrieval=retrieval
+        )
         tokens = [str(record["token"]) for record in batch]
         sampled = sample_prior_batch(
             prior,
@@ -415,6 +445,7 @@ def run_video_stage(
     text_mask,
     base_video_rows: dict[str, dict],
     device: torch.device,
+    retrieval: dict | None = None,
 ) -> None:
     rows_path = os.path.join(out_dir, "video_rows.jsonl")
     done = set()
@@ -463,7 +494,9 @@ def run_video_stage(
             raise ValueError(
                 f"first-frame batch {tuple(first_latent.shape)} != {len(batch)}"
             )
-        condition = prepare_condition(batch, first_latent, prior, device)
+        condition = prepare_condition(
+            batch, first_latent, prior, device, retrieval=retrieval
+        )
         tokens = [str(record["token"]) for record in batch]
         sampled = sample_prior_batch(
             prior,
@@ -828,6 +861,7 @@ def main() -> None:
     parser.add_argument("--video-steps", type=int, default=4)
     parser.add_argument("--action-steps", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--retrieval-sidecar", default="")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--device", default="cuda")
@@ -849,6 +883,7 @@ def main() -> None:
         "baseline_actions",
         "simwam_checkpoint",
         "out",
+        "retrieval_sidecar",
     ):
         value = getattr(args, name)
         if value:
@@ -869,9 +904,11 @@ def main() -> None:
         records = records[: int(args.limit)]
     base_video_rows = load_rows_map(args.baseline_video_rows)
     base_action_rows = load_rows_map(args.baseline_action_rows)
+    retrieval = load_retrieval_sidecar(args.retrieval_sidecar)
     log(
         f"stage={args.stage} records={len(records)} "
-        f"baseline_video={len(base_video_rows)} baseline_action={len(base_action_rows)}"
+        f"baseline_video={len(base_video_rows)} baseline_action={len(base_action_rows)} "
+        f"retrieval_tokens={len(retrieval.get('index', {}))}"
     )
 
     if args.stage in ("both", "action", "video"):
@@ -897,6 +934,7 @@ def main() -> None:
                 text_context,
                 text_mask,
                 device,
+                retrieval=retrieval,
             )
         if args.stage in ("both", "video"):
             run_video_stage(
@@ -909,6 +947,7 @@ def main() -> None:
                 text_mask,
                 base_video_rows,
                 device,
+                retrieval=retrieval,
             )
         del prior, host, simwam
         torch.cuda.empty_cache()

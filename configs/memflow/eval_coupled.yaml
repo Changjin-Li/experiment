@@ -5,6 +5,7 @@ baseline_video_rows: outputs/baseline/navtest_video/rows.jsonl
 baseline_action_rows: outputs/baseline/navtest_action/rows.jsonl
 baseline_actions: outputs/official_eval/navtest/pred_actions
 simwam_checkpoint: ""
+retrieval_sidecar: ""
 out: outputs/evaluation/navtest_memflow_coupled
 stage: both
 batch_size: 8
