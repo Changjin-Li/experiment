@@ -200,6 +200,7 @@ def main() -> None:
     parser.add_argument("--init-from", default="")
     parser.add_argument("--use-retrieval-posterior", type=int, default=1)
     parser.add_argument("--use-route-bev", type=int, default=0)
+    parser.add_argument("--use-feature-head", type=int, default=0)
     parser.add_argument("--use-mean-head", type=int, default=0)
     parser.add_argument("--use-utility-verifier", type=int, default=0)
     parser.add_argument("--mean-weight", type=float, default=0.0)
@@ -371,6 +372,7 @@ def main() -> None:
         model_kwargs["use_mean_head"] = bool(args.use_mean_head)
         model_kwargs["use_utility_verifier"] = bool(args.use_utility_verifier)
         model_kwargs["use_route_bev"] = bool(args.use_route_bev)
+        model_kwargs["use_feature_head"] = bool(args.use_feature_head)
         with torch.device(device):
             model = CoupledMemoryInitializer(**model_kwargs)
     elif spectral:

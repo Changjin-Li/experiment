@@ -50,6 +50,9 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             kwargs.pop("use_utility_verifier", False)
         )
         self.use_route_bev = bool(kwargs.pop("use_route_bev", False))
+        self.use_feature_head = bool(kwargs.pop("use_feature_head", False))
+        if self.use_feature_head and not self.use_mean_head:
+            raise ValueError("use_feature_head requires use_mean_head")
         super().__init__(**kwargs)
         self.plan_tokens = int(plan_tokens)
         self.hypotheses = int(hypotheses)
@@ -137,6 +140,32 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
                 torch.randn(1, 16, self.d_model) * 0.02
             )
             self.route_type = nn.Parameter(torch.randn(1, 1, self.d_model) * 0.02)
+        if self.use_feature_head:
+            feature_dim = (
+                self.proprio_dim
+                + self.context_dim
+                + self.action_horizon * self.action_dim * (1 + self.hypotheses)
+                + self.hypotheses
+                + STATIC_FEATURE_DIM
+                + BEHAVIOR_FEATURE_DIM
+                + RETRIEVAL_CANDIDATE_COUNT * CANDIDATE_FEATURE_DIM
+                + 4 * self.latent_channels
+                + 128
+                + 1
+            )
+            self.feature_mean_head = nn.Sequential(
+                nn.Linear(feature_dim, 512),
+                nn.LayerNorm(512),
+                nn.GELU(),
+                nn.Dropout(0.1),
+                nn.Linear(512, 512),
+                nn.LayerNorm(512),
+                nn.GELU(),
+                nn.Dropout(0.1),
+                nn.Linear(512, self.action_horizon * self.action_dim),
+            )
+            nn.init.zeros_(self.feature_mean_head[-1].weight)
+            nn.init.zeros_(self.feature_mean_head[-1].bias)
         verifier_input_dim = (
             self.action_horizon * self.action_dim
             + 1
@@ -163,6 +192,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         payload["use_mean_head"] = self.use_mean_head
         payload["use_utility_verifier"] = self.use_utility_verifier
         payload["use_route_bev"] = self.use_route_bev
+        payload["use_feature_head"] = self.use_feature_head
         return payload
 
     def _build_plans(
@@ -400,6 +430,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
                     dim=-1,
                 )
                 mode_verifier_logits = self.mode_verifier(verifier_tokens).squeeze(-1)
+        route_pool = None
         if self.use_route_bev:
             if route_bev is None:
                 route_bev = torch.zeros(
@@ -410,6 +441,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
                     device=device,
                 )
             route_features = self.route_bev_encoder(route_bev.float())
+            route_pool = route_features.mean(dim=(2, 3))
             route_tokens = (
                 self.route_token_proj(
                     route_features.flatten(2).transpose(1, 2)
@@ -500,6 +532,84 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         action_mean = None
         if self.use_mean_head:
             action_mean = anchor_mean + self.action_mean_out(action_tokens).float()
+            if self.use_feature_head:
+
+                def _batch_tensor(value, dim):
+                    if value is None:
+                        return torch.zeros(batch, dim, device=device)
+                    tensor = value.float().to(device)
+                    if tensor.ndim == 1:
+                        if dim == 1 and tensor.numel() == batch:
+                            tensor = tensor.view(batch, 1)
+                        else:
+                            tensor = tensor.unsqueeze(0)
+                    if tensor.shape[0] == 1 and batch > 1:
+                        tensor = tensor.expand(batch, -1)
+                    return tensor.reshape(batch, dim)
+
+                mode_feat = mode_base.float().reshape(batch, -1)
+                if action_mode_weights is not None:
+                    weights_feat = action_mode_weights.float()[
+                        :, : self.hypotheses
+                    ].to(device)
+                else:
+                    weights_feat = torch.zeros(
+                        batch, self.hypotheses, device=device
+                    )
+                if weights_feat.shape[1] < self.hypotheses:
+                    weights_feat = F.pad(
+                        weights_feat,
+                        (0, self.hypotheses - weights_feat.shape[1]),
+                    )
+                static_feat = _batch_tensor(static_features, STATIC_FEATURE_DIM)
+                behavior_feat = _batch_tensor(
+                    behavior_features, BEHAVIOR_FEATURE_DIM
+                )
+                candidate_feat = _batch_tensor(
+                    candidate_features,
+                    RETRIEVAL_CANDIDATE_COUNT * CANDIDATE_FEATURE_DIM,
+                )
+                current_float = current.float()
+                memory_float = memory_latent.float()
+                current_stats = torch.cat(
+                    [
+                        current_float.mean(dim=(2, 3, 4)),
+                        current_float.std(dim=(2, 3, 4)),
+                    ],
+                    dim=-1,
+                )
+                memory_stats = torch.cat(
+                    [
+                        memory_float.mean(dim=(2, 3, 4)),
+                        memory_float.std(dim=(2, 3, 4)),
+                    ],
+                    dim=-1,
+                )
+                route_feat = (
+                    route_pool.float()
+                    if route_pool is not None
+                    else torch.zeros(batch, 128, device=device)
+                )
+                feature_vector = torch.cat(
+                    [
+                        _batch_tensor(proprio, self.proprio_dim),
+                        _batch_tensor(context, self.context_dim),
+                        prior.float().reshape(batch, -1),
+                        mode_feat,
+                        weights_feat,
+                        static_feat,
+                        behavior_feat,
+                        candidate_feat,
+                        current_stats,
+                        memory_stats,
+                        route_feat,
+                        _batch_tensor(action_quality, 1),
+                    ],
+                    dim=-1,
+                ).detach()
+                action_mean = action_mean + self.feature_mean_head(
+                    feature_vector
+                ).view(batch, self.action_horizon, self.action_dim)
             candidates = torch.cat(
                 [action_mean.unsqueeze(1), action_hypotheses], dim=1
             )

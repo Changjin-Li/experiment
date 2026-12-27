@@ -125,6 +125,8 @@ def build_prior(checkpoint_path: str, device: torch.device):
             config["use_utility_verifier"] = False
         if "use_route_bev" not in config:
             config["use_route_bev"] = False
+        if "use_feature_head" not in config:
+            config["use_feature_head"] = False
         with torch.device(device):
             model = CoupledMemoryInitializer(**config)
     elif model_class == "spectral":
