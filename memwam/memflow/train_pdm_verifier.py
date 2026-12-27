@@ -377,6 +377,7 @@ def main() -> None:
     parser.add_argument("--route_bev", default="")
     parser.add_argument("--use_visual", type=int, default=0)
     parser.add_argument("--use_route_bev", type=int, default=0)
+    parser.add_argument("--use_tavs", type=int, default=0)
     parser.add_argument("--context_base_dim", type=int, default=0)
     parser.add_argument("--visual_token_dropout", type=float, default=0.15)
     parser.add_argument("--allowed_labels", default="")
@@ -495,6 +496,7 @@ def main() -> None:
         route_bev_size=bev_size,
         decoder_layers=int(args.decoder_layers),
         visual_token_dropout=float(args.visual_token_dropout),
+        use_tavs=bool(args.use_tavs),
     ).to(device)
     log(f"model params={sum(p.numel() for p in model.parameters()) / 1e6:.2f}M")
     optimizer = torch.optim.AdamW(

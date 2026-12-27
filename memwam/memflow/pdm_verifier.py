@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
 class PDMVerifier(nn.Module):
@@ -26,6 +27,16 @@ class PDMVerifier(nn.Module):
         route_bev_size: int = 32,
         decoder_layers: int = 4,
         visual_token_dropout: float = 0.15,
+        use_tavs: bool = False,
+        tavs_grid_h: int = 6,
+        tavs_grid_w: int = 7,
+        image_width: float = 672.0,
+        image_height: float = 384.0,
+        camera_fx: float = 582.0,
+        camera_fy: float = 582.0,
+        camera_cx: float = 336.0,
+        camera_cy: float = 192.0,
+        camera_height: float = 1.5,
     ) -> None:
         super().__init__()
         self.slot_dim = int(slot_dim)
@@ -44,6 +55,16 @@ class PDMVerifier(nn.Module):
         self.route_bev_size = int(route_bev_size)
         self.decoder_layers = int(decoder_layers)
         self.visual_token_dropout = float(visual_token_dropout)
+        self.use_tavs = bool(use_tavs)
+        self.tavs_grid_h = int(tavs_grid_h)
+        self.tavs_grid_w = int(tavs_grid_w)
+        self.image_width = float(image_width)
+        self.image_height = float(image_height)
+        self.camera_fx = float(camera_fx)
+        self.camera_fy = float(camera_fy)
+        self.camera_cx = float(camera_cx)
+        self.camera_cy = float(camera_cy)
+        self.camera_height = float(camera_height)
         self.slot_proj = nn.Sequential(
             nn.LayerNorm(self.slot_dim),
             nn.Linear(self.slot_dim, self.d_model),
@@ -83,6 +104,12 @@ class PDMVerifier(nn.Module):
             self.visual_proj = nn.Linear(self.visual_dim, self.d_model)
             self.visual_pos = nn.Parameter(
                 torch.randn(1, self.visual_tokens, self.d_model) * 0.02
+            )
+        if self.use_tavs:
+            self.tavs_proj = nn.Sequential(
+                nn.LayerNorm(2 * self.d_model),
+                nn.Linear(2 * self.d_model, self.d_model),
+                nn.GELU(),
             )
         if self.use_route_bev:
             stride = max(self.route_bev_size // 8, 1)
@@ -141,6 +168,16 @@ class PDMVerifier(nn.Module):
             "route_bev_size": self.route_bev_size,
             "decoder_layers": self.decoder_layers,
             "visual_token_dropout": self.visual_token_dropout,
+            "use_tavs": self.use_tavs,
+            "tavs_grid_h": self.tavs_grid_h,
+            "tavs_grid_w": self.tavs_grid_w,
+            "image_width": self.image_width,
+            "image_height": self.image_height,
+            "camera_fx": self.camera_fx,
+            "camera_fy": self.camera_fy,
+            "camera_cx": self.camera_cx,
+            "camera_cy": self.camera_cy,
+            "camera_height": self.camera_height,
         }
 
     def _scene_tokens(
@@ -177,6 +214,47 @@ class PDMVerifier(nn.Module):
             tokens.append(bev)
         return torch.cat(tokens, dim=1)
 
+    def _tavs_tokens(
+        self, slot_features: torch.Tensor, visual_tokens: torch.Tensor
+    ) -> torch.Tensor:
+        batch = slot_features.shape[0]
+        visual = self.visual_proj(self.visual_norm(visual_tokens.float()))
+        visual_grid = visual.reshape(
+            batch, self.tavs_grid_h, self.tavs_grid_w, self.d_model
+        ).permute(0, 3, 1, 2)
+        waypoints = (
+            slot_features[:, :, :16].reshape(batch, self.slot_count, 8, 2) * 10.0
+        )
+        x = waypoints[..., 0].clamp_min(0.5)
+        y = waypoints[..., 1]
+        u = self.camera_cx - self.camera_fx * y / x
+        v = self.camera_cy + self.camera_fy * self.camera_height / x
+        col = u / self.image_width * 2.0 - 1.0
+        row = v / self.image_height * 2.0 - 1.0
+        grid = torch.stack([col, row], dim=-1).reshape(
+            batch, self.slot_count * 8, 1, 2
+        )
+        sampled = F.grid_sample(
+            visual_grid,
+            grid,
+            mode="bilinear",
+            padding_mode="zeros",
+            align_corners=True,
+        )
+        sampled = sampled.reshape(
+            batch, self.d_model, self.slot_count, 8
+        ).permute(0, 2, 3, 1)
+        valid = (
+            (waypoints[..., 0] > 1.5)
+            & (u >= 0.0)
+            & (u <= self.image_width)
+            & (v >= 0.0)
+            & (v <= self.image_height)
+        ).float().unsqueeze(-1)
+        pooled = (sampled * valid).sum(dim=2) / valid.sum(dim=2).clamp_min(1.0)
+        endpoint = sampled[:, :, -1, :] * valid[:, :, -1, :]
+        return self.tavs_proj(torch.cat([pooled, endpoint], dim=-1))
+
     def forward(
         self,
         slot_features: torch.Tensor,
@@ -187,6 +265,10 @@ class PDMVerifier(nn.Module):
     ) -> torch.Tensor:
         batch = slot_features.shape[0]
         slots = self.slot_proj(slot_features) + self.pos_embed[:, : self.slot_count] + self.type_embed[:, 0:1]
+        if self.use_tavs:
+            if visual_tokens is None:
+                raise ValueError("visual tokens required for TAVS")
+            slots = slots + self._tavs_tokens(slot_features, visual_tokens)
         ctx = self.context_proj(context).unsqueeze(1) + self.pos_embed[:, self.slot_count : self.slot_count + 1] + self.type_embed[:, 1:2]
         tokens = torch.cat([slots, ctx], dim=1)
         valid = torch.cat(
