@@ -1,0 +1,15 @@
+# Fast paired PDM evaluation of the PDM verifier on navtest active tokens.
+checkpoint: outputs/memflow/pdm_verifier_v3/checkpoint_best.pt
+features: outputs/memflow/verifier_features_v2_navtest.npz
+proposals: outputs/memflow/route_proposals_navtest.npz
+visual_tokens: outputs/memflow/visual_tokens_6x7_navtest.npy
+route_bev: outputs/memflow/route_bev_navtest.npz
+records: outputs/memflow/navtest_records.json
+baseline_actions: outputs/official_eval/navtest/pred_actions
+baseline_action_rows: outputs/baseline/navtest_action/rows.jsonl
+out: outputs/evaluation/pdm_selector_v3
+batch_size: 256
+margin: 0.0
+workers: 32
+device: cuda
+score_limit: 0

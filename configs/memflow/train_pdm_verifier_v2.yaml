@@ -1,0 +1,18 @@
+# Train PDM verifier on memory proposals plus policy residual refinements.
+features: outputs/memflow/verifier_features_v2_trainval.npz
+out: outputs/memflow/pdm_verifier_v2
+seed: 0
+val_fraction: 0.1
+epochs: 80
+batch_size: 64
+lr: 0.0003
+weight_decay: 0.03
+d_model: 256
+heads: 4
+layers: 3
+dropout: 0.1
+ranking_tau: 0.05
+warmup_steps: 200
+device: cuda
+num_threads: 4
+log_every: 20

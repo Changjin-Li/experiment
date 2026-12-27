@@ -130,18 +130,7 @@ def build_pdm_scorer(
         def score(self, log_name: str, token: str, waypoints: np.ndarray) -> float:
             return self.score_details(log_name, token, waypoints)["pdms"]
 
-        def score_details(
-            self,
-            log_name: str,
-            token: str,
-            waypoints: np.ndarray | None = None,
-            poses: np.ndarray | None = None,
-        ) -> dict:
-            """Official PDM sub-scores for one trajectory.
-
-            ``poses`` ([T, 3] x, y, heading) is used as-is when given; otherwise
-            the heading is derived from the ``waypoints`` ([T, 2]) deltas.
-            """
+        def _load_metric_cache(self, log_name: str, token: str):
             cache_path = self._metric_cache_path(token, log_name)
             if cache_path is None:
                 self._ensure(log_name, token)
@@ -171,12 +160,10 @@ def build_pdm_scorer(
                 if self._cache_index is not None:
                     self._cache_index[token] = cache_path
             with open(cache_path, "rb") as handle:
-                metric_cache = pickle.loads(lzma.decompress(handle.read()))
-            poses = (
-                waypoints_to_poses(np.asarray(waypoints, dtype=np.float32))
-                if poses is None
-                else np.asarray(poses, dtype=np.float32)
-            )
+                return pickle.loads(lzma.decompress(handle.read()))
+
+        @staticmethod
+        def _score_metric_cache(metric_cache, poses, sampling, proposal, simulator, scorer):
             result = pdm_score(
                 metric_cache,
                 Trajectory(poses=poses, trajectory_sampling=sampling),
@@ -193,6 +180,52 @@ def build_pdm_scorer(
                 "comfort": float(result.comfort),
                 "ddc": float(result.driving_direction_compliance),
             }
+
+        def score_details(
+            self,
+            log_name: str,
+            token: str,
+            waypoints: np.ndarray | None = None,
+            poses: np.ndarray | None = None,
+        ) -> dict:
+            """Official PDM sub-scores for one trajectory.
+
+            ``poses`` ([T, 3] x, y, heading) is used as-is when given; otherwise
+            the heading is derived from the ``waypoints`` ([T, 2]) deltas.
+            """
+            metric_cache = self._load_metric_cache(log_name, token)
+            poses = (
+                waypoints_to_poses(np.asarray(waypoints, dtype=np.float32))
+                if poses is None
+                else np.asarray(poses, dtype=np.float32)
+            )
+            return self._score_metric_cache(
+                metric_cache, poses, sampling, proposal, simulator, scorer
+            )
+
+        def score_details_many(
+            self,
+            log_name: str,
+            token: str,
+            poses_list: list[np.ndarray],
+        ) -> list[dict]:
+            """Score several trajectories for the same scene with one cache load."""
+            if not poses_list:
+                return []
+            metric_cache = self._load_metric_cache(log_name, token)
+            output = []
+            for poses in poses_list:
+                output.append(
+                    self._score_metric_cache(
+                        metric_cache,
+                        np.asarray(poses, dtype=np.float32),
+                        sampling,
+                        proposal,
+                        simulator,
+                        scorer,
+                    )
+                )
+            return output
 
     return Scorer()
 
@@ -230,6 +263,19 @@ def _score_item(item) -> dict:
         # and scored as NaN instead.
         print(f"[pdm] {token} unscored: {type(error).__name__}: {error}", flush=True)
         return _empty_scores()
+
+
+def _score_many_item(item) -> list[dict]:
+    log_name, token = item[0], item[1]
+    poses_list = item[2]
+    try:
+        return _WORKER_SCORER.score_details_many(log_name, token, poses_list)
+    except KeyError:
+        print(f"[pdm] {token} not in the scene filter of {log_name}", flush=True)
+        return [_empty_scores() for _ in poses_list]
+    except Exception as error:
+        print(f"[pdm] {token} unscored: {type(error).__name__}: {error}", flush=True)
+        return [_empty_scores() for _ in poses_list]
 
 
 def _empty_scores() -> dict:
@@ -282,6 +328,14 @@ class PdmPool:
             return []
         chunksize = max(1, len(items) // (self.workers * 4))
         return self._pool.map(_score_item, items, chunksize=chunksize)
+
+    def score_many(self, items: Sequence[tuple]) -> list[list[dict]]:
+        """Score multiple trajectories per scene: ``(log, token, poses_list)``."""
+        items = list(items)
+        if not items:
+            return []
+        chunksize = max(1, len(items) // (self.workers * 4))
+        return self._pool.map(_score_many_item, items, chunksize=chunksize)
 
     def close(self) -> None:
         self._pool.close()
