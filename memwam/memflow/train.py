@@ -50,8 +50,17 @@ def move_batch(batch: dict, device: torch.device) -> dict:
     }
 
 
+RETRIEVAL_KEYS = (
+    "action_modes",
+    "action_mode_weights",
+    "candidate_features",
+    "static_features",
+    "behavior_features",
+)
+
+
 def model_inputs(batch: dict) -> dict:
-    return {
+    inputs = {
         "memory_latent": batch["memory_latent"],
         "current_latent": batch["current_latent"],
         "retime": batch["retime"],
@@ -67,6 +76,10 @@ def model_inputs(batch: dict) -> dict:
         "proprio": batch["proprio"],
         "memory_mask": None,
     }
+    for key in RETRIEVAL_KEYS:
+        if key in batch:
+            inputs[key] = batch[key]
+    return inputs
 
 
 def evaluate(
@@ -95,6 +108,9 @@ def evaluate(
             batch_size = int(batch["video_target"].shape[0])
             inputs = model_inputs(batch)
             inputs.pop("memory_mask")
+            if not coupled:
+                for key in RETRIEVAL_KEYS:
+                    inputs.pop(key, None)
             if spectral:
                 outputs = model.predict_clean(
                     **inputs,
@@ -166,6 +182,7 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument("--records", default=DEFAULT_RECORDS)
     parser.add_argument("--packed-cache", default="")
+    parser.add_argument("--retrieval-sidecar", default="")
     parser.add_argument(
         "--model-class", choices=("flow", "spectral", "coupled"), default="flow"
     )
@@ -173,6 +190,7 @@ def main() -> None:
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument("--resume", default="")
     parser.add_argument("--init-from", default="")
+    parser.add_argument("--use-retrieval-posterior", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--val-fraction", type=float, default=0.02)
     parser.add_argument("--epochs", type=int, default=30)
@@ -223,7 +241,14 @@ def main() -> None:
     if args.config:
         apply_defaults(parser, args.config)
         args = parser.parse_args()
-    for name in ("records", "out", "resume", "init_from", "packed_cache"):
+    for name in (
+        "records",
+        "out",
+        "resume",
+        "init_from",
+        "packed_cache",
+        "retrieval_sidecar",
+    ):
         value = getattr(args, name)
         if value and not os.path.isabs(value):
             setattr(args, name, os.path.join(REPO_ROOT, value))
@@ -254,6 +279,7 @@ def main() -> None:
         "context_dim": int(args.context_dim),
         "proprio_dim": int(args.proprio_dim),
         "retime_frames": int(args.retime_frames),
+        "retrieval_sidecar": str(args.retrieval_sidecar),
     }
     num_workers = max(int(args.num_workers), 0)
     loader_kwargs = {
@@ -325,6 +351,7 @@ def main() -> None:
 
         model_kwargs["plan_tokens"] = int(args.plan_tokens)
         model_kwargs["hypotheses"] = int(args.hypotheses)
+        model_kwargs["use_retrieval_posterior"] = bool(args.use_retrieval_posterior)
         with torch.device(device):
             model = CoupledMemoryInitializer(**model_kwargs)
     elif spectral:
@@ -390,6 +417,9 @@ def main() -> None:
             batch_size = int(batch["video_target"].shape[0])
             inputs = model_inputs(batch)
             inputs.pop("memory_mask")
+            if not coupled:
+                for key in RETRIEVAL_KEYS:
+                    inputs.pop(key, None)
             with torch.autocast(
                 device_type="cuda" if str(device).startswith("cuda") else "cpu",
                 dtype=torch.bfloat16,

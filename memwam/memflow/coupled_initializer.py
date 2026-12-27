@@ -19,6 +19,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from memwam.memflow.retrieval_posterior import (
+    BEHAVIOR_FEATURE_DIM,
+    CANDIDATE_FEATURE_DIM,
+    RETRIEVAL_CANDIDATE_COUNT,
+    STATIC_FEATURE_DIM,
+)
 from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
 
 
@@ -29,6 +35,9 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
 
     def __init__(self, *, plan_tokens: int = 8, hypotheses: int = 4, **kwargs) -> None:
         self.shared_action_residual = bool(kwargs.pop("shared_action_residual", True))
+        self.use_retrieval_posterior = bool(
+            kwargs.pop("use_retrieval_posterior", True)
+        )
         super().__init__(**kwargs)
         self.plan_tokens = int(plan_tokens)
         self.hypotheses = int(hypotheses)
@@ -82,12 +91,26 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             nn.GELU(),
             nn.Linear(self.d_model // 2, self.latent_channels),
         )
+        self.static_feature_in = nn.Linear(STATIC_FEATURE_DIM, self.d_model)
+        self.candidate_feature_in = nn.Linear(CANDIDATE_FEATURE_DIM, self.d_model)
+        self.behavior_feature_in = nn.Linear(BEHAVIOR_FEATURE_DIM, self.d_model)
+        self.mode_token_in = nn.Linear(self.action_dim, self.d_model)
+        self.mode_weight_in = nn.Linear(1, self.d_model)
+        self.static_type = nn.Parameter(torch.randn(1, 1, self.d_model) * 0.02)
+        self.candidate_pos = nn.Parameter(
+            torch.randn(1, RETRIEVAL_CANDIDATE_COUNT, self.d_model) * 0.02
+        )
+        self.behavior_type = nn.Parameter(torch.randn(1, 1, self.d_model) * 0.02)
+        self.mode_pos = nn.Parameter(
+            torch.randn(1, self.hypotheses, self.d_model) * 0.02
+        )
 
     def config(self) -> dict:
         payload = super().config()
         payload["plan_tokens"] = self.plan_tokens
         payload["hypotheses"] = self.hypotheses
         payload["shared_action_residual"] = self.shared_action_residual
+        payload["use_retrieval_posterior"] = self.use_retrieval_posterior
         return payload
 
     def _build_plans(
@@ -136,6 +159,11 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
         context: Optional[torch.Tensor] = None,
         proprio: Optional[torch.Tensor] = None,
         memory_mask: Optional[torch.Tensor] = None,
+        action_modes: Optional[torch.Tensor] = None,
+        action_mode_weights: Optional[torch.Tensor] = None,
+        candidate_features: Optional[torch.Tensor] = None,
+        static_features: Optional[torch.Tensor] = None,
+        behavior_features: Optional[torch.Tensor] = None,
     ) -> dict[str, torch.Tensor]:
         device = memory_latent.device
         batch = int(memory_latent.shape[0])
@@ -147,6 +175,19 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             retime=retime,
             retime_frames=retime_frames,
         )
+        precision = self._precision_map(
+            memory_variance,
+            batch,
+            device,
+            retime=retime,
+            retime_frames=retime_frames,
+        )
+        if self.variance_precision:
+            cell_confidence = reliability[:, None] * precision[:, None]
+            precision_summary = precision.mean(dim=(1, 2, 3))
+        else:
+            cell_confidence = reliability[:, None]
+            precision_summary = torch.ones(batch, device=device)
         band_confidence = self._band_confidence(
             memory_band_precision, batch, device
         )
@@ -167,6 +208,79 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             proprio=proprio,
             memory_mask=memory_mask,
         )
+        mode_base = prior[:, None].expand(
+            batch, self.hypotheses, self.action_horizon, self.action_dim
+        )
+        if self.use_retrieval_posterior:
+            if static_features is None:
+                static_features = torch.zeros(
+                    batch, STATIC_FEATURE_DIM, device=device
+                )
+            if candidate_features is None:
+                candidate_features = torch.zeros(
+                    batch,
+                    RETRIEVAL_CANDIDATE_COUNT,
+                    CANDIDATE_FEATURE_DIM,
+                    device=device,
+                )
+            if behavior_features is None:
+                behavior_features = torch.zeros(
+                    batch, BEHAVIOR_FEATURE_DIM, device=device
+                )
+            if action_modes is None:
+                action_modes = prior[:, None].expand(
+                    batch,
+                    self.hypotheses,
+                    self.action_horizon,
+                    self.action_dim,
+                )
+            if action_mode_weights is None:
+                action_mode_weights = torch.ones(
+                    batch, action_modes.shape[1], device=device
+                )
+            keep_view = keep.view(batch, 1, 1)
+            null = self.null_memory_token.expand(batch, 1, self.d_model)
+            static_extra = torch.cat(
+                [
+                    self.static_feature_in(static_features.float()).unsqueeze(1)
+                    + self.static_type,
+                    self.candidate_feature_in(candidate_features.float())
+                    + self.candidate_pos,
+                ],
+                dim=1,
+            )
+            behavior_token = (
+                self.behavior_feature_in(behavior_features.float()).unsqueeze(1)
+                + self.behavior_type
+            )
+            mode_count = min(action_modes.shape[1], self.hypotheses)
+            mode_tokens = (
+                self.mode_token_in(action_modes.float()[:, :mode_count].mean(dim=2))
+                + self.mode_weight_in(
+                    action_mode_weights.float()[:, :mode_count].unsqueeze(-1)
+                )
+                + self.mode_pos[:, :mode_count]
+            )
+            static_extra = static_extra * keep_view + (1.0 - keep_view) * null
+            behavior_token = behavior_token * keep_view + (1.0 - keep_view) * null
+            mode_tokens = mode_tokens * keep_view + (1.0 - keep_view) * null[:, :1]
+            condition = torch.cat(
+                [condition, static_extra, behavior_token, mode_tokens], dim=1
+            )
+            static_condition = torch.cat(
+                [static_condition, static_extra], dim=1
+            )
+            modes = action_modes.float()[:, : self.hypotheses]
+            if modes.shape[1] < self.hypotheses:
+                pad = prior[:, None].expand(
+                    batch,
+                    self.hypotheses - modes.shape[1],
+                    self.action_horizon,
+                    self.action_dim,
+                )
+                modes = torch.cat([modes, pad], dim=1)
+            keep4 = keep.view(batch, 1, 1, 1)
+            mode_base = keep4 * modes + (1.0 - keep4) * prior[:, None]
         static_plan, dynamic_plan = self._build_plans(condition, static_condition, keep)
         condition = torch.cat([condition, static_plan, dynamic_plan], dim=1)
         static_condition = torch.cat([static_condition, static_plan], dim=1)
@@ -207,13 +321,13 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             align_corners=False,
         )
         cell_scale = torch.sigmoid(cell_logits) * (
-            0.25 + 0.75 * reliability[:, None]
+            0.25 + 0.75 * cell_confidence
         )
         band_logits = self.band_gate_out(
             static_condition.float().mean(dim=1)
         ).float()
         band_gates = torch.sigmoid(band_logits) * (
-            0.25 + 0.75 * band_confidence
+            0.25 + 0.75 * band_confidence * precision_summary[:, None]
         )
         from memwam.memflow.spectral import combine_bands, split_bands
 
@@ -238,7 +352,7 @@ class CoupledMemoryInitializer(SpectralMemoryInitializer):
             shared_delta = torch.zeros(
                 batch, 1, self.action_horizon, self.action_dim, device=device
             )
-        action_hypotheses = prior[:, None] + shared_delta + delta_hyp
+        action_hypotheses = mode_base + shared_delta + delta_hyp
         plan_summary = (
             action_tokens.mean(dim=1)
             + static_plan.mean(dim=1)

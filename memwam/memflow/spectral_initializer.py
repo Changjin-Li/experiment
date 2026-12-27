@@ -256,7 +256,7 @@ class SpectralMemoryInitializer(MemoryConditionedFlowPrior):
             align_corners=False,
         )
         if self.variance_precision:
-            cell_confidence = reliability[:, None] * precision
+            cell_confidence = reliability[:, None] * precision[:, None]
             precision_summary = precision.mean(dim=(1, 2, 3))
         else:
             cell_confidence = reliability[:, None]

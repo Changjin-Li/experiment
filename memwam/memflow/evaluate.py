@@ -104,6 +104,8 @@ def build_prior(checkpoint_path: str, device: torch.device):
     if model_class == "coupled":
         from memwam.memflow.coupled_initializer import CoupledMemoryInitializer
 
+        if "use_retrieval_posterior" not in config:
+            config["use_retrieval_posterior"] = False
         with torch.device(device):
             model = CoupledMemoryInitializer(**config)
     elif model_class == "spectral":
