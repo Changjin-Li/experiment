@@ -112,6 +112,69 @@ def _candidate_samples(
     return samples
 
 
+def candidate_centerline(
+    entry: dict,
+    candidate: dict,
+    *,
+    step: float = 0.5,
+    max_forward: float = 40.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sample a candidate route centerline in the query ego frame.
+
+    Returns ``(points [S, 2] (forward, left), speeds [S], sigmas [S])`` sampled
+    at uniform arc-length ``step`` along the memory geometry.
+    """
+    geometry = candidate.get("geometry") or {}
+    frame = candidate.get("canonical_frame")
+    points = []
+    speeds = []
+    sigmas = []
+    if not geometry or frame is None:
+        empty = np.zeros((0, 2), dtype=np.float32)
+        return empty, np.zeros((0,), dtype=np.float32), np.zeros((0,), dtype=np.float32)
+    pose = entry["pose"][:3]
+    progress = float(candidate.get("current_progress", 0.0))
+    start = point_on_geometry(geometry, progress)
+    if start is None:
+        empty = np.zeros((0, 2), dtype=np.float32)
+        return empty, np.zeros((0,), dtype=np.float32), np.zeros((0,), dtype=np.float32)
+    x0, z0, yaw0, _ = start
+    canonical_yaw = float(frame[2])
+    query_yaw = float(pose[2])
+    heading_offset = wrap_angle(query_yaw - (canonical_yaw + yaw0))
+    advance = 0.0
+    while advance <= max_forward:
+        current_progress = progress + advance
+        info = point_on_geometry(geometry, current_progress)
+        if info is None:
+            break
+        x_local, z_local, _, _ = info
+        dxr = x_local - x0
+        dzf = z_local - z0
+        world_x = dxr * math.sin(canonical_yaw) + dzf * math.cos(canonical_yaw)
+        world_y = -dxr * math.cos(canonical_yaw) + dzf * math.sin(canonical_yaw)
+        forward = world_x * math.cos(query_yaw) + world_y * math.sin(query_yaw)
+        left = -world_x * math.sin(query_yaw) + world_y * math.cos(query_yaw)
+        points.append([forward, left])
+        speeds.append(
+            _interp_geometry(geometry, current_progress, "speed_median", 6.0)
+        )
+        sigma_x = _interp_geometry(geometry, current_progress, "x_std", 0.25)
+        sigma_z = _interp_geometry(geometry, current_progress, "z_std", 0.25)
+        sigmas.append(math.hypot(sigma_x, sigma_z))
+        if forward > max_forward:
+            break
+        advance += step
+    if not points:
+        empty = np.zeros((0, 2), dtype=np.float32)
+        return empty, np.zeros((0,), dtype=np.float32), np.zeros((0,), dtype=np.float32)
+    return (
+        np.asarray(points, dtype=np.float32),
+        np.asarray(speeds, dtype=np.float32),
+        np.asarray(sigmas, dtype=np.float32),
+    )
+
+
 def route_bev_grid(
     entry: dict,
     result: dict,
