@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Optional
 
 import torch
+from torch.nn import functional as F
 
 
 def sample_flow_state(
@@ -107,6 +108,70 @@ def spectral_initializer_loss(
         "action_mse": action_loss.detach(),
         "future_mse": error.pow(2).mean().detach(),
         "copy_future_mse": copy_mse.detach(),
+    }
+
+
+def coupled_initializer_loss(
+    outputs: dict[str, torch.Tensor],
+    video_target: torch.Tensor,
+    current_latent: torch.Tensor,
+    action_target: torch.Tensor,
+    band_masks: torch.Tensor,
+    *,
+    band_weights=(1.0, 0.5, 0.15, 0.05),
+    memory_reliability: Optional[torch.Tensor] = None,
+    action_weight: float = 25.0,
+    cross_static_weight: float = 1.0,
+    cross_video_weight: float = 0.05,
+    hypothesis_tau: float = 0.0005,
+) -> dict[str, torch.Tensor]:
+    """Coupled spectral video loss, multimodal action loss and cross-modal probes."""
+    base = spectral_initializer_loss(
+        outputs,
+        video_target,
+        current_latent,
+        action_target,
+        band_masks,
+        band_weights=band_weights,
+        memory_reliability=memory_reliability,
+        action_weight=0.0,
+    )
+    target = action_target.float()
+    hypotheses = outputs["action_hypotheses"].float()
+    mse_k = (hypotheses - target[:, None]).pow(2).mean(dim=(2, 3))
+    tau = max(float(hypothesis_tau), 1e-6)
+    weights = torch.softmax(-mse_k / tau, dim=-1)
+    softmin = -tau * torch.logsumexp(-mse_k / tau, dim=-1).mean()
+    selected = mse_k.argmin(dim=-1)
+    best_mse = mse_k.gather(1, selected[:, None]).squeeze(1).mean()
+    logits = outputs["hypothesis_logits"].float()
+    selector_loss = F.cross_entropy(logits, weights.detach())
+    log_probs = torch.log_softmax(logits, dim=-1)
+    entropy = -(log_probs.exp() * log_probs).sum(dim=-1).mean()
+    action_loss = softmin + 0.005 * selector_loss - 0.005 * entropy
+
+    probe_static = (outputs["static_action_probe"].float() - target).pow(2).mean()
+    video_proxy = video_target.float()[:, :, 1:].mean(dim=(2, 3, 4))
+    probe_video = (
+        outputs["action_video_probe"].float() - video_proxy
+    ).pow(2).mean()
+    total = (
+        base["loss"]
+        + float(action_weight) * action_loss
+        + float(cross_static_weight) * probe_static
+        + float(cross_video_weight) * probe_video
+    )
+    return {
+        "loss": total,
+        "video_spectral_mse": base["video_spectral_mse"],
+        "action_mse": base["action_mse"],
+        "action_best_mse": best_mse.detach(),
+        "action_selector_loss": selector_loss.detach(),
+        "action_entropy": entropy.detach(),
+        "cross_static_mse": probe_static.detach(),
+        "cross_video_mse": probe_video.detach(),
+        "future_mse": base["future_mse"],
+        "copy_future_mse": base["copy_future_mse"],
     }
 
 

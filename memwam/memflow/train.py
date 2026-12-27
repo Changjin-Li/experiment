@@ -29,6 +29,7 @@ from memwam.memflow.data import (
 )
 from memwam.memflow.flow_model import MemoryConditionedFlowPrior
 from memwam.memflow.objectives import (
+    coupled_initializer_loss,
     flow_matching_loss,
     sample_flow_state,
     spectral_initializer_loss,
@@ -76,9 +77,13 @@ def evaluate(
     action_weight: float,
     max_batches: int = 0,
     spectral_band_weights=None,
+    cross_static_weight: float = 1.0,
+    cross_video_weight: float = 0.05,
+    hypothesis_tau: float = 0.0005,
 ) -> dict[str, float]:
     model.eval()
     spectral = bool(getattr(model, "uses_spectral_initialization", False))
+    coupled = bool(getattr(model, "uses_coupled_initialization", False))
     totals: dict[str, float] = {}
     samples = 0.0
     generator = torch.Generator(device=device).manual_seed(0)
@@ -95,17 +100,33 @@ def evaluate(
                     **inputs,
                     memory_mask=torch.ones(batch_size, device=device),
                 )
-                losses = spectral_initializer_loss(
-                    outputs,
-                    batch["video_target"],
-                    batch["current_latent"],
-                    batch["action_target"],
-                    model.spectral_band_masks,
-                    band_weights=spectral_band_weights
-                    or (1.0, 0.5, 0.15, 0.05),
-                    memory_reliability=batch["memory_reliability"],
-                    action_weight=action_weight,
-                )
+                if coupled:
+                    losses = coupled_initializer_loss(
+                        outputs,
+                        batch["video_target"],
+                        batch["current_latent"],
+                        batch["action_target"],
+                        model.spectral_band_masks,
+                        band_weights=spectral_band_weights
+                        or (1.0, 0.5, 0.15, 0.05),
+                        memory_reliability=batch["memory_reliability"],
+                        action_weight=action_weight,
+                        cross_static_weight=cross_static_weight,
+                        cross_video_weight=cross_video_weight,
+                        hypothesis_tau=hypothesis_tau,
+                    )
+                else:
+                    losses = spectral_initializer_loss(
+                        outputs,
+                        batch["video_target"],
+                        batch["current_latent"],
+                        batch["action_target"],
+                        model.spectral_band_masks,
+                        band_weights=spectral_band_weights
+                        or (1.0, 0.5, 0.15, 0.05),
+                        memory_reliability=batch["memory_reliability"],
+                        action_weight=action_weight,
+                    )
             else:
                 timesteps = torch.full(
                     (batch_size,), 0.5, device=device, dtype=torch.float32
@@ -145,10 +166,13 @@ def main() -> None:
     parser.add_argument("--config", default="")
     parser.add_argument("--records", default=DEFAULT_RECORDS)
     parser.add_argument("--packed-cache", default="")
-    parser.add_argument("--model-class", choices=("flow", "spectral"), default="flow")
+    parser.add_argument(
+        "--model-class", choices=("flow", "spectral", "coupled"), default="flow"
+    )
     parser.add_argument("--spectral-band-weights", default="1.0,0.5,0.15,0.05")
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument("--resume", default="")
+    parser.add_argument("--init-from", default="")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--val-fraction", type=float, default=0.02)
     parser.add_argument("--epochs", type=int, default=30)
@@ -164,6 +188,11 @@ def main() -> None:
     parser.add_argument("--warmup-steps", type=int, default=500)
     parser.add_argument("--video-weight", type=float, default=1.0)
     parser.add_argument("--action-weight", type=float, default=1.0)
+    parser.add_argument("--cross-static-weight", type=float, default=1.0)
+    parser.add_argument("--cross-video-weight", type=float, default=0.05)
+    parser.add_argument("--hypothesis-tau", type=float, default=0.0005)
+    parser.add_argument("--plan-tokens", type=int, default=8)
+    parser.add_argument("--hypotheses", type=int, default=4)
     parser.add_argument("--latent-channels", type=int, default=48)
     parser.add_argument("--latent-frames", type=int, default=3)
     parser.add_argument("--latent-height", type=int, default=24)
@@ -194,7 +223,7 @@ def main() -> None:
     if args.config:
         apply_defaults(parser, args.config)
         args = parser.parse_args()
-    for name in ("records", "out", "resume", "packed_cache"):
+    for name in ("records", "out", "resume", "init_from", "packed_cache"):
         value = getattr(args, name)
         if value and not os.path.isabs(value):
             setattr(args, name, os.path.join(REPO_ROOT, value))
@@ -280,7 +309,8 @@ def main() -> None:
         "dropout": float(args.dropout),
         "memory_dropout": float(args.memory_dropout),
     }
-    spectral = str(args.model_class) == "spectral"
+    spectral = str(args.model_class) in ("spectral", "coupled")
+    coupled = str(args.model_class) == "coupled"
     band_weights = [
         float(item)
         for item in str(args.spectral_band_weights).split(",")
@@ -290,7 +320,14 @@ def main() -> None:
         raise ValueError(
             f"spectral_band_weights has {len(band_weights)} values for bands={args.bands}"
         )
-    if spectral:
+    if coupled:
+        from memwam.memflow.coupled_initializer import CoupledMemoryInitializer
+
+        model_kwargs["plan_tokens"] = int(args.plan_tokens)
+        model_kwargs["hypotheses"] = int(args.hypotheses)
+        with torch.device(device):
+            model = CoupledMemoryInitializer(**model_kwargs)
+    elif spectral:
         from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
 
         with torch.device(device):
@@ -298,6 +335,16 @@ def main() -> None:
     else:
         with torch.device(device):
             model = MemoryConditionedFlowPrior(**model_kwargs)
+    if args.init_from:
+        payload = torch.load(
+            args.init_from, map_location=device, weights_only=False
+        )
+        incompatible = model.load_state_dict(payload["state_dict"], strict=False)
+        log(
+            f"initialized from {args.init_from} "
+            f"missing={len(incompatible.missing_keys)} "
+            f"unexpected={len(incompatible.unexpected_keys)}"
+        )
     if args.resume:
         payload = torch.load(args.resume, map_location=device, weights_only=False)
         model.load_state_dict(payload["state_dict"])
@@ -350,16 +397,31 @@ def main() -> None:
             ):
                 if spectral:
                     outputs = model.predict_clean(**inputs)
-                    losses = spectral_initializer_loss(
-                        outputs,
-                        batch["video_target"],
-                        inputs["current_latent"],
-                        batch["action_target"],
-                        model.spectral_band_masks,
-                        band_weights=band_weights,
-                        memory_reliability=batch["memory_reliability"],
-                        action_weight=float(args.action_weight),
-                    )
+                    if coupled:
+                        losses = coupled_initializer_loss(
+                            outputs,
+                            batch["video_target"],
+                            inputs["current_latent"],
+                            batch["action_target"],
+                            model.spectral_band_masks,
+                            band_weights=band_weights,
+                            memory_reliability=batch["memory_reliability"],
+                            action_weight=float(args.action_weight),
+                            cross_static_weight=float(args.cross_static_weight),
+                            cross_video_weight=float(args.cross_video_weight),
+                            hypothesis_tau=float(args.hypothesis_tau),
+                        )
+                    else:
+                        losses = spectral_initializer_loss(
+                            outputs,
+                            batch["video_target"],
+                            inputs["current_latent"],
+                            batch["action_target"],
+                            model.spectral_band_masks,
+                            band_weights=band_weights,
+                            memory_reliability=batch["memory_reliability"],
+                            action_weight=float(args.action_weight),
+                        )
                 else:
                     timesteps = torch.rand(
                         (batch_size,), device=device, dtype=torch.float32
@@ -436,6 +498,9 @@ def main() -> None:
                 float(args.action_weight),
                 max_batches=int(args.limit_batches),
                 spectral_band_weights=band_weights if spectral else None,
+                cross_static_weight=float(args.cross_static_weight),
+                cross_video_weight=float(args.cross_video_weight),
+                hypothesis_tau=float(args.hypothesis_tau),
             )
             if val_loader is not None
             else train_metrics

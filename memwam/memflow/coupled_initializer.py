@@ -1,0 +1,266 @@
+"""Coupled memory-plan initialization for frozen SimWAM.
+
+A shared static plan is derived only from the static condition bank and is
+consumed by both the video and action decoders.  A separate dynamic plan is
+derived from the action/dynamic bank and is only visible to the action decoder,
+preserving the static/dynamic isolation of the video pathway.  Action outputs
+are a mixture of trajectory hypotheses with a learned selector, avoiding the
+conditional-mean collapse of a single MSE trajectory.  Lightweight
+cross-modal probes enforce that the shared static plan encodes route-relevant
+information and that the action representation predicts low-frequency future
+video content.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
+
+
+class CoupledMemoryInitializer(SpectralMemoryInitializer):
+    """Shared-plan video/action initializer with multimodal action hypotheses."""
+
+    uses_coupled_initialization = True
+
+    def __init__(self, *, plan_tokens: int = 8, hypotheses: int = 4, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.plan_tokens = int(plan_tokens)
+        self.hypotheses = int(hypotheses)
+        if self.plan_tokens <= 0 or self.hypotheses <= 0:
+            raise ValueError("plan_tokens and hypotheses must be positive")
+        self.static_plan_queries = nn.Parameter(
+            torch.randn(1, self.plan_tokens, self.d_model) * 0.02
+        )
+        self.dynamic_plan_queries = nn.Parameter(
+            torch.randn(1, self.plan_tokens, self.d_model) * 0.02
+        )
+        self.static_plan_attn = nn.MultiheadAttention(
+            self.d_model,
+            self.heads,
+            dropout=self.dropout,
+            batch_first=True,
+        )
+        self.dynamic_plan_attn = nn.MultiheadAttention(
+            self.d_model,
+            self.heads,
+            dropout=self.dropout,
+            batch_first=True,
+        )
+        self.static_plan_norm = nn.LayerNorm(self.d_model)
+        self.dynamic_plan_norm = nn.LayerNorm(self.d_model)
+        self.static_plan_ffn = nn.Sequential(
+            nn.Linear(self.d_model, self.ffn_dim),
+            nn.GELU(),
+            nn.Linear(self.ffn_dim, self.d_model),
+        )
+        self.dynamic_plan_ffn = nn.Sequential(
+            nn.Linear(self.d_model, self.ffn_dim),
+            nn.GELU(),
+            nn.Linear(self.ffn_dim, self.d_model),
+        )
+        self.action_hyp_out = nn.Linear(
+            self.d_model, self.hypotheses * self.action_dim
+        )
+        nn.init.normal_(self.action_hyp_out.weight, std=0.0005)
+        nn.init.zeros_(self.action_hyp_out.bias)
+        self.hypothesis_logits = nn.Linear(self.d_model, self.hypotheses)
+        nn.init.zeros_(self.hypothesis_logits.weight)
+        nn.init.zeros_(self.hypothesis_logits.bias)
+        self.static_action_probe = nn.Sequential(
+            nn.Linear(self.d_model, self.d_model // 2),
+            nn.GELU(),
+            nn.Linear(self.d_model // 2, self.action_horizon * self.action_dim),
+        )
+        self.action_video_probe = nn.Sequential(
+            nn.Linear(self.d_model, self.d_model // 2),
+            nn.GELU(),
+            nn.Linear(self.d_model // 2, self.latent_channels),
+        )
+
+    def config(self) -> dict:
+        payload = super().config()
+        payload["plan_tokens"] = self.plan_tokens
+        payload["hypotheses"] = self.hypotheses
+        return payload
+
+    def _build_plans(
+        self,
+        condition: torch.Tensor,
+        static_condition: torch.Tensor,
+        keep: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        batch = condition.shape[0]
+        static_queries = self.static_plan_queries.expand(batch, -1, -1)
+        static_plan, _ = self.static_plan_attn(
+            static_queries, static_condition, static_condition
+        )
+        static_plan = self.static_plan_norm(
+            static_queries + static_plan + self.static_plan_ffn(static_plan)
+        )
+        dynamic_queries = self.dynamic_plan_queries.expand(batch, -1, -1)
+        dynamic_plan, _ = self.dynamic_plan_attn(
+            dynamic_queries, condition, condition
+        )
+        dynamic_plan = self.dynamic_plan_norm(
+            dynamic_queries + dynamic_plan + self.dynamic_plan_ffn(dynamic_plan)
+        )
+        plan_keep = keep.view(batch, 1, 1)
+        null_token = self.null_memory_token.expand(
+            batch, self.plan_tokens, self.d_model
+        )
+        static_plan = static_plan * plan_keep + (1.0 - plan_keep) * null_token
+        dynamic_plan = dynamic_plan * plan_keep + (1.0 - plan_keep) * null_token
+        return static_plan, dynamic_plan
+
+    def predict_clean(
+        self,
+        *,
+        memory_latent: torch.Tensor,
+        current_latent: torch.Tensor,
+        retime=None,
+        retime_frames: int = 9,
+        frame_confidence: Optional[torch.Tensor] = None,
+        memory_reliability: Optional[torch.Tensor] = None,
+        memory_variance: Optional[torch.Tensor] = None,
+        memory_band_precision: Optional[torch.Tensor] = None,
+        action_prior_norm: Optional[torch.Tensor] = None,
+        action_prior_weights: Optional[torch.Tensor] = None,
+        action_quality: Optional[torch.Tensor] = None,
+        context: Optional[torch.Tensor] = None,
+        proprio: Optional[torch.Tensor] = None,
+        memory_mask: Optional[torch.Tensor] = None,
+    ) -> dict[str, torch.Tensor]:
+        device = memory_latent.device
+        batch = int(memory_latent.shape[0])
+        current = self._current_latent(current_latent, batch, device)
+        reliability = self._reliability_map(
+            memory_reliability,
+            batch,
+            device,
+            retime=retime,
+            retime_frames=retime_frames,
+        )
+        band_confidence = self._band_confidence(
+            memory_band_precision, batch, device
+        )
+        prior = self._action_prior(action_prior_norm, batch, device)
+        condition, static_condition, keep = self.encode_condition(
+            memory_latent=memory_latent,
+            current_latent=current_latent,
+            retime=retime,
+            retime_frames=int(retime_frames),
+            frame_confidence=frame_confidence,
+            memory_reliability=memory_reliability,
+            memory_variance=memory_variance,
+            memory_band_precision=memory_band_precision,
+            action_prior_norm=action_prior_norm,
+            action_prior_weights=action_prior_weights,
+            action_quality=action_quality,
+            context=context,
+            proprio=proprio,
+            memory_mask=memory_mask,
+        )
+        static_plan, dynamic_plan = self._build_plans(condition, static_condition, keep)
+        condition = torch.cat([condition, static_plan, dynamic_plan], dim=1)
+        static_condition = torch.cat([static_condition, static_plan], dim=1)
+        anchor = current.expand(
+            -1, -1, self.latent_frames, -1, -1
+        ).contiguous()
+        video_tokens = (
+            self._stem(anchor)
+            + self.latent_pos_embedding
+            + self.modality_embedding.weight[self.MODALITY_VIDEO]
+        )
+        action_tokens = (
+            self.action_in(prior)
+            + self.action_pos_embedding
+            + self.modality_embedding.weight[self.MODALITY_ACTION]
+        )
+        timesteps = torch.zeros(batch, device=device, dtype=torch.float32)
+        time_embedding = self.time_embed(timesteps)
+        for block in self.flow_blocks:
+            video_tokens, action_tokens = block(
+                video_tokens,
+                action_tokens,
+                condition,
+                static_condition,
+                time_embedding,
+            )
+        video_tokens = self.final_norm_video(video_tokens)
+        action_tokens = self.final_norm_action(action_tokens)
+        delta_video = self._unpatchify(self.video_out(video_tokens).float())
+        cell_logits = self.cell_gate_out(video_tokens).float().squeeze(-1)
+        cell_logits = cell_logits.view(
+            batch, self.grid_t, self.grid_h, self.grid_w
+        ).unsqueeze(1)
+        cell_logits = F.interpolate(
+            cell_logits,
+            size=(self.latent_frames, self.latent_height, self.latent_width),
+            mode="trilinear",
+            align_corners=False,
+        )
+        cell_scale = torch.sigmoid(cell_logits) * (
+            0.25 + 0.75 * reliability[:, None]
+        )
+        band_logits = self.band_gate_out(
+            static_condition.float().mean(dim=1)
+        ).float()
+        band_gates = torch.sigmoid(band_logits) * (
+            0.25 + 0.75 * band_confidence
+        )
+        from memwam.memflow.spectral import combine_bands, split_bands
+
+        parts = split_bands(delta_video, self.spectral_band_masks)
+        delta_video = combine_bands(parts, band_gates) * cell_scale
+        z_hat = (
+            current.expand(-1, -1, self.latent_frames, -1, -1) + delta_video
+        )
+        z_hat = z_hat.clone()
+        z_hat[:, :, 0:1] = current
+
+        delta_hyp = self.action_hyp_out(action_tokens).float().view(
+            batch,
+            self.action_horizon,
+            self.hypotheses,
+            self.action_dim,
+        )
+        delta_hyp = delta_hyp.permute(0, 2, 1, 3).contiguous()
+        shared_delta = self.action_out(action_tokens).float()
+        action_hypotheses = prior[:, None] + shared_delta[:, None] + delta_hyp
+        plan_summary = (
+            action_tokens.mean(dim=1)
+            + static_plan.mean(dim=1)
+            + dynamic_plan.mean(dim=1)
+        ) / 3.0
+        hyp_logits = self.hypothesis_logits(plan_summary).float()
+        selected = hyp_logits.argmax(dim=-1)
+        gather_index = selected.view(batch, 1, 1, 1).expand(
+            -1, 1, self.action_horizon, self.action_dim
+        )
+        action_latent = action_hypotheses.gather(1, gather_index).squeeze(1)
+        static_pool = static_plan.mean(dim=1)
+        static_action_probe = self.static_action_probe(static_pool).float().view(
+            batch, self.action_horizon, self.action_dim
+        )
+        action_video_probe = self.action_video_probe(plan_summary).float()
+        return {
+            "video_latent": z_hat,
+            "action_latent": action_latent,
+            "action_hypotheses": action_hypotheses,
+            "hypothesis_logits": hyp_logits,
+            "static_action_probe": static_action_probe,
+            "action_video_probe": action_video_probe,
+            "video_delta": delta_video,
+            "band_gates": band_gates,
+            "cell_gate": cell_scale,
+            "condition_tokens": condition,
+            "static_condition_tokens": static_condition,
+            "static_plan_tokens": static_plan,
+            "dynamic_plan_tokens": dynamic_plan,
+            "memory_mask": keep,
+        }

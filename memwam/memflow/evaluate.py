@@ -99,7 +99,12 @@ def build_prior(checkpoint_path: str, device: torch.device):
     if not config:
         raise ValueError(f"checkpoint {checkpoint_path} has no model config")
     model_class = str(payload.get("model_class", "flow"))
-    if model_class == "spectral":
+    if model_class == "coupled":
+        from memwam.memflow.coupled_initializer import CoupledMemoryInitializer
+
+        with torch.device(device):
+            model = CoupledMemoryInitializer(**config)
+    elif model_class == "spectral":
         from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
 
         with torch.device(device):
