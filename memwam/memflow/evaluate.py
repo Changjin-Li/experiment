@@ -40,6 +40,7 @@ from memwam.memflow.data import (
     retrieval_fields,
     route_fields,
 )
+from memwam.memflow.dynamic_memory_prefix import DynamicMemoryPrefixEncoder
 from memwam.memflow.flow_model import MemoryConditionedFlowPrior
 from memwam.memflow.rollout import infer_action_from_state_batch
 from memwam.paths import SIMWAM_CHECKPOINT
@@ -413,6 +414,37 @@ def run_action_stage(
             resolve_path(args.action_prior_path),
             str(getattr(args, "action_prior_field", "prior_norm")),
         )
+    memory_adapter = None
+    memory_candidates = None
+    memory_candidate_index = None
+    if init_mode == "memory_prefix":
+        if not args.memory_prefix_checkpoint or not args.memory_prefix_candidates:
+            raise ValueError(
+                "memory_prefix mode requires checkpoint and candidate paths"
+            )
+        memory_adapter = DynamicMemoryPrefixEncoder.load(
+            resolve_path(args.memory_prefix_checkpoint), device
+        )
+        payload = np.load(
+            resolve_path(args.memory_prefix_candidates), allow_pickle=True
+        )
+        memory_candidate_index = {
+            str(token): index
+            for index, token in enumerate(payload["tokens"].tolist())
+        }
+        memory_candidates = {
+            key: np.asarray(payload[key])
+            for key in (
+                "query_context",
+                "query_history",
+                "query_anchor",
+                "cand_context",
+                "cand_history",
+                "cand_residual",
+                "cand_scores",
+                "cand_valid",
+            )
+        }
     batch_size = max(int(args.batch_size), 1)
     started = time.time()
     written = 0
@@ -432,6 +464,8 @@ def run_action_stage(
         ).to(device=device, dtype=torch.bfloat16)
         tokens = [str(record["token"]) for record in batch]
         handoff = float(args.action_handoff_t)
+        extra_context_tokens = None
+        extra_context_mask = None
         if init_mode == "spectral":
             with torch.no_grad():
                 first_latent = simwam.vae.single_encode(
@@ -468,9 +502,45 @@ def run_action_stage(
                 ],
                 dim=0,
             )
-            if init_mode == "noise":
+            if init_mode in ("noise", "memory_prefix"):
                 action_state = noise
                 handoff = 1.0
+                if init_mode == "memory_prefix":
+                    rows = np.asarray(
+                        [memory_candidate_index[token] for token in tokens],
+                        dtype=np.int64,
+                    )
+                    with torch.no_grad():
+                        tokens_out, tokens_mask = memory_adapter(
+                            torch.from_numpy(
+                                memory_candidates["query_context"][rows]
+                            ).to(device),
+                            torch.from_numpy(
+                                memory_candidates["query_history"][rows]
+                            ).to(device),
+                            torch.from_numpy(
+                                memory_candidates["query_anchor"][rows]
+                            ).to(device),
+                            torch.from_numpy(
+                                memory_candidates["cand_context"][rows]
+                            ).to(device),
+                            torch.from_numpy(
+                                memory_candidates["cand_history"][rows]
+                            ).to(device),
+                            torch.from_numpy(
+                                memory_candidates["cand_residual"][rows]
+                            ).to(device),
+                            torch.from_numpy(
+                                memory_candidates["cand_scores"][rows]
+                            ).to(device),
+                            torch.from_numpy(
+                                memory_candidates["cand_valid"][rows]
+                            ).to(device),
+                        )
+                    extra_context_tokens = tokens_out.to(
+                        dtype=torch.bfloat16
+                    )
+                    extra_context_mask = tokens_mask
             else:
                 if init_mode == "pattern":
                     prior_norm = np.stack(
@@ -504,6 +574,8 @@ def run_action_stage(
                 start_sigma=handoff,
                 num_inference_steps=int(args.action_steps),
                 tiled=False,
+                extra_context_tokens=extra_context_tokens,
+                extra_context_mask=extra_context_mask,
             )
         for token, action in zip(tokens, outputs.numpy()):
             physical = denormalize_action_poses(action).astype(np.float32)
@@ -955,11 +1027,13 @@ def main() -> None:
     parser.add_argument("--route-sidecar", default="")
     parser.add_argument(
         "--action-init-mode",
-        choices=("spectral", "heuristic", "pattern", "noise"),
+        choices=("spectral", "heuristic", "pattern", "noise", "memory_prefix"),
         default="spectral",
     )
     parser.add_argument("--action-prior-path", default="")
     parser.add_argument("--action-prior-field", default="prior_norm")
+    parser.add_argument("--memory-prefix-checkpoint", default="")
+    parser.add_argument("--memory-prefix-candidates", default="")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--device", default="cuda")
@@ -984,6 +1058,8 @@ def main() -> None:
         "retrieval_sidecar",
         "route_sidecar",
         "action_prior_path",
+        "memory_prefix_checkpoint",
+        "memory_prefix_candidates",
     ):
         value = getattr(args, name)
         if value:
@@ -1017,6 +1093,13 @@ def main() -> None:
         need_prior = args.stage in ("both", "video") or args.action_init_mode == "spectral"
         if args.action_init_mode == "pattern" and not args.action_prior_path:
             raise ValueError("--action-prior-path is required for pattern mode")
+        if args.action_init_mode == "memory_prefix" and (
+            not args.memory_prefix_checkpoint
+            or not args.memory_prefix_candidates
+        ):
+            raise ValueError(
+                "memory_prefix mode requires checkpoint and candidate paths"
+            )
         prior = build_prior(args.checkpoint, device) if need_prior else None
         host = SimWAMHost(
             SimWAMHostConfig(

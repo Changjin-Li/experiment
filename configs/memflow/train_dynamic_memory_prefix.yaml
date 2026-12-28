@@ -1,0 +1,16 @@
+# Train dynamic memory prefix adapter through the frozen SimWAM action expert.
+records: outputs/memflow/joint_trainval.json
+packed_cache: /tmp/memflow_packed
+clip_index: outputs/clip_index_trainval.json
+candidates: outputs/memflow/memory_prior_decoder/trainval_candidates.npz
+val_mask: outputs/memflow/pattern_memory_mvp/val_mask.npy
+simwam_checkpoint: ""
+out: outputs/memflow/dynamic_memory_prefix
+init_from: ""
+batch_size: 4
+epochs: 3
+lr: 0.0001
+seed: 0
+device: cuda
+limit_batches: 0
+log_every: 10

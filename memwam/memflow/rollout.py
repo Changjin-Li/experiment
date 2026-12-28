@@ -17,12 +17,19 @@ def infer_action_from_state_batch(
     contexts: torch.Tensor,
     context_masks: torch.Tensor,
     action_state: torch.Tensor,
-    start_sigma: float,
+    start_sigma: float | torch.Tensor,
     proprios: Optional[torch.Tensor] = None,
     num_inference_steps: int = 16,
     tiled: bool = False,
+    extra_context_tokens: Optional[torch.Tensor] = None,
+    extra_context_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Continue action-only SimWAM denoising from a prior action state."""
+    """Continue action-only SimWAM denoising from a prior action state.
+
+    ``start_sigma`` may be a scalar or a per-sample tensor ``[B]``.  Optional
+    memory-prefix tokens are appended once to the conditioning context and stay
+    fixed during denoising (conditioning prior, never per-step guidance).
+    """
     model.eval()
     batch_size = int(input_images.shape[0])
     if batch_size <= 0:
@@ -99,16 +106,62 @@ def infer_action_from_state_batch(
         },
         video_attention_mask=attention_mask[:video_seq_len, :video_seq_len],
     )
-    _, timesteps, deltas, _ = _action_schedule(
-        model, float(start_sigma), int(num_inference_steps), device, dtype
-    )
-    for step_index in range(timesteps.shape[0]):
-        timestep_action = (
-            timesteps[step_index]
-            .to(device=device, dtype=latents_action.dtype)
-            .reshape(1)
-            .expand(batch_size)
+    if extra_context_tokens is not None:
+        tokens = extra_context_tokens.to(device=device, dtype=dtype)
+        if tokens.ndim == 2:
+            tokens = tokens.unsqueeze(0)
+        if tokens.shape[0] != batch_size:
+            raise ValueError(
+                f"memory context batch {tokens.shape[0]} != input batch {batch_size}"
+            )
+        if tokens.shape[-1] != context.shape[-1]:
+            raise ValueError(
+                f"memory context dim {tokens.shape[-1]} != context dim {context.shape[-1]}"
+            )
+        context = torch.cat([context, tokens], dim=1)
+        if extra_context_mask is None:
+            extra_mask = torch.ones(
+                (batch_size, tokens.shape[1]), dtype=torch.bool, device=device
+            )
+        else:
+            extra_mask = extra_context_mask.to(device=device, dtype=torch.bool)
+            if extra_mask.ndim == 1:
+                extra_mask = extra_mask.unsqueeze(0)
+            if extra_mask.shape[0] != batch_size:
+                raise ValueError(
+                    f"memory context mask batch {extra_mask.shape[0]} != {batch_size}"
+                )
+        context_mask = torch.cat([context_mask, extra_mask], dim=1)
+    if torch.is_tensor(start_sigma):
+        from memwam.injection.latent_init.rollout import sigma_schedule_from_scheduler
+
+        _, timesteps, deltas = sigma_schedule_from_scheduler(
+            model.infer_action_scheduler,
+            start_sigma,
+            int(num_inference_steps),
+            batch_size,
+            device,
+            dtype,
         )
+    else:
+        _, timesteps, deltas, _ = _action_schedule(
+            model, float(start_sigma), int(num_inference_steps), device, dtype
+        )
+    for step_index in range(timesteps.shape[0]):
+        timestep_row = timesteps[step_index].to(
+            device=device, dtype=latents_action.dtype
+        )
+        if timestep_row.numel() == 1:
+            timestep_action = timestep_row.reshape(1).expand(batch_size)
+        else:
+            timestep_action = timestep_row.reshape(batch_size)
+        delta_row = deltas[step_index].to(
+            device=device, dtype=latents_action.dtype
+        )
+        if delta_row.numel() == 1:
+            delta_row = delta_row.reshape(1).expand(batch_size)
+        else:
+            delta_row = delta_row.reshape(batch_size)
         pred_action = model._predict_action_noise_with_cache(
             latents_action=latents_action,
             timestep_action=timestep_action,
@@ -124,7 +177,7 @@ def infer_action_from_state_batch(
             )
         latents_action = model.infer_action_scheduler.step(
             pred_action,
-            deltas[step_index].to(device=device, dtype=latents_action.dtype),
+            delta_row,
             latents_action,
         )
     return latents_action.detach().to(device="cpu", dtype=torch.float32)

@@ -455,6 +455,18 @@ def main() -> None:
     nav_pred = run_model(
         model, nav_arrays, np.arange(len(nav_tokens)), device
     )
+    np.savez(
+        os.path.join(args.out, "navtest_candidates.npz"),
+        tokens=np.asarray(nav_tokens),
+        query_context=nav_arrays["query_context"].astype(np.float32),
+        query_history=nav_arrays["query_history"].astype(np.float32),
+        query_anchor=nav_arrays["query_anchor"].astype(np.float32),
+        cand_context=nav_arrays["cand_context"].astype(np.float32),
+        cand_history=nav_arrays["cand_history"].astype(np.float32),
+        cand_residual=nav_arrays["cand_residual"].astype(np.float32),
+        cand_scores=nav_arrays["cand_scores"].astype(np.float32),
+        cand_valid=nav_arrays["cand_valid"],
+    )
     # Query-conditioned reliability from candidate similarity margin.
     nav_confidence = np.exp(
         (nav_scores[:, 0] - nav_scores[:, 1]) / 0.1
