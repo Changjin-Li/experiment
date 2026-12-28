@@ -372,6 +372,18 @@ def score_decoded(
     return results
 
 
+def load_action_prior_override(path: str, field: str = "prior_norm"):
+    data = np.load(path, allow_pickle=True)
+    tokens = [str(token) for token in data["tokens"].tolist()]
+    values = np.asarray(data[field], dtype=np.float32)
+    prior_map = {token: values[index] for index, token in enumerate(tokens)}
+    weight_map = {}
+    if "prior_weights" in data:
+        weights = np.asarray(data["prior_weights"], dtype=np.float32)
+        weight_map = {token: weights[index] for index, token in enumerate(tokens)}
+    return prior_map, weight_map
+
+
 def run_action_stage(
     args,
     records: list[dict],
@@ -394,6 +406,13 @@ def run_action_stage(
     log(f"action stage pending={len(pending)}/{len(records)}")
     if not pending:
         return
+    init_mode = str(getattr(args, "action_init_mode", "spectral"))
+    override_map = {}
+    if init_mode == "pattern":
+        override_map, _ = load_action_prior_override(
+            resolve_path(args.action_prior_path),
+            str(getattr(args, "action_prior_field", "prior_norm")),
+        )
     batch_size = max(int(args.batch_size), 1)
     started = time.time()
     written = 0
@@ -411,34 +430,78 @@ def run_action_stage(
             ],
             dim=0,
         ).to(device=device, dtype=torch.bfloat16)
-        with torch.no_grad():
-            first_latent = simwam.vae.single_encode(
-                image_tensor.unsqueeze(2), device=str(device)
-            ).to(device=device, dtype=torch.bfloat16)
-        if first_latent.ndim == 4:
-            first_latent = first_latent.unsqueeze(0)
-        condition = prepare_condition(
-            batch, first_latent, prior, device, retrieval=retrieval, route=route
-        )
         tokens = [str(record["token"]) for record in batch]
-        sampled = sample_prior_batch(
-            prior,
-            condition,
-            tokens,
-            args,
-            device,
-            handoff_t=float(args.action_handoff_t),
-        )
-        action_state = sampled["action_latent"].to(device=device, dtype=torch.bfloat16)
+        handoff = float(args.action_handoff_t)
+        if init_mode == "spectral":
+            with torch.no_grad():
+                first_latent = simwam.vae.single_encode(
+                    image_tensor.unsqueeze(2), device=str(device)
+                ).to(device=device, dtype=torch.bfloat16)
+            if first_latent.ndim == 4:
+                first_latent = first_latent.unsqueeze(0)
+            condition = prepare_condition(
+                batch, first_latent, prior, device, retrieval=retrieval, route=route
+            )
+            sampled = sample_prior_batch(
+                prior,
+                condition,
+                tokens,
+                args,
+                device,
+                handoff_t=handoff,
+            )
+            action_state = sampled["action_latent"].to(
+                device=device, dtype=torch.bfloat16
+            )
+            proprios = condition["proprio"]
+        else:
+            proprio_values = np.stack(
+                [pad_vector(record.get("proprio"), 8) for record in batch], axis=0
+            )
+            proprios = torch.from_numpy(proprio_values).to(device=device)
+            noise = torch.stack(
+                [
+                    token_noise(
+                        args.seed + 100003, token, (8, 3), device
+                    ).float()
+                    for token in tokens
+                ],
+                dim=0,
+            )
+            if init_mode == "noise":
+                action_state = noise
+                handoff = 1.0
+            else:
+                if init_mode == "pattern":
+                    prior_norm = np.stack(
+                        [
+                            override_map[token].reshape(8, 3)
+                            for token in tokens
+                        ],
+                        axis=0,
+                    )
+                else:
+                    prior_norm = np.stack(
+                        [
+                            np.asarray(
+                                record["action_prior_norm"], dtype=np.float32
+                            ).reshape(8, 3)
+                            for record in batch
+                        ],
+                        axis=0,
+                    )
+                prior_tensor = torch.from_numpy(prior_norm).to(device=device)
+                action_state = (1.0 - handoff) * prior_tensor + handoff * noise
+            action_state = action_state.to(dtype=torch.bfloat16)
         with torch.no_grad():
             outputs = infer_action_from_state_batch(
                 simwam,
                 input_images=image_tensor,
                 contexts=text_context.expand(len(batch), -1, -1),
                 context_masks=text_mask.expand(len(batch), -1),
-                proprios=condition["proprio"],
+                proprios=proprios,
                 action_state=action_state,
-                start_sigma=float(args.action_handoff_t),
+                start_sigma=handoff,
                 num_inference_steps=int(args.action_steps),
                 tiled=False,
             )
@@ -890,6 +953,13 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--retrieval-sidecar", default="")
     parser.add_argument("--route-sidecar", default="")
+    parser.add_argument(
+        "--action-init-mode",
+        choices=("spectral", "heuristic", "pattern", "noise"),
+        default="spectral",
+    )
+    parser.add_argument("--action-prior-path", default="")
+    parser.add_argument("--action-prior-field", default="prior_norm")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--device", default="cuda")
@@ -913,6 +983,7 @@ def main() -> None:
         "out",
         "retrieval_sidecar",
         "route_sidecar",
+        "action_prior_path",
     ):
         value = getattr(args, name)
         if value:
@@ -943,7 +1014,10 @@ def main() -> None:
     )
 
     if args.stage in ("both", "action", "video"):
-        prior = build_prior(args.checkpoint, device)
+        need_prior = args.stage in ("both", "video") or args.action_init_mode == "spectral"
+        if args.action_init_mode == "pattern" and not args.action_prior_path:
+            raise ValueError("--action-prior-path is required for pattern mode")
+        prior = build_prior(args.checkpoint, device) if need_prior else None
         host = SimWAMHost(
             SimWAMHostConfig(
                 checkpoint=args.simwam_checkpoint, load_text_encoder=False

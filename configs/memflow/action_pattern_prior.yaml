@@ -1,0 +1,12 @@
+# Build GT-only action-pattern memory and context-conditioned pattern priors.
+packed_cache: /tmp/memflow_packed
+context_embeddings: outputs/memflow/pattern_memory_mvp/context_emb_trainval.npy
+val_mask: outputs/memflow/pattern_memory_mvp/val_mask.npy
+navtest_context: outputs/memflow/pattern_memory_mvp/context_navtest.npz
+out: outputs/memflow/action_pattern_prior
+k_patterns: 64
+k_neighbors: 128
+tau: 0.1
+folds: 5
+seed: 0
+device: cuda

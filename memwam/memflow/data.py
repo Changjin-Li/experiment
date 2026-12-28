@@ -300,11 +300,28 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
         retime_frames: int = 9,
         retrieval_sidecar: str = "",
         route_sidecar: str = "",
+        action_prior_sidecar: str = "",
     ) -> None:
         self.records = list(records)
         self.cache_dir = os.path.abspath(cache_dir)
         self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
         self.route_sidecar = load_route_sidecar(route_sidecar)
+        self.action_prior_sidecar = None
+        if action_prior_sidecar:
+            payload = np.load(action_prior_sidecar, allow_pickle=True)
+            sidecar_tokens = [str(token) for token in payload["tokens"].tolist()]
+            sidecar_index = {
+                token: index for index, token in enumerate(sidecar_tokens)
+            }
+            weights = np.asarray(
+                payload.get("prior_weights", np.ones((len(sidecar_tokens), action_horizon))),
+                dtype=np.float32,
+            )
+            self.action_prior_sidecar = {
+                "index": sidecar_index,
+                "prior": np.asarray(payload["prior_norm"], dtype=np.float32),
+                "weights": weights,
+            }
         meta_path = os.path.join(self.cache_dir, "meta.json")
         with open(meta_path, "r", encoding="utf-8") as handle:
             meta = json.load(handle)
@@ -370,6 +387,18 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
             raise ValueError(
                 f"packed target {latents.shape} != memory {memory.shape}"
             )
+        action_prior = np.array(self.action_prior[row], dtype=np.float32)
+        action_prior_weights = np.array(
+            self.action_prior_weights[row], dtype=np.float32
+        )
+        if self.action_prior_sidecar is not None:
+            token = str(record.get("token", ""))
+            sidecar_row = self.action_prior_sidecar["index"].get(token)
+            if sidecar_row is not None:
+                action_prior = self.action_prior_sidecar["prior"][sidecar_row]
+                action_prior_weights = self.action_prior_sidecar["weights"][
+                    sidecar_row
+                ]
         return {
             "video_target": torch.from_numpy(latents),
             "memory_latent": torch.from_numpy(memory),
@@ -399,12 +428,8 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
             "action_target": torch.from_numpy(
                 np.array(self.action_target[row], dtype=np.float32)
             ),
-            "action_prior_norm": torch.from_numpy(
-                np.array(self.action_prior[row], dtype=np.float32)
-            ),
-            "action_prior_weights": torch.from_numpy(
-                np.array(self.action_prior_weights[row], dtype=np.float32)
-            ),
+            "action_prior_norm": torch.from_numpy(action_prior),
+            "action_prior_weights": torch.from_numpy(action_prior_weights),
             "action_quality": torch.tensor(
                 float(self.action_quality[row]), dtype=torch.float32
             ),
@@ -444,6 +469,7 @@ class MemFlowDataset(torch.utils.data.Dataset):
         retime_frames: int = 9,
         retrieval_sidecar: str = "",
         route_sidecar: str = "",
+        action_prior_sidecar: str = "",
     ) -> None:
         self.records = list(records)
         self.kwargs = {
@@ -458,6 +484,23 @@ class MemFlowDataset(torch.utils.data.Dataset):
         }
         self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
         self.route_sidecar = load_route_sidecar(route_sidecar)
+        self.action_prior_sidecar = None
+        if action_prior_sidecar:
+            payload = np.load(action_prior_sidecar, allow_pickle=True)
+            sidecar_tokens = [str(token) for token in payload["tokens"].tolist()]
+            self.action_prior_sidecar = {
+                "index": {
+                    token: index for index, token in enumerate(sidecar_tokens)
+                },
+                "prior": np.asarray(payload["prior_norm"], dtype=np.float32),
+                "weights": np.asarray(
+                    payload.get(
+                        "prior_weights",
+                        np.ones((len(sidecar_tokens), action_horizon)),
+                    ),
+                    dtype=np.float32,
+                ),
+            }
 
     def __len__(self) -> int:
         return len(self.records)
@@ -473,6 +516,17 @@ class MemFlowDataset(torch.utils.data.Dataset):
             )
         if self.route_sidecar:
             item.update(route_fields(self.route_sidecar, str(record.get("token", ""))))
+        if self.action_prior_sidecar is not None:
+            sidecar_row = self.action_prior_sidecar["index"].get(
+                str(record.get("token", ""))
+            )
+            if sidecar_row is not None:
+                item["action_prior_norm"] = torch.from_numpy(
+                    self.action_prior_sidecar["prior"][sidecar_row]
+                )
+                item["action_prior_weights"] = torch.from_numpy(
+                    self.action_prior_sidecar["weights"][sidecar_row]
+                )
         return item
 
 

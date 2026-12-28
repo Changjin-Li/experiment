@@ -191,6 +191,7 @@ def main() -> None:
     parser.add_argument("--packed-cache", default="")
     parser.add_argument("--retrieval-sidecar", default="")
     parser.add_argument("--route-sidecar", default="")
+    parser.add_argument("--action-prior-sidecar", default="")
     parser.add_argument(
         "--model-class", choices=("flow", "spectral", "coupled"), default="flow"
     )
@@ -264,6 +265,7 @@ def main() -> None:
         "packed_cache",
         "retrieval_sidecar",
         "route_sidecar",
+        "action_prior_sidecar",
     ):
         value = getattr(args, name)
         if value and not os.path.isabs(value):
@@ -297,6 +299,7 @@ def main() -> None:
         "retime_frames": int(args.retime_frames),
         "retrieval_sidecar": str(args.retrieval_sidecar),
         "route_sidecar": str(args.route_sidecar),
+        "action_prior_sidecar": str(args.action_prior_sidecar),
     }
     num_workers = max(int(args.num_workers), 0)
     loader_kwargs = {
