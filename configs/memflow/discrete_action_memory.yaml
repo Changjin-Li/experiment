@@ -1,0 +1,13 @@
+# Build discrete action prototype memory (medoid MAP priors, no mean aggregation).
+packed_cache: /tmp/memflow_packed
+context_embeddings: outputs/memflow/pattern_memory_mvp/context_emb_trainval.npy
+history_features: outputs/memflow/history_tokens_trainval.npz
+val_mask: outputs/memflow/pattern_memory_mvp/val_mask.npy
+navtest_context: outputs/memflow/pattern_memory_mvp/context_navtest.npz
+navtest_history: outputs/memflow/history_tokens_navtest.npz
+out: outputs/memflow/discrete_action_memory
+k_patterns: 64
+k_neighbors: 64
+folds: 5
+seed: 0
+device: cuda
