@@ -41,7 +41,9 @@ class VerifierFeatureDataset(Dataset):
         context_base_dim: int = 0,
         visual_array: np.ndarray | None = None,
         bev_array: np.ndarray | None = None,
+        world_array: np.ndarray | None = None,
         slot_mask: np.ndarray | None = None,
+        history_array: np.ndarray | None = None,
     ):
         with np.load(features_path, allow_pickle=True) as payload:
             tokens = [str(t) for t in payload["tokens"].tolist()]
@@ -60,7 +62,9 @@ class VerifierFeatureDataset(Dataset):
         )
         self.visual_array = visual_array
         self.bev_array = bev_array
+        self.world_array = world_array
         self.slot_mask = slot_mask
+        self.history_array = history_array
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -73,13 +77,14 @@ class VerifierFeatureDataset(Dataset):
         )
         if self.slot_mask is not None:
             valid &= self.slot_mask
+        context = np.array(self.context[row], dtype=np.float32)
+        if self.history_array is not None:
+            context = np.concatenate([context, self.history_array[index]])
         item = {
             "slot_features": torch.from_numpy(
                 np.array(self.slot_features[row], dtype=np.float32)
             ),
-            "context": torch.from_numpy(
-                np.array(self.context[row], dtype=np.float32)
-            ),
+            "context": torch.from_numpy(context),
             "slot_valid": torch.from_numpy(valid),
             "targets": torch.from_numpy(target),
         }
@@ -91,6 +96,10 @@ class VerifierFeatureDataset(Dataset):
             item["route_bev"] = torch.from_numpy(
                 np.array(self.bev_array[index], dtype=np.float16)
             )
+        if self.world_array is not None:
+            item["world_tokens"] = torch.from_numpy(
+                np.array(self.world_array[index], dtype=np.float16)
+            )
         return item
 
 
@@ -100,11 +109,14 @@ def load_scene_arrays(
     *,
     use_visual: bool,
     use_route_bev: bool,
+    use_world: bool,
     visual_path: str,
     route_bev_path: str,
-) -> tuple[np.ndarray | None, np.ndarray | None]:
+    world_path: str,
+) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
     visual = None
     bev = None
+    world = None
     if use_visual:
         if not visual_path:
             raise ValueError("--visual_tokens required when use_visual=1")
@@ -133,7 +145,27 @@ def load_scene_arrays(
         source_rows = np.asarray([bev_index[tokens[int(r)]] for r in rows])
         bev = bev_array[source_rows]
         log(f"loaded route bev {bev.shape} memory={bev.nbytes / 1e9:.2f}GB")
-    return visual, bev
+    if use_world:
+        if not world_path:
+            raise ValueError("--world_tokens required when use_world=1")
+        token_file = world_path.replace(".npy", "_tokens.npy")
+        if os.path.isfile(token_file):
+            world_tokens = [
+                str(t) for t in np.load(token_file, allow_pickle=True).tolist()
+            ]
+            world_map = {t: i for i, t in enumerate(world_tokens)}
+            source_rows = np.asarray([world_map[tokens[int(r)]] for r in rows])
+        else:
+            source_rows = rows
+        mem = np.load(world_path, mmap_mode="r")
+        world = np.empty((len(rows),) + tuple(mem.shape[1:]), dtype=np.float16)
+        for offset in range(0, len(rows), 64):
+            chunk = source_rows[offset : offset + 64]
+            world[offset : offset + len(chunk)] = np.asarray(
+                mem[chunk], dtype=np.float16
+            )
+        log(f"loaded world tokens {world.shape} memory={world.nbytes / 1e9:.2f}GB")
+    return visual, bev, world
 
 
 def verifier_loss(
@@ -281,7 +313,10 @@ def model_forward(model, batch, device):
     route_bev = batch.get("route_bev")
     if route_bev is not None:
         route_bev = route_bev.to(device)
-    pred = model(slot_features, context, valid, visual, route_bev)
+    world = batch.get("world_tokens")
+    if world is not None:
+        world = world.to(device)
+    pred = model(slot_features, context, valid, visual, route_bev, world)
     return pred, valid, batch["targets"].to(device)
 
 
@@ -378,6 +413,9 @@ def main() -> None:
     parser.add_argument("--use_visual", type=int, default=0)
     parser.add_argument("--use_route_bev", type=int, default=0)
     parser.add_argument("--use_tavs", type=int, default=0)
+    parser.add_argument("--use_world", type=int, default=0)
+    parser.add_argument("--world_tokens", default="")
+    parser.add_argument("--history_tokens", default="")
     parser.add_argument("--context_base_dim", type=int, default=0)
     parser.add_argument("--visual_token_dropout", type=float, default=0.15)
     parser.add_argument("--allowed_labels", default="")
@@ -391,7 +429,14 @@ def main() -> None:
     if args.config:
         apply_defaults(parser, args.config)
         args = parser.parse_args()
-    for name in ("features", "out", "visual_tokens", "route_bev"):
+    for name in (
+        "features",
+        "out",
+        "visual_tokens",
+        "route_bev",
+        "world_tokens",
+        "history_tokens",
+    ):
         value = getattr(args, name)
         if value and not os.path.isabs(value):
             setattr(args, name, os.path.join(REPO_ROOT, value))
@@ -413,22 +458,45 @@ def main() -> None:
     val_mask = token_set & has_label
     train_rows = np.flatnonzero(train_mask)
     val_rows = np.flatnonzero(val_mask)
-    train_visual, train_bev = load_scene_arrays(
+    train_visual, train_bev, train_world = load_scene_arrays(
         tokens,
         train_rows,
         use_visual=bool(args.use_visual),
         use_route_bev=bool(args.use_route_bev),
+        use_world=bool(args.use_world),
         visual_path=args.visual_tokens,
         route_bev_path=args.route_bev,
+        world_path=args.world_tokens,
     )
-    val_visual, val_bev = load_scene_arrays(
+    val_visual, val_bev, val_world = load_scene_arrays(
         tokens,
         val_rows,
         use_visual=bool(args.use_visual),
         use_route_bev=bool(args.use_route_bev),
+        use_world=bool(args.use_world),
         visual_path=args.visual_tokens,
         route_bev_path=args.route_bev,
+        world_path=args.world_tokens,
     )
+    def load_history_array(rows):
+        if not args.history_tokens:
+            return None
+        payload = np.load(args.history_tokens, allow_pickle=True)
+        history_tokens = [str(t) for t in payload["tokens"].tolist()]
+        history_index = {t: i for i, t in enumerate(history_tokens)}
+        values = np.asarray(payload["history_features"], dtype=np.float32)
+        output = np.zeros((len(rows), values.shape[1]), dtype=np.float32)
+        matched = 0
+        for position, row in enumerate(rows):
+            source = history_index.get(tokens[int(row)])
+            if source is not None:
+                output[position] = values[source]
+                matched += 1
+        log(f"loaded history {output.shape} matched={matched}/{len(rows)}")
+        return output
+
+    train_history = load_history_array(train_rows)
+    val_history = load_history_array(val_rows)
     slot_mask = None
     if args.allowed_labels:
         allowed = {
@@ -447,7 +515,9 @@ def main() -> None:
         int(args.context_base_dim),
         train_visual,
         train_bev,
+        train_world,
         slot_mask,
+        train_history,
     )
     val_dataset = VerifierFeatureDataset(
         args.features,
@@ -455,9 +525,13 @@ def main() -> None:
         int(args.context_base_dim),
         val_visual,
         val_bev,
+        val_world,
         slot_mask,
+        val_history,
     )
     context_dim = int(train_dataset.context.shape[1])
+    if train_history is not None:
+        context_dim += int(train_history.shape[1])
     log(
         f"features={len(tokens)} train={len(train_dataset)} val={len(val_dataset)} "
         f"slot_dim={slot_dim} context_dim={context_dim} slots={slot_count} "
@@ -497,6 +571,7 @@ def main() -> None:
         decoder_layers=int(args.decoder_layers),
         visual_token_dropout=float(args.visual_token_dropout),
         use_tavs=bool(args.use_tavs),
+        use_world=bool(args.use_world),
     ).to(device)
     log(f"model params={sum(p.numel() for p in model.parameters()) / 1e6:.2f}M")
     optimizer = torch.optim.AdamW(
