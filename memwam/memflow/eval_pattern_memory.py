@@ -164,7 +164,7 @@ def predict_pattern_metrics_all(
             (weights * torch.nan_to_num(base_values, nan=0.0)).sum(dim=1)
             / base_denom
         ).cpu().numpy()
-    return pred, support.cpu().numpy(), base
+    return pred, support.reshape(q_count, int(k_patterns)).cpu().numpy(), base
 
 
 def delta_vector(pose: np.ndarray, base: np.ndarray) -> np.ndarray:
