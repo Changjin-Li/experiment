@@ -1,0 +1,20 @@
+# Build contextual action-pattern memory from trainval labels and sidecars.
+packed_cache: /tmp/memflow_packed
+proposals: outputs/memflow/route_proposals_trainval.npz
+labels: outputs/memflow/pdm_labels_trainval_v3.npz
+baseline: outputs/injection/action_refiner/trainval_baseline_norm.npz
+history_tokens: outputs/memflow/history_tokens_trainval.npz
+route_bev: outputs/memflow/route_bev_trainval.npz
+world_tokens: /tmp/navsim_local/memflow/world_tokens_trainval.npy
+navtest_proposals: outputs/memflow/route_proposals_navtest.npz
+navtest_history_tokens: outputs/memflow/history_tokens_navtest.npz
+navtest_route_bev: outputs/memflow/route_bev_navtest.npz
+navtest_world_tokens: /tmp/navsim_local/memflow/world_tokens_navtest.npy
+navtest_records: outputs/memflow/navtest_records.json
+out: outputs/memflow/pattern_memory_mvp
+k_values: "32,64,128"
+context_pca_dim: 96
+val_fraction: 0.1
+seed: 0
+world_chunk: 256
+device: cuda

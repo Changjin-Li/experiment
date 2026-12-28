@@ -1,0 +1,15 @@
+memory_dir: outputs/memflow/pattern_memory_mvp
+labels: outputs/memflow/pdm_labels_trainval_v3.npz
+out: outputs/evaluation/pattern_memory_mvp_navtest
+k_patterns: 64
+k_neighbors: 128
+tau: 0.1
+margin: 0.01
+min_support: 1.0
+device: cuda
+score_navtest: 1
+score_workers: 32
+baseline_actions: outputs/official_eval/navtest/pred_actions
+baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+records: outputs/memflow/navtest_records.json
+limit_navtest: 0
