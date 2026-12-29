@@ -588,6 +588,43 @@ python -m memwam.memflow.evaluate --config configs/memflow/eval_navtest.yaml
 python -m memwam.memflow.evaluate --config configs/memflow/eval_spectral.yaml
 ```
 
+## Familiarity-calibrated dynamic memory action policy (exploratory, negative)
+
+`memwam/memflow/familiar_dynamic_memory.py` explores replacing hard action-latent
+initialization from a single averaged memory prior with a frozen-SimWAM-anchored
+residual policy:
+
+- the static video rollout keeps the static-only spectral memory initializer;
+- the action side consumes ego motion history, the kinematic anchor and
+  retrieved multimodal behavior modes from historical traversals, with an
+  explicit familiarity vector, candidate mode ranking and a learned familiarity
+  gate;
+- the model predicts bounded physical residuals from the frozen SimWAM
+  proposal, and a geometric trust-region guard (`max|delta y| <= 0.03 m`,
+  path-length change `>= -0.1 m`) additionally rejects unsafe corrections.
+
+Training uses the full log-disjoint trainval split (14,502 train / 1,548 val
+samples built from leak-free action features and multimodal prototype
+candidates) and the training objective combines physical trajectory losses,
+multimodal mode ranking and familiarity-gate calibration. Validation ADE
+improved (`0.4731` vs base `0.5096`), but the improvement did not transfer to
+full-navtest PDMS:
+
+| Model | Full-navtest PDMS | Delta vs base (SE) |
+| --- | ---: | ---: |
+| Baseline `SimWAM.pt` | 0.90048 | - |
+| Familiarity-calibrated dynamic memory policy + guard (2,550/5,992 applied) | 0.90000 | -0.000482 (0.000190) |
+
+The memory-active subset delta is `-0.000977` (SE `0.000384`) and the applied
+subset delta is `-0.002296`; EP improves slightly (`+0.000210` full) but rare
+TTC/DAC regressions dominate. Following the experiment policy, all checkpoints,
+prediction files, caches and summaries were removed after reading the numbers;
+only logs remain at `outputs/memflow/familiar_dynamic_memory/train.log` and
+`outputs/evaluation/navtest_familiar_dynamic_memory/eval.log`. The lesson is
+that lower ADE plus familiarity gating is insufficient for PDMS: safety-critical
+long-tail corrections must be constrained or trained with a PDM-aligned
+counterfactual objective before full-navtest evaluation.
+
 ## Video-side memory injection
 
 `memwam/injection/adapter.py`, `spectral.py` and `rollout.py` implement an

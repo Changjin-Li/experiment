@@ -1,0 +1,18 @@
+# Evaluate the familiarity-calibrated dynamic memory policy on full navtest.
+checkpoint: outputs/memflow/familiar_dynamic_memory/checkpoint_best.pt
+records: outputs/memflow/navtest_records.json
+candidates: outputs/memflow/memory_prior_decoder/navtest_candidates.npz
+static_features: outputs/evaluation/navtest_action_features.npz
+baseline_actions: outputs/official_eval/navtest/pred_actions
+baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+out: outputs/evaluation/navtest_familiar_dynamic_memory
+batch_size: 512
+min_gate: 0.0
+max_lateral_delta: 0.03
+min_path_delta: -0.1
+device: cuda
+link_baseline: 1
+score_action: 1
+score_workers: 32
+score_batch: 32
+log_every: 5
