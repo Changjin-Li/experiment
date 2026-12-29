@@ -518,6 +518,19 @@ statistically meaningful full-navtest gain. Logs are kept at
 `outputs/evaluation/val_himeflow_memv2_pdm/eval.log` and
 `outputs/evaluation/navtest_himeflow_memv2/eval.log`.
 
+A query-relative gate drift diagnostic compared 1,547 validation tokens and
+5,992 navtest active tokens. Raw `weighted` similarity shifted by `-0.59`
+pooled std (KS `0.258`) and validation-calibrated 15% coverage dropped to
+`2.75%` on navtest; `top1` similarly shifted by `-0.51` std (KS `0.231`,
+15% -> `4.42%`). Margin, weighted gap and query-relative z-scores had smaller
+ranking drift (KS `0.11-0.21`) but their validation-calibrated coverage moved
+in the opposite direction (ratio `1.4-1.6`), while the 512-key random-null
+p-value saturated (almost all tokens exceeded the null) and was not
+discriminative. This confirms that absolute similarity thresholds are not
+transferable and that query-relative statistics need a calibrated learned
+critic rather than a single fixed threshold. Diagnostic log is kept at
+`outputs/evaluation/himeflow_gate_drift/eval.log`.
+
 ## Official PDMS scoring
 
 ```bash
