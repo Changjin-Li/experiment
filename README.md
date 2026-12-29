@@ -42,10 +42,11 @@ memwam/
     objectives.py          # flow matching and spectral initializer losses
     rollout.py             # frozen SimWAM video/action rollouts
     familiar_dynamic_memory.py # dynamic memory action policy
+    safe_action_policy.py  # low-dimensional safety-constrained action residual policy
 scripts/
   build/                   # clip index, route/3D memory, memflow dataset and action-memory builders
-  train/                   # memflow and dynamic action memory training entry points
-  eval/                    # memflow / dynamic action evaluation and official PDM scoring
+  train/                   # memflow, dynamic action memory and safe action policy training
+  eval/                    # memflow / action evaluation, trainval validation flow and official PDM scoring
   tools/                   # PDM cache warming and server environment setup
   sync_to_server.ps1       # push code and configs to the AMAX server
   sync_from_server.ps1     # pull code or results from the AMAX server
@@ -201,6 +202,82 @@ cleaned; only logs remain at
 is that lower ADE plus familiarity gating is not sufficient for PDMS:
 long-tail safety corrections need a PDM-aligned/counterfactual objective before
 full-navtest evaluation.
+
+## Safety-constrained low-dimensional action policy
+
+`memwam/memflow/safe_action_policy.py` replaces the unconstrained [8, 3]
+residual with a compact action parameterization:
+
+- longitudinal branch: one scalar terminal-velocity extension `beta` selected
+  from cached policy-residual modes (0, 0.15, 0.30, 0.50; inference capped at
+  0.30), matching the official trainval PDM label cache;
+- lateral branch: smooth bounded lateral offset (`<= 0.08 m`) and heading bias
+  (`<= 0.012 rad`) with zero start slope, followed by explicit curvature,
+  lateral-acceleration, jerk and yaw-rate feasibility checks;
+- policy heads: candidate utility regression, safety-risk probability head
+  trained with hard-negative weighting on NC/DAC/TTC drops, and a conservative
+  fallback to the base trajectory when score or risk thresholds are not met.
+
+Training uses log-disjoint cached official PDM labels and selects checkpoints
+by validation official PDM delta instead of ADE. The validation flow is
+`eval_safe_action_policy_validation.py`: `source: cached` evaluates exact
+cached beta labels (including a grid search for selection thresholds), while
+`source: official` scores arbitrary refined/lateral trajectories with
+`PdmPool` on the trainval validation logs and compares them against cached
+base PDM labels.
+
+```bash
+python scripts/train/train_safe_action_policy.py \
+  --config configs/memflow/train_safe_action_policy.yaml
+python scripts/eval/eval_safe_action_policy_validation.py \
+  --config configs/memflow/eval_safe_action_policy_validation.yaml --grid_search 1
+python scripts/eval/eval_safe_action_policy_validation.py \
+  --config configs/memflow/eval_safe_action_policy_validation.yaml \
+  --risk_select_weight 0.005 --select_margin 0.005 --select_max_risk 0.2
+python scripts/eval/eval_safe_action_policy.py \
+  --config configs/memflow/eval_safe_action_policy.yaml
+```
+
+Official trainval-validation result (1,547 validation tokens with cached base
+PDM labels; policy selected by validation PDM, not ADE; `risk_select_weight=0.005`,
+`select_margin=0.02`, `select_max_risk=0.2`, `max_beta=0.30`, lateral disabled):
+
+| Model | Val PDMS | Delta (SE) | Wins / losses | Applied |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen SimWAM base | 0.89311 | - | - | - |
+| Safe longitudinal policy | 0.90122 | +0.008105 (0.000757) | 409 / 3 | 466 / 1,547 |
+
+Safety detail: NC unchanged, DAC `-0.000646` (1 degradation), TTC 0 (2 wins /
+2 losses), EP `+0.01973`; all non-applied tokens are exact base fallbacks.
+The lateral branch (`<= 0.08 m` offset, `<= 0.012 rad` yaw bias, curvature /
+lateral-accel / jerk / yaw-rate feasibility projection) is implemented and
+unit tested; the formal result above keeps it disabled pending its own full
+validation run.
+
+Full-navtest result (12,146 scenes; 1,083 / 5,992 active tokens refined,
+`use_lateral=0`, `select_margin=0.02`, `select_max_risk=0.2`):
+
+| Metric (full navtest) | Base | Safe action policy | Delta (SE) |
+| --- | ---: | ---: | ---: |
+| PDMS | 0.90048 | 0.90099 | +0.000509 (0.000385) |
+| NC | 0.98567 | 0.98506 | -0.000617 (0.000229) |
+| DAC | 0.97884 | 0.97785 | -0.000988 (0.000308) |
+| EP | 0.83918 | 0.84370 | +0.004524 (0.000403) |
+| TTC | 0.95587 | 0.95422 | -0.001647 (0.000403) |
+
+The mean PDMS improvement is positive but statistically inconclusive and,
+more importantly, NC/DAC/TTC all degrade; the progress gain (EP `+0.0045`)
+is bought with safety-metric losses. On the 1,083 applied tokens the delta
+is `+0.005706` (SE `0.004319`), EP `+0.0507`, but TTC `-0.0185`, DAC
+`-0.0111`, NC `-0.0069`. This shows that the low-dimensional longitudinal
+prior plus trainval risk head still does not transfer to navtest safety
+boundaries; the validation gain (`+0.0081`) overestimated the test transfer.
+Following the cleanup rule, checkpoints, predictions, rows and summary JSONs
+were removed; only logs remain at
+`outputs/memflow/safe_action_policy/train.log`,
+`outputs/evaluation/val_safe_action_policy/eval.log`,
+`outputs/evaluation/val_safe_action_policy/grid.log` and
+`outputs/evaluation/navtest_safe_action_policy/eval.log`.
 
 ## Official PDMS scoring
 
