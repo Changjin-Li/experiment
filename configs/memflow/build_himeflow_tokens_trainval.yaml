@@ -1,0 +1,8 @@
+# Causal dynamic-agent tokens and future-agent labels for trainval.
+split: trainval
+packed_cache: outputs/memflow/packed_cache
+out: outputs/memflow/himeflow/agent_trainval.npz
+agent_count: 8
+future_agent_count: 4
+future_steps: 8
+with_future: 1

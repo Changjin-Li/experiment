@@ -49,6 +49,7 @@ memwam/
       rollout.py           # frozen SimWAM video/action rollouts
     action/                # memory-BEV action branch
       route_bev.py         # dense route-geometry BEV sidecar rasterization
+      himeflow.py          # hierarchical interaction-memory control flow model
       familiar_dynamic_memory.py # earlier dynamic memory action policy (negative branch)
       safe_action_policy.py # low-dimensional safety-constrained action residual policy
       scene_memory.py      # maneuver-aligned scene/trajectory encoder and retrieval
@@ -433,6 +434,57 @@ by `0.0991` over the frozen base action. Training logs and summary are stored
 locally under `outputs/memflow/mam_flow/`; the checkpoint and generator
 features remain on the server. Official PDM validation gate selection and
 full-navtest evaluation are the next stage.
+
+## HiMeFlow: hierarchical interaction-memory control flow
+
+HiMeFlow is the redesigned action-side architecture replacing the earlier
+pooled scene encoder and shallow residual MAM-Flow generator. The implementation
+in `memwam/memflow/action/himeflow.py` contains:
+
+- a multi-granularity causal scene tokenizer (route BEV patch tokens, ego
+  history tokens, geometry-biased dynamic-agent attention and a frozen visual
+  token);
+- a vector-quantized interaction-schema memory and differentiable top-k
+  episodic retrieval of base-relative control residuals;
+- a hierarchical control flow (coarse maneuver latent flow + token-level fine
+  control flow) with a differentiable kinematic decoder from speed/yaw-rate
+  control primitives;
+- counterfactual future-agent clearance supervision from raw log future tracks
+  used only as training labels.
+
+The causal agent-token builder reads the raw per-frame `anns` tracks, including
+`gt_boxes`, `gt_names`, `gt_velocity_3d` and future frames, and strictly uses
+only current/past frames for model inputs. Pipeline commands:
+
+```bash
+python scripts/build/build_himeflow_tokens.py \
+  --config configs/memflow/build_himeflow_tokens_trainval.yaml
+python scripts/build/build_himeflow_tokens.py \
+  --config configs/memflow/build_himeflow_tokens_navtest.yaml
+python scripts/train/train_himeflow.py \
+  --config configs/memflow/train_himeflow.yaml
+python scripts/eval/eval_himeflow_validation.py \
+  --config configs/memflow/eval_himeflow_validation.yaml
+python scripts/eval/eval_himeflow.py \
+  --config configs/memflow/eval_himeflow_navtest.yaml
+```
+
+Experiment result: the 15.8M-parameter HiMeFlow model improved validation ADE
+from `0.5359` (frozen SimWAM base) to `0.5184` (generated trajectory, 1,547
+validation tokens), but the retrieved control residual prior alone was still
+weaker than base (`0.5634` ADE). Official validation PDM gate selection kept
+only a tiny safe subset (155/1,547 tokens, threshold `0.969337` on weighted
+retrieval similarity) with paired PDMS delta `+0.000178` (SE `0.000027`,
+91 wins / 8 losses, zero NC/DAC/TTC degradation). Full-navtest evaluation
+applied 101/5,992 active tokens and gave full-split PDMS delta `-0.000015`
+(SE `0.000034`) with `0.90048 -> 0.90046`; the improvement did not transfer to
+the full split. Following the cleanup rule, checkpoints, memory banks, caches,
+predictions, rows and summaries were removed; logs remain at
+`outputs/memflow/himeflow/` and `outputs/evaluation/{val_himeflow,navtest_himeflow}/eval.log`.
+The main remaining issue is that the retrieved memory prior still transfers
+worse than the base trajectory; stronger action-conditioned memory alignment and
+a PDM-aligned memory value objective are needed before this branch is
+competitive on full navtest.
 
 ## Official PDMS scoring
 
