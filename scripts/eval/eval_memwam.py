@@ -20,9 +20,12 @@ if REPO_ROOT not in sys.path:
 
 from memwam.data.packed import (
     MemWAMPackedDataset,
-    build_bank_mask,
     load_meta,
     split_records_by_log,
+)
+from memwam.memory.episodic.storage import (
+    build_bank_mask,
+    load_memory_bank_tensors,
 )
 from memwam.model import MemWAM
 
@@ -81,17 +84,15 @@ def main() -> None:
     bank_values = None
     bank_records = None
     if bank_path and os.path.isfile(bank_path):
-        bank = np.load(bank_path, allow_pickle=True)
-        bank_keys = torch.from_numpy(
-            np.asarray(bank["keys"], dtype=np.float32)
-        ).to(device)
-        bank_values = torch.from_numpy(
-            np.asarray(bank["values"], dtype=np.float32)
-        ).to(device)
-        bank_records = (
-            list(bank["records"]) if "records" in bank else None
+        bank_keys, bank_values, bank_records = load_memory_bank_tensors(
+            bank_path, device
         )
-        model.set_memory_bank(bank_keys, bank_values)
+        if bank_keys.shape[0] > 0:
+            model.set_memory_bank(bank_keys, bank_values)
+        else:
+            bank_keys = None
+            bank_values = None
+            bank_records = None
     cache_dir = resolve(data_cfg.get("packed_cache", ""))
     meta = load_meta(cache_dir)
     records = list(meta["records"])

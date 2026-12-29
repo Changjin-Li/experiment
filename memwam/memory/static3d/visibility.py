@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 import numpy as np
 
-from memwam.memory3d.geometry import (
+from memwam.memory.static3d.geometry import (
     camera_intrinsics,
     local_to_map,
     map_to_local,

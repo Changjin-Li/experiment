@@ -20,10 +20,13 @@ if REPO_ROOT not in sys.path:
 
 from memwam.data.packed import (
     MemWAMPackedDataset,
-    build_bank_mask,
     load_meta,
     move_batch,
     split_records_by_log,
+)
+from memwam.memory.episodic.storage import (
+    build_bank_mask,
+    load_memory_bank_tensors,
 )
 from memwam.model import MemWAM
 from memwam.model.objectives import critic_loss
@@ -65,22 +68,6 @@ def load_pdm_labels(path: str) -> dict[str, object]:
     }
 
 
-def load_bank(path: str, device: torch.device):
-    if not path or not os.path.isfile(path):
-        return None, None, None
-    payload = np.load(path, allow_pickle=True)
-    keys = torch.from_numpy(
-        np.asarray(payload["keys"], dtype=np.float32)
-    ).to(device)
-    values = torch.from_numpy(
-        np.asarray(payload["values"], dtype=np.float32)
-    ).to(device)
-    records = list(payload["records"]) if "records" in payload else None
-    if keys.shape[0] == 0:
-        return None, None, None
-    return keys, values, records
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -114,7 +101,17 @@ def main() -> None:
     model.to(device)
     log_file = resolve(train_cfg.get("log_file", ""))
     bank_path = resolve(args.memory_bank or bank_cfg.get("path", ""))
-    keys, values, bank_records = load_bank(bank_path, device)
+    keys = None
+    values = None
+    bank_records = None
+    if bank_path and os.path.isfile(bank_path):
+        keys, values, bank_records = load_memory_bank_tensors(
+            bank_path, device
+        )
+        if keys.shape[0] == 0:
+            keys = None
+            values = None
+            bank_records = None
     if keys is not None:
         model.set_memory_bank(keys, values)
     pdm = load_pdm_labels(resolve(data_cfg.get("pdm_labels", "")))

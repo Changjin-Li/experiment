@@ -20,10 +20,13 @@ if REPO_ROOT not in sys.path:
 
 from memwam.data.packed import (
     MemWAMPackedDataset,
-    build_bank_mask,
     load_meta,
     move_batch,
     split_records_by_log,
+)
+from memwam.memory.episodic.storage import (
+    build_bank_mask,
+    load_memory_bank_tensors,
 )
 from memwam.model import MemWAM
 from memwam.model.generation.latent_prior import patchify_video_latent
@@ -48,22 +51,6 @@ def log(message: str, log_file: str) -> None:
         os.makedirs(os.path.dirname(os.path.abspath(log_file)), exist_ok=True)
         with open(log_file, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
-
-
-def load_memory_bank(
-    path: str, device: torch.device
-) -> tuple[torch.Tensor | None, torch.Tensor | None, list | None]:
-    if not path or not os.path.isfile(path):
-        return None, None, None
-    payload = np.load(path, allow_pickle=True)
-    keys = torch.from_numpy(np.asarray(payload["keys"], dtype=np.float32))
-    values = torch.from_numpy(np.asarray(payload["values"], dtype=np.float32))
-    records = (
-        list(payload["records"]) if "records" in payload else None
-    )
-    if keys.shape[0] == 0:
-        return None, None, None
-    return keys.to(device), values.to(device), records
 
 
 def compute_losses(
@@ -342,9 +329,17 @@ def main() -> None:
     model.to(device)
     model.set_trainable(train_cfg.get("stage", "world"))
     bank_path = resolve(args.memory_bank or bank_cfg.get("path", ""))
-    bank_keys, bank_values, bank_records = load_memory_bank(
-        bank_path, device
-    )
+    bank_keys = None
+    bank_values = None
+    bank_records = None
+    if bank_path and os.path.isfile(bank_path):
+        bank_keys, bank_values, bank_records = load_memory_bank_tensors(
+            bank_path, device
+        )
+        if bank_keys.shape[0] == 0:
+            bank_keys = None
+            bank_values = None
+            bank_records = None
     if bank_keys is not None:
         model.set_memory_bank(bank_keys, bank_values)
     train_dataset = MemWAMPackedDataset(

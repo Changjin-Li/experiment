@@ -13,7 +13,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from memwam.memory.config import MemoryConfig
-from memwam.memory.segments import (
+from memwam.memory.route.segments import (
     cell_center,
     ego_speed,
     extract_visit,
@@ -402,7 +402,7 @@ def build_prototypes_paths(
     descriptor_cache: Optional[dict[str, np.ndarray]] = None,
 ) -> list[dict]:
     """Cluster visits by cheap appearance descriptors and store medoid paths."""
-    from memwam.memory.appearance import image_descriptor
+    from memwam.memory.route.appearance import image_descriptor
 
     candidates = _select_visual_candidates(visits, config)
     cache = descriptor_cache if descriptor_cache is not None else {}
@@ -670,7 +670,7 @@ def build_memory(
 
     descriptor_cache: dict[str, np.ndarray] = {}
     if bool(config.visual_enabled) and str(config.visual_storage) == "paths":
-        from memwam.memory.appearance import image_descriptor
+        from memwam.memory.route.appearance import image_descriptor
 
         candidate_paths = set()
         for key, visits in grouped.items():

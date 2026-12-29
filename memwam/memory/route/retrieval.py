@@ -8,7 +8,7 @@ from typing import Optional
 import numpy as np
 
 from memwam.memory.config import MemoryConfig
-from memwam.memory.segments import candidate_keys, ego_speed, pose_in_frame, wrap_angle
+from memwam.memory.route.segments import candidate_keys, ego_speed, pose_in_frame, wrap_angle
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:

@@ -218,45 +218,6 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
         return sample
 
 
-def bank_exclusion_keys(
-    bank_records,
-    query_tokens: list[str],
-    query_logs: list[str],
-) -> list[str]:
-    """Use log when available, otherwise unique token, for leakage masking."""
-    bank_keys = []
-    for row in bank_records:
-        record = dict(row) if not isinstance(row, dict) else row
-        log = str(record.get("log", ""))
-        token = str(record.get("token", ""))
-        bank_keys.append(log if log else token)
-    return bank_keys
-
-
-def build_bank_mask(
-    bank_records,
-    query_tokens: list[str],
-    query_logs: list[str],
-    device: torch.device,
-) -> torch.Tensor | None:
-    if bank_records is None or len(bank_records) == 0:
-        return None
-    bank_keys = bank_exclusion_keys(bank_records, query_tokens, query_logs)
-    query_keys = [
-        log if log else token
-        for token, log in zip(query_tokens, query_logs)
-    ]
-    mask = torch.tensor(
-        [
-            [bank_key != query_key for bank_key in bank_keys]
-            for query_key in query_keys
-        ],
-        device=device,
-        dtype=torch.bool,
-    )
-    return mask
-
-
 def move_batch(batch: dict, device: torch.device) -> dict:
     output = {}
     for key, value in batch.items():

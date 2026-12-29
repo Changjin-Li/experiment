@@ -11,7 +11,7 @@ from typing import Optional
 import numpy as np
 
 from memwam.data.clip_index import relative_track
-from memwam.memory3d.geometry import (
+from memwam.memory.static3d.geometry import (
     align_similarity,
     camera_intrinsics,
     camera_poses_from_extrinsic,

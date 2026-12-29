@@ -32,30 +32,31 @@ import numpy as np
 from memwam.data.clip_index import load_index
 from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
-from memwam.memory import MemoryConfig, load_memory
+from memwam.memory.config import MemoryConfig
+from memwam.memory.route.build import load_memory
 from memwam.memory.encoding import encode_clips_batch, fusion_cache_name
-from memwam.memory.segments import extract_visit
+from memwam.memory.route.segments import extract_visit
 from memwam.paths import (
     OUTPUTS_ROOT,
     VGGT_CHECKPOINT,
     VGGT_ROOT,
     clip_index_path,
 )
-from memwam.memory3d.alignment import (
+from memwam.memory.static3d.alignment import (
     resolve_prototype_camera,
     slot_camera_frames,
     visit_camera_frames,
 )
-from memwam.memory3d.fusion import appearance_weights_from_descriptors
-from memwam.memory3d.geometry import camera_intrinsics, map_to_canonical
-from memwam.memory3d.reconstruction import load_vggt_model, reconstruct_visit
-from memwam.memory3d.static_memory import compose_static_memory
-from memwam.memory3d.posterior import compose_static_posterior
-from memwam.memory3d.surfel import (
+from memwam.memory.static3d.fusion import appearance_weights_from_descriptors
+from memwam.memory.static3d.geometry import camera_intrinsics, map_to_canonical
+from memwam.memory.static3d.reconstruction import load_vggt_model, reconstruct_visit
+from memwam.memory.static3d.static_memory import compose_static_memory
+from memwam.memory.static3d.posterior import compose_static_posterior
+from memwam.memory.static3d.surfel import (
     build_segment_surfels,
     fuse_surfels_for_prototype,
 )
-from memwam.memory3d.visibility import build_visibility_consensus
+from memwam.memory.static3d.visibility import build_visibility_consensus
 
 
 def log(message: str) -> None:
@@ -217,7 +218,7 @@ def _ensure_descriptors(
     pool_size: int,
     cache: dict[str, np.ndarray],
 ) -> None:
-    from memwam.memory.appearance import image_descriptor
+    from memwam.memory.route.appearance import image_descriptor
 
     for paths in frame_paths:
         if not paths:

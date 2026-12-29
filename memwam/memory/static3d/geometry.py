@@ -2,7 +2,8 @@
 
 Points in the canonical segment frame use the same axes as a forward-facing ego
 camera: ``(x_right, y_down, z_forward)``.  Global ego-frame points are converted
-to that frame with the same convention as :mod:`memwam.memory.segments`; the
+to that frame with the same convention as
+:mod:`memwam.memory.route.segments`; the
 vertical axis is the camera-frame down coordinate relative to the camera plane.
 """
 

@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Sequence
 import numpy as np
 
-from memwam.memory3d.geometry import (
+from memwam.memory.static3d.geometry import (
     camera_intrinsics,
     local_to_map,
     map_to_local,
 )
-from memwam.memory3d.geometry import posterior_latent_bins
+from memwam.memory.static3d.geometry import posterior_latent_bins
 
 
 def _slot_to_latent_map(

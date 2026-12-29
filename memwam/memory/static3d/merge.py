@@ -13,9 +13,9 @@ import time
 import numpy as np
 
 from memwam.experiments.provenance import save_json
-from memwam.memory import MemoryConfig
+from memwam.memory.config import MemoryConfig
 from memwam.memory.encoding import fusion_cache_name
-from memwam.memory3d.posterior import (
+from memwam.memory.static3d.posterior import (
     derive_variance_from_reliability,
     spectral_precision_summary,
 )

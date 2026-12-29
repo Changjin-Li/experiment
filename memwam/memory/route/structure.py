@@ -1,7 +1,7 @@
 """Multi-visit structural consensus for route memories.
 
 Repeated traversals of the same route segment are already aligned in progress
-by :func:`memwam.memory.segments.extract_visit`, so their encoded latent clips
+by :func:`memwam.memory.route.segments.extract_visit`, so their encoded latent clips
 form repeated observations of the same scene structure.  The fusion extracts
 the reliable shared signal by:
 

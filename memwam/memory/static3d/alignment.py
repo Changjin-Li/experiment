@@ -5,8 +5,8 @@ from __future__ import annotations
 import numpy as np
 
 from memwam.data.clip_index import relative_track
-from memwam.memory.segments import extract_visit
-from memwam.memory3d.geometry import camera_rotation
+from memwam.memory.route.segments import extract_visit
+from memwam.memory.static3d.geometry import camera_rotation
 
 
 def latent_progress_positions(total_frames: int, latent_frames: int) -> list[int]:
