@@ -18,16 +18,16 @@ REPO_ROOT = os.path.dirname(
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from memwam.arch.data import (
+from memwam.data.packed import (
     MemWAMPackedDataset,
     build_bank_mask,
     load_meta,
     move_batch,
     split_records_by_log,
 )
-from memwam.arch.latent_prior import patchify_video_latent
-from memwam.arch.model import MemWAM
-from memwam.arch.objectives import (
+from memwam.model import MemWAM
+from memwam.model.generation.latent_prior import patchify_video_latent
+from memwam.model.objectives import (
     flow_matching_loss,
     gaussian_prior_loss,
     memory_alignment_loss,
@@ -286,7 +286,7 @@ def evaluate(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--config", default="configs/memwam/world_smoke.yaml"
+        "--config", default="configs/memwam/train_world.yaml"
     )
     parser.add_argument("--resume", default="")
     parser.add_argument("--memory_bank", default="")
@@ -298,7 +298,7 @@ def main() -> None:
     train_cfg = dict(config.get("training", {}))
     data_cfg = dict(config.get("data", {}))
     bank_cfg = dict(config.get("memory_bank", {}))
-    output_dir = resolve(train_cfg.get("output_dir", "outputs/memwam_arch/world"))
+    output_dir = resolve(train_cfg.get("output_dir", "outputs/memwam_model/checkpoints"))
     os.makedirs(output_dir, exist_ok=True)
     log_file = resolve(train_cfg.get("log_file", ""))
     summary_file = resolve(train_cfg.get("summary_file", ""))

@@ -252,7 +252,7 @@ def test_structure_visits_and_low_frequency_fusion(tmp_path):
 
 
 def test_action_pose_normalization_roundtrip():
-    from memwam.memflow.action_utils import (
+    from memwam.data.action_utils import (
         denormalize_action_poses,
         normalize_action_poses,
     )

@@ -31,41 +31,30 @@ The current mainline has two branches:
 memwam/
   __init__.py
   paths.py                 # env-overridable path resolution
-  data/                    # NAVSIM dataset interface, clip index and metric cache
+  data/                    # NAVSIM interface, packed MemWAM dataset, clip index, metric cache
   eval/                    # metrics, official PDM pool and video metrics
   experiments/             # YAML config merging and result provenance
   host/                    # frozen SimWAM host wrapper
   memory/                  # layered route-memory construction and causal retrieval
   memory3d/                # VGGT static SSM posterior memory construction
-  memflow/                 # current world-action memory architecture (video/action branches)
-    action_utils.py        # shared action-space normalization, schedules and retiming
-    data.py                # shared joint dataset loaders and packed memmap cache
-    video/                 # static-memory video branch
-      flow_model.py        # MAC-Flow coupled video/action flow prior
-      transformer.py       # dual-stream flow blocks and condition encoder
-      spectral.py          # radial spatial-frequency band utilities
-      spectral_initializer.py # one-step spectral memory initializer
-      objectives.py        # flow matching and spectral initializer losses
-      rollout.py           # frozen SimWAM video/action rollouts
-    action/                # memory-BEV action branch
-      route_bev.py         # dense route-geometry BEV sidecar rasterization
-      himeflow.py          # hierarchical interaction-memory control flow model
-      familiar_dynamic_memory.py # earlier dynamic memory action policy (negative branch)
-      safe_action_policy.py # low-dimensional safety-constrained action residual policy
-      scene_memory.py      # maneuver-aligned scene/trajectory encoder and retrieval
-      memory_dataset.py    # shared scene/trajectory loading and prior assembly
-      mam_flow.py          # memory-initialized maneuver action flow generator
-  # candidate-conditioned BEV risk features are built by scripts/build/build_safe_action_bev_risk.py
+  model/                   # end-to-end MemWAM neural architecture
+    blocks.py              # generic attention, modulation and coupled flow blocks
+    core.py                # top-level MemWAM model
+    objectives.py          # prior, flow, planner, alignment and critic losses
+    scene/                 # raw modality tokenizers and scene Transformer
+    memory/                # static, episodic, prototype memory banks and reader
+    generation/            # latent prior, planner head and world/PDM critic
+    simwam/                # frozen SimWAM adapters and host interface
 scripts/
-  build/                   # clip index, route/3D memory, memflow dataset, route BEV and BEV risk builders
-  train/                   # memflow, safe action policy and legacy dynamic action memory training
-  eval/                    # memflow / safe action policy evaluation, trainval validation and official PDM scoring
+  build/                   # clip index, route/3D memory, VGGT targets, MemWAM bank builders
+  train/                   # MemWAM world/prior and critic training
+  eval/                    # MemWAM evaluation and official PDM scoring
   tools/                   # PDM cache warming and server environment setup
   sync_to_server.ps1       # push code and configs to the AMAX server
   sync_from_server.ps1     # pull code or results from the AMAX server
 configs/
   memory/                  # route-memory, retrieval and 3D posterior memory presets
-  memflow/                 # dataset, spectral/video, action-policy and evaluation presets
+  memwam/                  # MemWAM model, training and evaluation presets
 tests/                     # unit tests
 data/                      # NAVSIM downloader (ops script)
 third_party/               # SimWAM, VGGT and NAVSIM devkit sources
@@ -535,50 +524,45 @@ critic rather than a single fixed threshold. Diagnostic log is kept at
 
 The earlier handcrafted PRISM-Flow/Route/Shield branches were removed from the
 repository because their candidate warps, manual features and threshold rules
-did not follow an end-to-end model design. The new mainline lives under
-`memwam/arch/`:
+did not follow an end-to-end model design. The new mainline mirrors the existing
+`memwam` subsystem layout and lives under role-based packages:
 
-- `scene_encoder.py`: raw modality tokenizers (route BEV, agents, ego/context,
-  frozen SimWAM visual features) and a multi-modal Transformer scene encoder;
-- `memory.py`: static route memory encoder, episodic key/value memory bank,
-  prototype/schema memory, memory reader and memory fusion Transformer;
-- `latent_prior.py`: memory-conditioned video/action latent prior with learned
-  mean/variance heads plus a coupled video-action flow denoiser;
-- `adapters.py`: zero-initialized memory cross-attention adapters and LoRA
-  utilities for frozen SimWAM DiT blocks;
-- `planner.py`: learned multi-modal trajectory query head;
-- `critic.py`: learned world/PDM critic over scene, memory, video and action
-  tokens;
-- `model.py`: top-level `MemWAM` model, latent handoff sampling and trainable
-  stage definitions;
-- `simwam_interface.py`: `SimWAMMemWAM` wrapper providing memory-conditioned
-  initial video/action latents at handoff time and memory hook binding while
-  keeping the released SimWAM host unchanged.
+```text
+memwam/
+  model/                       # end-to-end MemWAM neural architecture
+    blocks.py                  # generic attention, modulation and flow blocks
+    core.py                    # top-level MemWAM model
+    objectives.py              # training losses
+    scene/encoder.py           # raw modality tokenizers + scene Transformer
+    memory/banks.py            # static/episodic/prototype memory banks
+    memory/reader.py           # memory reader + fusion Transformer
+    generation/latent_prior.py # memory-conditioned prior + coupled flow
+    generation/planner.py      # multimodal trajectory query head
+    generation/critic.py       # learned world/PDM critic
+    simwam/adapters.py         # zero-init memory adapters + LoRA
+    simwam/interface.py        # SimWAMMemWAM host interface
+  data/packed.py               # packed video/action dataset + bank masking
+```
 
-Configs are in `configs/memwam/` (`world_smoke.yaml`, `world_trainval.yaml`,
-`critic_smoke.yaml`). Key scripts:
+Configs are in `configs/memwam/` (`train_world.yaml`, `train_critic.yaml`).
+Key scripts:
 
 ```bash
 python scripts/train/train_memwam_world.py \
-  --config configs/memwam/world_smoke.yaml
+  --config configs/memwam/train_world.yaml
 python scripts/build/build_memwam_memory_bank.py \
-  --config configs/memwam/world_smoke.yaml
-python scripts/eval/eval_memwam_world.py \
-  --config configs/memwam/world_smoke.yaml
+  --config configs/memwam/train_world.yaml
+python scripts/eval/eval_memwam.py \
+  --config configs/memwam/train_world.yaml
 python scripts/train/train_memwam_critic.py \
-  --config configs/memwam/critic_smoke.yaml
+  --config configs/memwam/train_critic.yaml
 ```
 
-A smoke training on 48 packed records (36 train / 12 log-disjoint validation)
-validated the full memory-reader/prior/flow/planner path with a 3.69M-parameter
-model and a 32-entry episodic memory bank. After memory-bank fine-tuning the
-smoke validation metrics were prior action ADE `0.1697`, planner ADE `0.1048`,
-sampled action ADE `0.2363` and video latent RMSE `0.6837`. These smoke numbers
-only verify data flow and training stability, not benchmark performance. Logs,
-checkpoint, memory bank and summaries are organized under
-`outputs/memwam_arch/` (`smoke/`, `smoke_critic/`, `eval/`). Full-scale configs
-and the frozen SimWAM adapter interface are ready for the next training stage;
-obsolete handcrafted PRISM code and server artifacts were cleaned.
+Default runtime outputs follow a clean structure under `outputs/memwam_model/`:
+`checkpoints/` for model weights, `memory_bank/` for the episodic bank,
+`logs/` for training and evaluation logs, `summaries/` for JSON summaries, and
+`eval/` for validation traces. The frozen SimWAM adapter interface is wired
+through `SimWAMMemWAM` and `SimWAMMemoryBridge` for the adapter training stage.
 
 ## Official PDMS scoring (legacy evaluation tools)
 

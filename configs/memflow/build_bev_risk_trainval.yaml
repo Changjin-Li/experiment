@@ -1,7 +1,0 @@
-# Candidate-conditioned memory BEV risk features for trainval tokens.
-route_bev: outputs/memflow/route_bev_trainval.npz
-base_npz: outputs/injection/action_refiner/trainval_baseline_norm.npz
-base_key: baseline_norm
-candidate_betas: "0.0,0.15,0.30,0.50"
-out: outputs/memflow/safe_action_policy/bev_risk_trainval.npz
-chunk_size: 2048

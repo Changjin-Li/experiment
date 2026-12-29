@@ -18,15 +18,15 @@ REPO_ROOT = os.path.dirname(
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from memwam.arch.data import (
+from memwam.data.packed import (
     MemWAMPackedDataset,
     build_bank_mask,
     load_meta,
     move_batch,
     split_records_by_log,
 )
-from memwam.arch.model import MemWAM
-from memwam.arch.objectives import critic_loss
+from memwam.model import MemWAM
+from memwam.model.objectives import critic_loss
 
 
 def resolve(value: str) -> str:
@@ -84,7 +84,7 @@ def load_bank(path: str, device: torch.device):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--config", default="configs/memwam/critic_smoke.yaml"
+        "--config", default="configs/memwam/train_critic.yaml"
     )
     parser.add_argument("--world_checkpoint", default="")
     parser.add_argument("--memory_bank", default="")
@@ -171,7 +171,7 @@ def main() -> None:
     )
     action_key = str(data_cfg.get("action_key", "action_prior"))
     output_dir = resolve(
-        train_cfg.get("output_dir", "outputs/memwam_arch/critic")
+        train_cfg.get("output_dir", "outputs/memwam_model/checkpoints")
     )
     os.makedirs(output_dir, exist_ok=True)
     checkpoint_file = resolve(

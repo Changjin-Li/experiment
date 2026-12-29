@@ -18,12 +18,12 @@ REPO_ROOT = os.path.dirname(
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from memwam.arch.data import (
+from memwam.data.packed import (
     MemWAMPackedDataset,
     load_meta,
     split_records_by_log,
 )
-from memwam.arch.model import MemWAM
+from memwam.model import MemWAM
 
 
 def resolve(value: str) -> str:
@@ -44,7 +44,7 @@ def log(message: str, log_file: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--config", default="configs/memwam/world_smoke.yaml"
+        "--config", default="configs/memwam/train_world.yaml"
     )
     parser.add_argument("--checkpoint", default="")
     parser.add_argument("--bank_file", default="")

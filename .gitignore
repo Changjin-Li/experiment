@@ -231,3 +231,6 @@ third_party/
 *.pkl
 *.part
 
+
+# Archived legacy experiment branches
+/archive/
