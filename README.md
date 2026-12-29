@@ -14,11 +14,16 @@ The current mainline has two branches:
   visibility/surfel fusion. A spectral-anchored memory initializer predicts the
   future latent spectral residual relative to the current frame and supplies the
   frozen SimWAM video rollout with a memory-weighted flow initial state.
-- **Action branch (dynamic memory).** The frozen SimWAM action proposal is kept
-  as the base. Dynamic memory from ego motion history and retrieved multimodal
-  behaviour modes enters an action policy with familiarity-calibrated gating and
-  bounded physical residuals. The latest full-navtest evaluation of this branch
-  was negative; details and logs are recorded below.
+- **Action branch (safety-constrained memory BEV policy).** The frozen SimWAM
+  action proposal is kept as the base. Retrieved route memory geometry is
+  rasterized into a dense BEV sidecar, candidate-conditioned BEV risk features
+  and compact scene features enter `SafeActionPolicy`, which predicts PDM
+  utility, safety-risk probability and bounded lateral/heading parameters over
+  low-dimensional physically constrained residuals, and falls back to the base
+  trajectory unless the utility margin, risk cap and kinematic feasibility checks
+  pass. The branch is trained and validated against official cached PDM labels
+  and evaluated on full navtest. The earlier dynamic-memory action policy is
+  kept as a documented negative branch.
 
 ## Repository layout
 
@@ -41,19 +46,20 @@ memwam/
     spectral_initializer.py# one-step spectral memory initializer
     objectives.py          # flow matching and spectral initializer losses
     rollout.py             # frozen SimWAM video/action rollouts
-    familiar_dynamic_memory.py # dynamic memory action policy
+    route_bev.py           # dense route-geometry BEV sidecar rasterization
+    familiar_dynamic_memory.py # earlier dynamic memory action policy (negative branch)
     safe_action_policy.py  # low-dimensional safety-constrained action residual policy
   # candidate-conditioned BEV risk features are built by scripts/build/build_safe_action_bev_risk.py
 scripts/
-  build/                   # clip index, route/3D memory, memflow dataset and action-memory builders
-  train/                   # memflow, dynamic action memory and safe action policy training
-  eval/                    # memflow / action evaluation, trainval validation flow and official PDM scoring
+  build/                   # clip index, route/3D memory, memflow dataset, route BEV and BEV risk builders
+  train/                   # memflow, safe action policy and legacy dynamic action memory training
+  eval/                    # memflow / safe action policy evaluation, trainval validation and official PDM scoring
   tools/                   # PDM cache warming and server environment setup
   sync_to_server.ps1       # push code and configs to the AMAX server
   sync_from_server.ps1     # pull code or results from the AMAX server
 configs/
   memory/                  # route-memory, retrieval and 3D posterior memory presets
-  memflow/                 # dataset, spectral/video, action-memory and evaluation presets
+  memflow/                 # dataset, spectral/video, action-policy and evaluation presets
 tests/                     # unit tests
 data/                      # NAVSIM downloader (ops script)
 third_party/               # SimWAM, VGGT and NAVSIM devkit sources
@@ -100,8 +106,13 @@ export SIMWAM_CACHE_ROOT=/opt/data/private/navsim_workspace/rfwm_cache
     `outputs/injection/targets_trainval`
   - memflow navtest records: `outputs/memflow/navtest_records.json`
   - baseline video/action rows: `outputs/baseline/navtest_{video,action}/rows.jsonl`
-  - precomputed static action-feature caches consumed by the dynamic action
-    memory policy: `outputs/injection/action_refiner/trainval_features.npz`,
+  - route-geometry BEV sidecars for the action branch:
+    `outputs/memflow/route_bev_trainval.npz`,
+    `outputs/memflow/route_bev_navtest.npz`
+  - candidate-conditioned BEV risk features and policy artifacts:
+    `outputs/memflow/safe_action_policy`
+  - precomputed static action-feature caches consumed by the action policy:
+    `outputs/injection/action_refiner/trainval_features.npz`,
     `outputs/evaluation/navtest_action_features.npz`
   - official predictions: `outputs/official_eval/navtest/pred_actions`
 - Formal experiments must use the complete NAVSIM split (full navtest: 12,146
@@ -157,9 +168,11 @@ python scripts/eval/evaluate_memflow.py --config configs/memflow/eval_spectral.y
 The spectral video initializer improves full-navtest video metrics
 (`PSNR +0.0989`, `SSIM +0.00128`, `LPIPS -0.00697` on 12,146 scenes).
 
-## Dynamic memory action policy
+## Earlier dynamic memory action policy (negative branch)
 
-`memwam/memflow/familiar_dynamic_memory.py` keeps the frozen SimWAM action
+This branch was superseded as the mainline action branch by the
+safety-constrained policy below; its implementation and results are kept for
+provenance. `memwam/memflow/familiar_dynamic_memory.py` keeps the frozen SimWAM action
 proposal as its base and predicts bounded physical residuals from dynamic
 memory: ego motion history, a kinematic anchor, retrieved multimodal behaviour
 modes and a familiarity vector/gate. Its data pipeline builds ego-history
@@ -206,6 +219,12 @@ full-navtest evaluation.
 
 ## Safety-constrained low-dimensional action policy
 
+This is the current mainline action branch. `memwam/memflow/route_bev.py`
+rasterizes retrieved route-memory geometry into the 8-channel, 64 m x 64 m BEV
+sidecar (`outputs/memflow/route_bev_{trainval,navtest}.npz`), and
+`scripts/build/build_safe_action_bev_risk.py` samples that BEV along each
+candidate beta trajectory into 40 candidate-conditioned risk features stored in
+`outputs/memflow/safe_action_policy/bev_risk_{trainval,navtest}.npz`.
 `memwam/memflow/safe_action_policy.py` replaces the unconstrained [8, 3]
 residual with a compact action parameterization:
 
@@ -228,6 +247,14 @@ cached beta labels (including a grid search for selection thresholds), while
 base PDM labels.
 
 ```bash
+python scripts/build/build_route_bev.py \
+  --config configs/memflow/build_route_bev_trainval.yaml
+python scripts/build/build_route_bev.py \
+  --config configs/memflow/build_route_bev_navtest.yaml
+python scripts/build/build_safe_action_bev_risk.py \
+  --config configs/memflow/build_bev_risk_trainval.yaml
+python scripts/build/build_safe_action_bev_risk.py \
+  --config configs/memflow/build_bev_risk_navtest.yaml
 python scripts/train/train_safe_action_policy.py \
   --config configs/memflow/train_safe_action_policy.yaml
 python scripts/eval/eval_safe_action_policy_validation.py \
