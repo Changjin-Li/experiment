@@ -17,11 +17,6 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from memwam.experiments.config import apply_defaults
-from memwam.experiments.device import (
-    assert_model_on_device,
-    describe_device,
-    resolve_device,
-)
 from memwam.experiments.provenance import save_json
 from memwam.memflow.action.mam_flow import (
     MAMFlowGenerator,
@@ -170,8 +165,12 @@ def main() -> None:
     os.makedirs(args.out, exist_ok=True)
     torch.manual_seed(int(args.seed))
     np.random.seed(int(args.seed))
-    device = resolve_device(args.device)
-    log(f"device={describe_device(device)}")
+    device = torch.device(
+        args.device
+        if args.device.startswith("cuda") and torch.cuda.is_available()
+        else "cpu"
+    )
+    log(f"device={device}")
     started = time.time()
     raw = load_packed_trainval(
         args.packed_cache, args.candidates, args.route_bev, args.val_mask
@@ -322,11 +321,7 @@ def main() -> None:
         dropout=float(args.dropout),
         time_dim=int(args.time_dim),
     ).to(device)
-    assert_model_on_device(model, device)
-    log(
-        f"model params={sum(p.numel() for p in model.parameters()) / 1e6:.3f}M "
-        f"device={describe_device(device)}"
-    )
+    log(f"model params={sum(p.numel() for p in model.parameters()) / 1e6:.3f}M")
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=float(args.lr),

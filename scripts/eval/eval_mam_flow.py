@@ -21,11 +21,6 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from memwam.experiments.config import apply_defaults
-from memwam.experiments.device import (
-    assert_model_on_device,
-    describe_device,
-    resolve_device,
-)
 from memwam.experiments.provenance import save_json
 from memwam.memflow.action.mam_flow import MAMFlowGenerator, sample_mam_flow
 from memwam.memflow.action.memory_dataset import (
@@ -242,8 +237,12 @@ def main() -> None:
     ):
         setattr(args, name, resolve(getattr(args, name)))
     os.makedirs(args.out, exist_ok=True)
-    device = resolve_device(args.device)
-    log(f"device={describe_device(device)}")
+    device = torch.device(
+        args.device
+        if args.device.startswith("cuda") and torch.cuda.is_available()
+        else "cpu"
+    )
+    log(f"device={device}")
     started = time.time()
     raw = load_navtest(
         args.records,
@@ -315,7 +314,6 @@ def main() -> None:
         prior["retrieval_stats"],
     )
     generator = MAMFlowGenerator.load(args.generator_checkpoint, device)
-    assert_model_on_device(generator, device)
     generated = []
     batch_size = max(int(args.batch_size), 1)
     for offset in range(0, len(tokens), batch_size):

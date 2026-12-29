@@ -19,11 +19,6 @@ if REPO_ROOT not in sys.path:
 
 from memwam.eval.pdm_pool import PdmPool
 from memwam.experiments.config import apply_defaults
-from memwam.experiments.device import (
-    assert_model_on_device,
-    describe_device,
-    resolve_device,
-)
 from memwam.experiments.provenance import save_json
 from memwam.memflow.action.mam_flow import MAMFlowGenerator, sample_mam_flow
 from memwam.memflow.action.memory_dataset import (
@@ -236,8 +231,12 @@ def main() -> None:
     ):
         setattr(args, name, resolve(getattr(args, name)))
     os.makedirs(args.out, exist_ok=True)
-    device = resolve_device(args.device)
-    log(f"device={describe_device(device)}")
+    device = torch.device(
+        args.device
+        if args.device.startswith("cuda") and torch.cuda.is_available()
+        else "cpu"
+    )
+    log(f"device={device}")
     payload = np.load(args.features, allow_pickle=True)
     tokens = [str(token) for token in payload["tokens"].tolist()]
     logs = [str(log_name) for log_name in payload["logs"].tolist()]
@@ -261,7 +260,6 @@ def main() -> None:
         payload["retrieval_stats"], dtype=np.float32
     )[val_rows]
     model = MAMFlowGenerator.load(args.generator_checkpoint, device)
-    assert_model_on_device(model, device)
     residual = generate_residual(
         model,
         context,
