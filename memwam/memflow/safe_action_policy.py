@@ -310,18 +310,20 @@ def _sample_bev_grid(
     c0_flat = c0.reshape(-1)
     r1_flat = r1.reshape(-1)
     c1_flat = c1.reshape(-1)
-    wr_flat = wr.reshape(-1, 1)
-    wc_flat = wc.reshape(-1, 1)
-    sampled = (
-        route_bev[batch_index, :, r0_flat, c0_flat]
-        * (1.0 - wr_flat)
-        * (1.0 - wc_flat)
-        + route_bev[batch_index, :, r0_flat, c1_flat] * (1.0 - wr_flat) * wc_flat
-        + route_bev[batch_index, :, r1_flat, c0_flat] * wr_flat * (1.0 - wc_flat)
-        + route_bev[batch_index, :, r1_flat, c1_flat] * wr_flat * wc_flat
-    )
-    sampled = sampled.reshape(count, points, channels)
-    sampled = np.transpose(sampled, (0, 2, 1))
+    wr_flat = wr.reshape(-1)
+    wc_flat = wc.reshape(-1)
+    sampled = np.zeros((count, points, channels), dtype=np.float32)
+    for channel in range(channels):
+        plane = route_bev[:, channel]
+        values = (
+            plane[batch_index, r0_flat, c0_flat]
+            * (1.0 - wr_flat)
+            * (1.0 - wc_flat)
+            + plane[batch_index, r0_flat, c1_flat] * (1.0 - wr_flat) * wc_flat
+            + plane[batch_index, r1_flat, c0_flat] * wr_flat * (1.0 - wc_flat)
+            + plane[batch_index, r1_flat, c1_flat] * wr_flat * wc_flat
+        )
+        sampled[:, :, channel] = values.reshape(count, points)
     return sampled.reshape((count,) + original_shape[1:] + (channels,))
 
 

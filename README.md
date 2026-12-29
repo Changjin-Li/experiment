@@ -292,30 +292,42 @@ their deltas versus the base candidate). `SafeActionPolicy` encodes these
 features per candidate before its utility and risk heads, so the risk prediction
 is explicitly action- and BEV-conditioned.
 
-Validation with the BEV risk head selected by cached official PDM labels:
+Validation with the BEV risk head (`risk_select_weight=0.01`,
+`select_margin=0.02`, `select_max_risk=0.02`, selected by cached official PDM
+labels): PDMS 0.89311 -> 0.89528, delta `+0.002167` (SE 0.000400), 157 wins /
+0 losses, applied 169 / 1,547, with NC/DAC/TTC degradation all zero. The grid
+without the safety cap reached `+0.01505` (SE 0.001615, 1,042 / 10 wins/losses,
+applied 1,299) on validation but had 6 TTC / 4 DAC / 1 NC degradation cases and
+was not promoted to a full-navtest run.
 
-| Validation setting | PDMS delta (SE) | Wins / losses | Applied | NC / DAC / TTC degrade |
-| --- | ---: | ---: | ---: | ---: |
-| broader (`margin=0.0`, `max_risk=0.02`) | +0.005962 (0.000898) | 428 / 1 | 513 / 1,547 | 0 / 0 / 1 |
-| safer (`margin=0.02`, `max_risk=0.02`) | +0.002202 (0.000401) | 160 / 0 | 173 / 1,547 | 0 / 0 / 0 |
+Full-navtest result for the safety-capped BEV policy (12,146 scenes; 422 / 5,992
+active tokens refined: 421 beta 0.15 and 1 beta 0.30; lateral disabled):
 
-Full-navtest results (12,146 scenes; lateral disabled):
+| Metric (full navtest) | Base | BEV-risk policy | Delta (SE) |
+| --- | ---: | ---: | ---: |
+| PDMS | 0.90048 | 0.90067 | +0.000187 (0.000168) |
+| NC | 0.98567 | 0.98567 | 0.0 |
+| DAC | 0.97884 | 0.97876 | -0.000082 (0.000143) |
+| EP | 0.83918 | 0.84040 | +0.001223 (0.000143) |
+| TTC | 0.95587 | 0.95521 | -0.000659 (0.000233) |
+| DDC | 0.98530 | 0.98530 | 0.0 |
 
-| Setting | Full PDMS delta (SE) | Wins / losses | Applied | NC delta | DAC delta | TTC delta | EP delta |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| broader (`margin=0.0`) | +0.000294 (0.000246) | 727 / 18 | 961 | 0.0 | -0.000412 | -0.000823 | +0.002106 |
-| safer (`margin=0.02`) | +0.000196 (0.000168) | 357 / 10 | 422 | 0.0 | -0.000082 | -0.000659 | +0.001244 |
-
-Relative to the previous scalar-risk policy, BEV-conditioned gating eliminated
-all NC degradations (9 -> 0), reduced DAC degradation (13 -> 2 losses), and
-halved TTC losses (22 -> 8) on the safer setting, while keeping a small positive
-PDMS point estimate. However, TTC still degrades with statistical significance
-and the PDMS gain is not significant, so the result is still considered not
-satisfactory. Limitation: `route_bev` is memory-geometry BEV rather than live
-agent occupancy; cached NAVSIM metric cache covers only 4,975 / 16,050 matched
-trainval tokens, so it could not be used for full-coverage occupancy training.
-Artifacts were cleaned after the experiment; retained logs are listed under
-`outputs/memflow/safe_action_policy/` and the safe-action evaluation directories.
+Paired: 351 wins / 10 losses; applied-subset PDMS `+0.005381` (SE 0.004823),
+EP `+0.035188` (357 wins / 2 losses), TTC `-0.018957`, DAC `-0.00237`.
+Relative to the prior scalar-risk policy, BEV-conditioned gating eliminated
+NC degradation (9 -> 0 losses), nearly eliminated DAC degradation (13 -> 2
+losses), and halved TTC losses (22 -> 8 losses). However TTC still degrades
+significantly and the positive PDMS mean is not statistically significant, so
+the result is still not satisfactory. Key limitation: `route_bev` is a
+memory-geometry BEV rather than live current-agent occupancy; cached NAVSIM
+metric cache covers only 4,975 / 16,050 matched trainval tokens, preventing
+full-coverage occupancy supervision. The next improvement needs causal
+perception/occupancy BEV features for all trainval tokens plus an explicit
+TTC-margin hard-negative loss. Artifacts were cleaned after the experiment;
+logs remain under `outputs/memflow/safe_action_policy/` and the evaluation
+directories (`val_safe_action_policy_bev_safe/eval.log`,
+`navtest_safe_action_policy_bev_safe/eval.log`, `val_safe_action_policy/grid.log`,
+`bev_risk_build.log`).
 
 ## Official PDMS scoring
 
