@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from memwam.injection.adapter import retime_latent
+from memwam.memflow.action_utils import retime_latent
 from memwam.memflow.transformer import (
     ConditionBlock,
     CoupledFlowBlock,

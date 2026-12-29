@@ -131,7 +131,7 @@ def retime_latent_numpy(
     retime,
     retime_frames: int,
 ) -> np.ndarray:
-    """NumPy counterpart of :func:`memwam.injection.adapter.retime_latent`.
+    """NumPy counterpart of :func:`memwam.memflow.action_utils.retime_latent`.
 
     The temporal axis is ``-3`` for both ``[T,h,w]`` and ``[C,T,h,w]`` arrays.
     """

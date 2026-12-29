@@ -1,6 +1,6 @@
 """Slice clips out of the per-log clip index and give them an ego track.
 
-``scripts/build_clip_index.py`` writes one entry per decoded frame of every log;
+``scripts/build/build_clip_index.py`` writes one entry per decoded frame of every log;
 a clip is ``count`` consecutive entries starting at one ``(log, token)`` anchor.
 Keeping that addressing here means dataset tools read an index the same way
 instead of re-deriving the offsets.

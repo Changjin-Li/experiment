@@ -251,34 +251,18 @@ def test_structure_visits_and_low_frequency_fusion(tmp_path):
     assert confidence_noisy.min() < confidence_noisy.max()
 
 
-def test_action_memory_prior_and_normalization_roundtrip():
-    from memwam.injection.action_memory import (
+def test_action_pose_normalization_roundtrip():
+    from memwam.memflow.action_utils import (
         denormalize_action_poses,
-        memory_action_prior,
         normalize_action_poses,
     )
 
-    geometry = {
-        "progress": [0.0, 3.0, 6.0, 9.0],
-        "x_mean": [0.0, 0.0, 0.0, 0.0],
-        "z_mean": [0.0, 3.0, 6.0, 9.0],
-        "yaw_mean": [0.0, 0.0, 0.0, 0.0],
-        "speed_median": [6.0, 6.0, 6.0, 6.0],
-    }
-    entry = {"pose": [0.0, 0.0, 0.0], "ego": [6.0, 0.0, 0.0, 0.0], "cmd": [0, 1, 0, 0]}
-    result = {
-        "geometry": geometry,
-        "canonical_frame": [0.0, 0.0, 0.0],
-        "current_progress": 0.0,
-        "confidence": {"speed_ratio": 1.0},
-    }
-    prior = memory_action_prior(entry, result, horizon=8)
-    assert prior.shape == (8, 3)
-    assert np.isfinite(prior).all()
-    assert np.all(np.diff(prior[:, 0]) > 0.0)
-    normalized = normalize_action_poses(prior)
+    poses = np.asarray(
+        [[0.0, 0.0, 0.0], [3.0, 0.5, 0.05], [6.0, -1.0, 0.1]], dtype=np.float32
+    )
+    normalized = normalize_action_poses(poses)
     restored = denormalize_action_poses(normalized)
-    assert np.allclose(restored, prior, atol=1e-4)
+    assert np.allclose(restored, poses, atol=1e-4)
 
 
 def test_retrieval_abstains_for_unseen_pose(tmp_path):

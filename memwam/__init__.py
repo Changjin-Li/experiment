@@ -1,3 +1,3 @@
-"""Route-memory construction, memory injection, SimWAM evaluation and action RL."""
+"""Route-memory construction, memory-seeded world-action flow and SimWAM evaluation."""
 
 __version__ = "0.1.0"

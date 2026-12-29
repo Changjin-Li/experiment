@@ -13,18 +13,6 @@ from memwam.memory3d.posterior import (
     derive_variance_from_reliability,
     spectral_precision_summary,
 )
-from memwam.memflow.retrieval_posterior import (
-    ACTION_MODE_COUNT,
-    BEHAVIOR_FEATURE_DIM,
-    CANDIDATE_FEATURE_DIM,
-    RETRIEVAL_CANDIDATE_COUNT,
-    STATIC_FEATURE_DIM,
-)
-from memwam.memflow.route_geometry import (
-    ROUTE_BEV_CHANNELS,
-    ROUTE_BEV_HEIGHT,
-    ROUTE_BEV_WIDTH,
-)
 
 
 def _pad_last(array: np.ndarray, size: int) -> np.ndarray:
@@ -81,94 +69,6 @@ def _retime_schedule(values, retime_frames: int) -> np.ndarray:
         padded[raw.size :] = raw[-1]
         return padded
     return raw[:retime_frames]
-
-
-def load_retrieval_sidecar(path: str) -> Dict[str, np.ndarray]:
-    if not path:
-        return {}
-    with np.load(path, allow_pickle=True) as payload:
-        tokens = [str(item) for item in payload["tokens"].tolist()]
-        return {
-            "index": {token: i for i, token in enumerate(tokens)},
-            "action_modes": np.asarray(payload["action_modes"], dtype=np.float32),
-            "action_mode_weights": np.asarray(
-                payload["action_mode_weights"], dtype=np.float32
-            ),
-            "candidate_features": np.asarray(
-                payload["candidate_features"], dtype=np.float32
-            ),
-            "static_features": np.asarray(
-                payload["static_features"], dtype=np.float32
-            ),
-            "behavior_features": np.asarray(
-                payload["behavior_features"], dtype=np.float32
-            ),
-        }
-
-
-def retrieval_fields(
-    sidecar: Dict[str, np.ndarray], token: str
-) -> Dict[str, torch.Tensor]:
-    if not sidecar:
-        return {}
-    index = sidecar["index"].get(str(token))
-    if index is None:
-        return {
-            "action_modes": torch.zeros(ACTION_MODE_COUNT, 8, 3),
-            "action_mode_weights": torch.zeros(ACTION_MODE_COUNT),
-            "candidate_features": torch.zeros(
-                RETRIEVAL_CANDIDATE_COUNT, CANDIDATE_FEATURE_DIM
-            ),
-            "static_features": torch.zeros(STATIC_FEATURE_DIM),
-            "behavior_features": torch.zeros(BEHAVIOR_FEATURE_DIM),
-        }
-    return {
-        "action_modes": torch.from_numpy(
-            np.array(sidecar["action_modes"][index], dtype=np.float32)
-        ),
-        "action_mode_weights": torch.from_numpy(
-            np.array(sidecar["action_mode_weights"][index], dtype=np.float32)
-        ),
-        "candidate_features": torch.from_numpy(
-            np.array(sidecar["candidate_features"][index], dtype=np.float32)
-        ),
-        "static_features": torch.from_numpy(
-            np.array(sidecar["static_features"][index], dtype=np.float32)
-        ),
-        "behavior_features": torch.from_numpy(
-            np.array(sidecar["behavior_features"][index], dtype=np.float32)
-        ),
-    }
-
-
-def load_route_sidecar(path: str) -> Dict[str, np.ndarray]:
-    if not path:
-        return {}
-    with np.load(path, allow_pickle=True) as payload:
-        tokens = [str(item) for item in payload["tokens"].tolist()]
-        return {
-            "index": {token: i for i, token in enumerate(tokens)},
-            "route_bev": np.asarray(payload["route_bev"], dtype=np.float16),
-        }
-
-
-def route_fields(
-    sidecar: Dict[str, np.ndarray], token: str
-) -> Dict[str, torch.Tensor]:
-    if not sidecar:
-        return {}
-    index = sidecar["index"].get(str(token))
-    if index is None:
-        return {
-            "route_bev": torch.zeros(
-                ROUTE_BEV_CHANNELS, ROUTE_BEV_HEIGHT, ROUTE_BEV_WIDTH
-            )
-        }
-    return {
-        "route_bev": torch.from_numpy(
-            np.asarray(sidecar["route_bev"][index], dtype=np.float32)
-        )
-    }
 
 
 def load_clip_posterior(
@@ -298,14 +198,10 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
         context_dim: int = 9,
         proprio_dim: int = 8,
         retime_frames: int = 9,
-        retrieval_sidecar: str = "",
-        route_sidecar: str = "",
         action_prior_sidecar: str = "",
     ) -> None:
         self.records = list(records)
         self.cache_dir = os.path.abspath(cache_dir)
-        self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
-        self.route_sidecar = load_route_sidecar(route_sidecar)
         self.action_prior_sidecar = None
         if action_prior_sidecar:
             payload = np.load(action_prior_sidecar, allow_pickle=True)
@@ -447,10 +343,6 @@ class PackedMemFlowDataset(torch.utils.data.Dataset):
             ),
             "token": str(record.get("token", "")),
             "log": str(record.get("log", "")),
-            **retrieval_fields(
-                self.retrieval_sidecar, str(record.get("token", ""))
-            ),
-            **route_fields(self.route_sidecar, str(record.get("token", ""))),
         }
 
 
@@ -467,8 +359,6 @@ class MemFlowDataset(torch.utils.data.Dataset):
         context_dim: int = 9,
         proprio_dim: int = 8,
         retime_frames: int = 9,
-        retrieval_sidecar: str = "",
-        route_sidecar: str = "",
         action_prior_sidecar: str = "",
     ) -> None:
         self.records = list(records)
@@ -482,8 +372,6 @@ class MemFlowDataset(torch.utils.data.Dataset):
             "proprio_dim": int(proprio_dim),
             "retime_frames": int(retime_frames),
         }
-        self.retrieval_sidecar = load_retrieval_sidecar(retrieval_sidecar)
-        self.route_sidecar = load_route_sidecar(route_sidecar)
         self.action_prior_sidecar = None
         if action_prior_sidecar:
             payload = np.load(action_prior_sidecar, allow_pickle=True)
@@ -508,14 +396,6 @@ class MemFlowDataset(torch.utils.data.Dataset):
     def __getitem__(self, index: int) -> Dict[str, object]:
         record = self.records[index]
         item = load_joint_record(record, **self.kwargs)
-        if self.retrieval_sidecar:
-            item.update(
-                retrieval_fields(
-                    self.retrieval_sidecar, str(record.get("token", ""))
-                )
-            )
-        if self.route_sidecar:
-            item.update(route_fields(self.route_sidecar, str(record.get("token", ""))))
         if self.action_prior_sidecar is not None:
             sidecar_row = self.action_prior_sidecar["index"].get(
                 str(record.get("token", ""))
