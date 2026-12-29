@@ -206,6 +206,12 @@ def main() -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--score_pdm", type=int, default=0)
     parser.add_argument(
+        "--ablation_modes",
+        default="real",
+        help="comma-separated memory branch modes: real, shuffle_all, "
+        "shuffle_prior, zero_tokens, zero_prior, no_memory, no_memory_t0_1",
+    )
+    parser.add_argument(
         "--gate_metric",
         choices=("top1", "weighted", "margin", "top1_minus_dispersion"),
         default="weighted",
@@ -298,88 +304,187 @@ def main() -> None:
     bank_values_np = np.asarray(bank_payload["values"], dtype=np.float32)
     bank_keys = torch.from_numpy(bank_keys_np).to(device)
     bank_values = torch.from_numpy(bank_values_np).to(device)
-    predictions = []
-    priors = []
-    stats_all = []
-    with torch.no_grad():
-        for offset in range(0, len(val_rows), int(args.batch_size)):
-            rows = val_rows[offset : offset + int(args.batch_size)]
-            scene = model.encode_scene(
-                torch.from_numpy(route_bev[rows]).to(device),
-                torch.from_numpy(proprio[rows]).to(device),
-                torch.from_numpy(history[rows]).to(device),
-                torch.from_numpy(agent_features[rows]).to(device),
-                torch.from_numpy(agent_mask[rows]).to(device),
-                torch.from_numpy(
-                    visual_features[rows].astype(np.float32)
-                ).to(device),
-            )
-            base_ctrl = torch.from_numpy(
-                base_control[rows].reshape(len(rows), HORIZON * CONTROL_DIM)
-            ).to(device)
-            retrieval = retrieve_episode_torch(
-                scene["memory_query"],
-                bank_keys,
-                bank_values,
-                top_k=int(args.retrieval_top_k),
-                temperature=float(args.retrieval_temperature),
-            )
-            residuals = []
-            prior_values = []
-            for sample_index in range(max(int(args.samples), 1)):
-                torch.manual_seed(int(args.seed) + 1009 * sample_index)
-                sampled = sample_control_residual(
-                    model,
-                    scene,
-                    retrieval["memory_tokens"],
-                    retrieval["prior_residual"],
-                    base_ctrl,
-                    steps=int(args.sample_steps),
-                    init_t0=float(args.init_t0),
-                    residual_scale=float(args.residual_scale),
-                    noise=torch.randn(
-                        len(rows),
-                        HORIZON,
-                        CONTROL_DIM,
-                        device=device,
-                    ),
-                    mode_noise=torch.randn(
-                        len(rows),
-                        int(model.mode_dim),
-                        device=device,
-                    ),
-                )
-                residuals.append(sampled["residual"])
-            averaged = torch.stack(residuals, dim=0).mean(dim=0)
-            control = base_ctrl.reshape(len(rows), HORIZON, CONTROL_DIM) + averaged
-            predicted = decode_control_torch(control)
-            prior_control = (
-                base_ctrl.reshape(len(rows), HORIZON, CONTROL_DIM)
-                + retrieval["prior_residual"].reshape(
-                    len(rows), HORIZON, CONTROL_DIM
-                )
-            )
-            prior_pose = decode_control_torch(prior_control)
-            predictions.append(predicted.cpu().numpy())
-            priors.append(prior_pose.cpu().numpy())
-            stats_all.append(retrieval["retrieval_stats"].cpu().numpy())
-        del bank_keys, bank_values
-        pred_phys = np.concatenate(predictions, axis=0)
-        prior_phys = np.concatenate(priors, axis=0)
-        retrieval_stats = np.concatenate(stats_all, axis=0)
+    modes = [
+        item.strip()
+        for item in str(args.ablation_modes).split(",")
+        if item.strip()
+    ]
+    if not modes:
+        modes = ["real"]
+    valid_modes = {
+        "real",
+        "shuffle_all",
+        "shuffle_prior",
+        "zero_tokens",
+        "zero_prior",
+        "no_memory",
+        "no_memory_t0_1",
+    }
+    for mode in modes:
+        if mode not in valid_modes:
+            raise ValueError(f"unknown ablation mode: {mode}")
+    target_norm_val = np.asarray(raw["target_norm"], dtype=np.float32)[val_rows]
     target_phys_val = target_phys[val_rows]
     base_phys_val = base_phys[val_rows]
+    all_pred_phys = {}
+    prior_phys = None
+    retrieval_stats = None
+    gate_mask = None
+    base_diagnostics = physical_trajectory_errors(
+        baseline_norm[val_rows], target_norm_val
+    )
+    with torch.no_grad():
+        for mode_index, mode in enumerate(modes):
+            predictions = []
+            priors = []
+            stats_all = []
+            for offset in range(0, len(val_rows), int(args.batch_size)):
+                rows = val_rows[offset : offset + int(args.batch_size)]
+                scene = model.encode_scene(
+                    torch.from_numpy(route_bev[rows]).to(device),
+                    torch.from_numpy(proprio[rows]).to(device),
+                    torch.from_numpy(history[rows]).to(device),
+                    torch.from_numpy(agent_features[rows]).to(device),
+                    torch.from_numpy(agent_mask[rows]).to(device),
+                    torch.from_numpy(
+                        visual_features[rows].astype(np.float32)
+                    ).to(device),
+                )
+                base_ctrl = torch.from_numpy(
+                    base_control[rows].reshape(
+                        len(rows), HORIZON * CONTROL_DIM
+                    )
+                ).to(device)
+                retrieval = retrieve_episode_torch(
+                    scene["memory_query"],
+                    bank_keys,
+                    bank_values,
+                    top_k=int(args.retrieval_top_k),
+                    temperature=float(args.retrieval_temperature),
+                )
+                memory_tokens = retrieval["memory_tokens"].clone()
+                prior_residual = retrieval["prior_residual"].clone()
+                init_t0 = float(args.init_t0)
+                if mode in (
+                    "shuffle_all",
+                    "shuffle_prior",
+                ):
+                    torch.manual_seed(
+                        int(args.seed) + 7919 * mode_index + offset
+                    )
+                    permutation = torch.randperm(
+                        len(rows), device=device
+                    )
+                    if mode == "shuffle_all":
+                        memory_tokens = memory_tokens[permutation]
+                    prior_residual = prior_residual[permutation]
+                elif mode in ("zero_tokens",):
+                    memory_tokens.zero_()
+                elif mode in ("zero_prior",):
+                    prior_residual.zero_()
+                elif mode in ("no_memory", "no_memory_t0_1"):
+                    memory_tokens.zero_()
+                    prior_residual.zero_()
+                    if mode == "no_memory_t0_1":
+                        init_t0 = 1.0
+                residuals = []
+                for sample_index in range(max(int(args.samples), 1)):
+                    torch.manual_seed(
+                        int(args.seed) + 1009 * sample_index
+                    )
+                    sampled = sample_control_residual(
+                        model,
+                        scene,
+                        memory_tokens,
+                        prior_residual,
+                        base_ctrl,
+                        steps=int(args.sample_steps),
+                        init_t0=init_t0,
+                        residual_scale=float(args.residual_scale),
+                        noise=torch.randn(
+                            len(rows),
+                            HORIZON,
+                            CONTROL_DIM,
+                            device=device,
+                        ),
+                        mode_noise=torch.randn(
+                            len(rows),
+                            int(model.mode_dim),
+                            device=device,
+                        ),
+                    )
+                    residuals.append(sampled["residual"])
+                averaged = torch.stack(residuals, dim=0).mean(dim=0)
+                control = (
+                    base_ctrl.reshape(len(rows), HORIZON, CONTROL_DIM)
+                    + averaged
+                )
+                predicted = decode_control_torch(control)
+                prior_control = (
+                    base_ctrl.reshape(len(rows), HORIZON, CONTROL_DIM)
+                    + retrieval["prior_residual"].reshape(
+                        len(rows), HORIZON, CONTROL_DIM
+                    )
+                )
+                prior_pose = decode_control_torch(prior_control)
+                predictions.append(predicted.cpu().numpy())
+                priors.append(prior_pose.cpu().numpy())
+                stats_all.append(
+                    retrieval["retrieval_stats"].cpu().numpy()
+                )
+            pred_phys_mode = np.concatenate(predictions, axis=0)
+            all_pred_phys[mode] = pred_phys_mode
+            if mode == "real" or prior_phys is None:
+                prior_phys = np.concatenate(priors, axis=0)
+                retrieval_stats = np.concatenate(stats_all, axis=0)
+                if mode == "real":
+                    gate = gate_scores(
+                        retrieval_stats, str(args.gate_metric)
+                    )
+                    gate_mask = gate >= float(
+                        np.quantile(gate, 0.9)
+                    )
+        del bank_keys, bank_values
+    main_mode = "real" if "real" in all_pred_phys else modes[0]
+    pred_phys = all_pred_phys[main_mode]
     diagnostics = {
-        "base": physical_trajectory_errors(
-            baseline_norm[val_rows], raw["target_norm"][val_rows]
-        ),
+        "base": base_diagnostics,
         "prior": physical_trajectory_errors(
-            normalize_action_poses(prior_phys), raw["target_norm"][val_rows]
+            normalize_action_poses(prior_phys), target_norm_val
         ),
         "generated": physical_trajectory_errors(
-            normalize_action_poses(pred_phys), raw["target_norm"][val_rows]
+            normalize_action_poses(pred_phys), target_norm_val
         ),
     }
+    ablation = {
+        "base": base_diagnostics,
+        "prior": diagnostics["prior"],
+        "modes": {},
+    }
+    for mode in modes:
+        mode_pred = all_pred_phys[mode]
+        overall = physical_trajectory_errors(
+            normalize_action_poses(mode_pred), target_norm_val
+        )
+        high_conf = (
+            physical_trajectory_errors(
+                normalize_action_poses(mode_pred[gate_mask]),
+                target_norm_val[gate_mask],
+            )
+            if gate_mask is not None and bool(gate_mask.any())
+            else overall
+        )
+        ablation["modes"][mode] = {
+            "overall": overall,
+            "high_conf_top10": high_conf,
+        }
+        delta_overall = mode_pred - base_phys_val
+        log(
+            f"ablation={mode} overall_ade={overall['ade']:.4f} "
+            f"fde={overall['fde']:.4f} "
+            f"top10_ade={high_conf['ade']:.4f} "
+            f"mean_l2_diff_vs_base={float(np.linalg.norm(delta_overall, axis=-1).mean()):.4f}"
+        )
     log(
         f"val tokens={len(val_rows)} base_ade={diagnostics['base']['ade']:.4f} "
         f"prior_ade={diagnostics['prior']['ade']:.4f} "
@@ -387,21 +492,24 @@ def main() -> None:
     )
     summary = {
         "diagnostics": diagnostics,
+        "ablation": ablation,
+        "ablation_modes": modes,
         "init_t0": float(args.init_t0),
         "sample_steps": int(args.sample_steps),
         "samples": int(args.samples),
         "residual_scale": float(args.residual_scale),
     }
-    np.savez(
-        os.path.join(args.out, "validation_predictions.npz"),
-        tokens=np.asarray([tokens[row] for row in val_rows]),
-        logs=np.asarray([logs[row] for row in val_rows]),
-        pred_phys=pred_phys,
-        base_phys=base_phys_val,
-        prior_phys=prior_phys,
-        target_phys=target_phys_val,
-        retrieval_stats=retrieval_stats,
-    )
+    if len(modes) == 1:
+        np.savez(
+            os.path.join(args.out, "validation_predictions.npz"),
+            tokens=np.asarray([tokens[row] for row in val_rows]),
+            logs=np.asarray([logs[row] for row in val_rows]),
+            pred_phys=pred_phys,
+            base_phys=base_phys_val,
+            prior_phys=prior_phys,
+            target_phys=target_phys_val,
+            retrieval_stats=retrieval_stats,
+        )
     if bool(int(args.score_pdm)):
         val_tokens = [tokens[row] for row in val_rows]
         val_logs = [logs[row] for row in val_rows]

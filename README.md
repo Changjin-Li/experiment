@@ -486,6 +486,17 @@ worse than the base trajectory; stronger action-conditioned memory alignment and
 a PDM-aligned memory value objective are needed before this branch is
 competitive on full navtest.
 
+A follow-up memory-branch ablation on the 1,547 validation tokens confirmed
+that the flow currently almost ignores the memory branch: real memory gave ADE
+`0.5184`, shuffled memory `0.5193`, zeroed memory tokens `0.5188`, zeroed prior
+`0.5186`, no memory `0.5190`, and no memory with `init_t0=1.0` `0.5192` (base
+`0.5359`). On the top-10%-retrieval-confidence subset real memory was `0.5327`
+versus no memory `0.5329`. The ADE gain over base therefore comes from the
+scene/agent/base conditioning and kinematic flow rather than from retrieved
+memory, so the memory branch needs explicit supervision/architecture before
+further evaluation. The ablation log is kept at
+`outputs/evaluation/val_himeflow_ablation/eval.log`.
+
 ## Official PDMS scoring
 
 ```bash
