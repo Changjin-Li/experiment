@@ -420,6 +420,12 @@ class MemWAM(nn.Module):
     def trainable_parameters(self, stage: str = "world"):
         if stage == "critic":
             modules = [self.critic]
+        elif stage == "memory":
+            modules = [
+                self.scene_encoder,
+                self.memory_key_encoder,
+                self.memory_value_encoder,
+            ]
         elif stage == "adapter":
             modules = [self.memory_to_simwam, self.memory_bridge]
         elif stage == "all":

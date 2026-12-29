@@ -101,3 +101,19 @@ def test_bank_storage_and_leakage_mask(tmp_path) -> None:
             np.asarray([[np.nan, 0.0]], dtype=np.float32),
             np.zeros((1, 2), dtype=np.float32),
         )
+
+
+def test_masked_alignment_excludes_blocked_negatives() -> None:
+    from memwam.model.objectives import memory_alignment_loss
+
+    keys = torch.tensor(
+        [[1.0, 0.0], [0.0, 1.0], [0.6, 0.8]], dtype=torch.float32
+    )
+    values = torch.tensor(
+        [[1.0, 0.0], [0.0, 1.0], [0.6, 0.8]], dtype=torch.float32
+    )
+    identity_mask = torch.eye(3, dtype=torch.bool)
+    masked_loss = memory_alignment_loss(
+        keys, values, mask=identity_mask
+    )
+    assert float(masked_loss) < 1e-6

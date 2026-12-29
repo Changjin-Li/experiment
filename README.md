@@ -118,6 +118,8 @@ The architecture separates memory construction from model inference:
 
 Configs live in `configs/memwam/`:
 
+- `train_memory.yaml`: memory encoder pretraining (scene/key/value encoders) and
+  train-only episodic bank building;
 - `train_world.yaml`: model/data paths, memory bank settings and training
   hyperparameters for the memory-conditioned prior/flow/planner stage;
 - `train_critic.yaml`: world/PDM critic training on cached official PDM labels.
@@ -126,16 +128,24 @@ Default outputs are organized under `outputs/memwam_model/`:
 
 ```text
 outputs/memwam_model/
-  checkpoints/   # world_best.pt, world_last.pt, critic_best.pt, critic_last.pt
+  checkpoints/   # memory_encoder_best.pt, world_best.pt, critic_best.pt, *_last.pt
   memory_bank/   # memwam_bank.npz
-  logs/          # train_world.log, build_memory_bank.log, eval_world.log
-  summaries/     # JSON summaries for training, bank building and evaluation
+  logs/          # train_memory_encoder.log, build_memory_bank.log, train_world.log, eval_world.log
+  summaries/     # JSON summaries for encoder training, bank building, quality checks and eval
   eval/          # validation trace
 ```
+
+The train-only episodic bank contains 19,762 entries built from 5% held-out-log
+disjoint trainval records. Held-out validation retrieval reaches top-1 action
+ADE 0.038 vs 0.249 random and video latent cosine 0.656 vs 0.476 random.
 
 Training and evaluation commands:
 
 ```bash
+python scripts/train/train_memwam_memory.py \
+  --config configs/memwam/train_memory.yaml
+python scripts/build/build_memwam_memory_bank.py \
+  --config configs/memwam/train_memory.yaml
 python scripts/train/train_memwam_world.py \
   --config configs/memwam/train_world.yaml
 python scripts/build/build_memwam_memory_bank.py \

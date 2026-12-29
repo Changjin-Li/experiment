@@ -208,7 +208,7 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
                 np.asarray(agent_features, dtype=np.float32)
             )
             sample["agent_mask"] = torch.from_numpy(
-                np.asarray(agent_mask, dtype=torch.bool)
+                np.asarray(agent_mask, dtype=np.bool_)
             )
         visual = self.visual_store.get(token)
         if visual is not None:

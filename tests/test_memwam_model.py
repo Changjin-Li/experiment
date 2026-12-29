@@ -135,6 +135,11 @@ def test_memwam_forward_and_losses() -> None:
     )
     assert keys.shape == values.shape == (2, 32)
     assert torch.isfinite(memory_alignment_loss(keys, values))
+    assert torch.isfinite(
+        memory_alignment_loss(
+            keys, values, mask=torch.eye(2, dtype=torch.bool)
+        )
+    )
     sampled = model.sample_latents(
         memory, prior, handoff_time=0.5, steps=2, deterministic=True
     )

@@ -139,11 +139,15 @@ def memory_alignment_loss(
     keys: torch.Tensor,
     values: torch.Tensor,
     temperature: float = 0.1,
+    mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     key_norm = F.normalize(keys, dim=-1)
     value_norm = F.normalize(values, dim=-1)
     logits = value_norm @ key_norm.T / max(float(temperature), 1e-6)
     labels = torch.arange(len(keys), device=keys.device)
+    if mask is not None:
+        valid = mask.to(keys.device).bool()
+        logits = logits.masked_fill(~valid, float("-inf"))
     return 0.5 * (
         F.cross_entropy(logits, labels)
         + F.cross_entropy(logits.T, labels)
