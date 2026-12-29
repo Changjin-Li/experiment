@@ -51,6 +51,9 @@ memwam/
       route_bev.py         # dense route-geometry BEV sidecar rasterization
       familiar_dynamic_memory.py # earlier dynamic memory action policy (negative branch)
       safe_action_policy.py # low-dimensional safety-constrained action residual policy
+      scene_memory.py      # maneuver-aligned scene/trajectory encoder and retrieval
+      memory_dataset.py    # shared scene/trajectory loading and prior assembly
+      mam_flow.py          # memory-initialized maneuver action flow generator
   # candidate-conditioned BEV risk features are built by scripts/build/build_safe_action_bev_risk.py
 scripts/
   build/                   # clip index, route/3D memory, memflow dataset, route BEV and BEV risk builders
@@ -357,6 +360,42 @@ logs remain under `outputs/memflow/safe_action_policy/` and the evaluation
 directories (`val_safe_action_policy_bev_safe/eval.log`,
 `navtest_safe_action_policy_bev_safe/eval.log`, `val_safe_action_policy/grid.log`,
 `bev_risk_build.log`).
+
+## Maneuver-aligned memory (MAM-Flow) - stage 1
+
+The first MAM-Flow stage learns a maneuver-aligned scene/trajectory memory
+encoder before action generation. `memwam/memflow/action/scene_memory.py`
+factorizes the causal scene into maneuver (ego history + command + route BEV),
+route (route BEV CNN) and interaction (retrieval context + history posterior)
+embeddings. Training aligns the maneuver embedding with a human-trajectory
+embedding through symmetric InfoNCE, aligns both embeddings to trajectory-shape
+prototypes with cross-entropy, reconstructs the standardized trajectory and
+regularizes embedding uniformity. `memwam/memflow/action/memory_dataset.py`
+assembles aligned trainval/navtest features and memory priors, while
+`scripts/train/train_maneuver_memory.py` trains the encoder, builds the
+train-only `memory_bank.npz` (scene embeddings and trajectory residuals
+relative to the kinematic anchor) and logs retrieval diagnostics.
+
+```bash
+python scripts/train/train_maneuver_memory.py \
+  --config configs/memflow/train_maneuver_memory.yaml
+```
+
+Stage-1 trainval result (20,798 records, 18,822 train / 1,976 validation,
+40 epochs, 32 trajectory prototypes):
+
+| Metric | Value |
+| --- | ---: |
+| Prototype direction purity (val) | 0.8996 |
+| Top-1 retrieved direction accuracy (val) | 0.9089 |
+| Left / right top-1 direction accuracy | 0.8635 / 0.8434 |
+| Retrieved prior ADE (val) | 0.7560 |
+| Kinematic anchor ADE (val) | 1.9086 |
+
+The retrieved residual prior improves trajectory ADE over the kinematic anchor
+by `1.1526` and preserves behavior-level retrieval across logs. Logs and
+summary are stored locally under `outputs/memflow/maneuver_memory/`; the
+encoder checkpoint and memory bank remain on the server.
 
 ## Official PDMS scoring
 
