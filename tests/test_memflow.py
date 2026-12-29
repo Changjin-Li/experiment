@@ -7,14 +7,14 @@ import pytest
 torch = pytest.importorskip("torch")
 torch.set_num_threads(1)
 
-from memwam.memflow.flow_model import MemoryConditionedFlowPrior
-from memwam.memflow.objectives import (
+from memwam.memflow.video.flow_model import MemoryConditionedFlowPrior
+from memwam.memflow.video.objectives import (
     flow_matching_loss,
     sample_flow_state,
     spectral_initializer_loss,
 )
-from memwam.memflow.spectral import radial_band_masks, split_bands
-from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
+from memwam.memflow.video.spectral import radial_band_masks, split_bands
+from memwam.memflow.video.spectral_initializer import SpectralMemoryInitializer
 
 
 def _model() -> MemoryConditionedFlowPrior:

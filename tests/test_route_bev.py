@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from memwam.memflow.route_bev import (
+from memwam.memflow.action.route_bev import (
     ROUTE_BEV_CHANNELS,
     ROUTE_BEV_HEIGHT,
     ROUTE_BEV_WIDTH,

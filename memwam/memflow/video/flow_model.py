@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from memwam.memflow.action_utils import retime_latent
-from memwam.memflow.transformer import (
+from memwam.memflow.video.transformer import (
     ConditionBlock,
     CoupledFlowBlock,
     TimestepEmbedder,

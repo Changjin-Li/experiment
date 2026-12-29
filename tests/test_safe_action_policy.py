@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from memwam.memflow.safe_action_policy import (
+from memwam.memflow.action.safe_action_policy import (
     BEV_RISK_FEATURE_NAMES,
     KinematicLimits,
     SafeActionPolicy,

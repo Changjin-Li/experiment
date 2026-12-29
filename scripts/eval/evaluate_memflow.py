@@ -33,8 +33,8 @@ from memwam.host import (
 )
 from memwam.memflow.action_utils import denormalize_action_poses
 from memwam.memflow.data import load_clip_posterior
-from memwam.memflow.flow_model import MemoryConditionedFlowPrior
-from memwam.memflow.rollout import (
+from memwam.memflow.video.flow_model import MemoryConditionedFlowPrior
+from memwam.memflow.video.rollout import (
     denoise_video_from_state,
     infer_action_from_state_batch,
 )
@@ -104,7 +104,7 @@ def build_prior(checkpoint_path: str, device: torch.device):
     if model_class == "spectral" and "variance_precision" not in config:
         config["variance_precision"] = False
     if model_class == "spectral":
-        from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
+        from memwam.memflow.video.spectral_initializer import SpectralMemoryInitializer
 
         with torch.device(device):
             model = SpectralMemoryInitializer(**config)

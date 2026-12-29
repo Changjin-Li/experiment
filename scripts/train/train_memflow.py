@@ -27,8 +27,8 @@ from memwam.memflow.data import (
     load_records,
     split_records,
 )
-from memwam.memflow.flow_model import MemoryConditionedFlowPrior
-from memwam.memflow.objectives import (
+from memwam.memflow.video.flow_model import MemoryConditionedFlowPrior
+from memwam.memflow.video.objectives import (
     flow_matching_loss,
     sample_flow_state,
     spectral_initializer_loss,
@@ -303,7 +303,7 @@ def main() -> None:
             f"spectral_band_weights has {len(band_weights)} values for bands={args.bands}"
         )
     if spectral:
-        from memwam.memflow.spectral_initializer import SpectralMemoryInitializer
+        from memwam.memflow.video.spectral_initializer import SpectralMemoryInitializer
 
         with torch.device(device):
             model = SpectralMemoryInitializer(**model_kwargs)

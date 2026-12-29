@@ -17,7 +17,7 @@ if REPO_ROOT not in sys.path:
 
 from memwam.experiments.config import apply_defaults
 from memwam.memflow.action_utils import denormalize_action_poses
-from memwam.memflow.safe_action_policy import (
+from memwam.memflow.action.safe_action_policy import (
     BEV_RISK_FEATURE_NAMES,
     build_bev_risk_features,
 )

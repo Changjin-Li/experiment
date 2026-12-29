@@ -37,18 +37,20 @@ memwam/
   host/                    # frozen SimWAM host wrapper
   memory/                  # layered route-memory construction and causal retrieval
   memory3d/                # VGGT static SSM posterior memory construction
-  memflow/                 # current world-action memory architecture
-    action_utils.py        # action-space normalization, schedules and retiming
-    data.py                # joint dataset loaders and packed memmap cache
-    flow_model.py          # MAC-Flow coupled video/action flow prior
-    transformer.py         # dual-stream flow blocks and condition encoder
-    spectral.py            # radial spatial-frequency band utilities
-    spectral_initializer.py# one-step spectral memory initializer
-    objectives.py          # flow matching and spectral initializer losses
-    rollout.py             # frozen SimWAM video/action rollouts
-    route_bev.py           # dense route-geometry BEV sidecar rasterization
-    familiar_dynamic_memory.py # earlier dynamic memory action policy (negative branch)
-    safe_action_policy.py  # low-dimensional safety-constrained action residual policy
+  memflow/                 # current world-action memory architecture (video/action branches)
+    action_utils.py        # shared action-space normalization, schedules and retiming
+    data.py                # shared joint dataset loaders and packed memmap cache
+    video/                 # static-memory video branch
+      flow_model.py        # MAC-Flow coupled video/action flow prior
+      transformer.py       # dual-stream flow blocks and condition encoder
+      spectral.py          # radial spatial-frequency band utilities
+      spectral_initializer.py # one-step spectral memory initializer
+      objectives.py        # flow matching and spectral initializer losses
+      rollout.py           # frozen SimWAM video/action rollouts
+    action/                # memory-BEV action branch
+      route_bev.py         # dense route-geometry BEV sidecar rasterization
+      familiar_dynamic_memory.py # earlier dynamic memory action policy (negative branch)
+      safe_action_policy.py # low-dimensional safety-constrained action residual policy
   # candidate-conditioned BEV risk features are built by scripts/build/build_safe_action_bev_risk.py
 scripts/
   build/                   # clip index, route/3D memory, memflow dataset, route BEV and BEV risk builders
@@ -172,7 +174,7 @@ The spectral video initializer improves full-navtest video metrics
 
 This branch was superseded as the mainline action branch by the
 safety-constrained policy below; its implementation and results are kept for
-provenance. `memwam/memflow/familiar_dynamic_memory.py` keeps the frozen SimWAM action
+provenance. `memwam/memflow/action/familiar_dynamic_memory.py` keeps the frozen SimWAM action
 proposal as its base and predicts bounded physical residuals from dynamic
 memory: ego motion history, a kinematic anchor, retrieved multimodal behaviour
 modes and a familiarity vector/gate. Its data pipeline builds ego-history
@@ -219,13 +221,13 @@ full-navtest evaluation.
 
 ## Safety-constrained low-dimensional action policy
 
-This is the current mainline action branch. `memwam/memflow/route_bev.py`
+This is the current mainline action branch. `memwam/memflow/action/route_bev.py`
 rasterizes retrieved route-memory geometry into the 8-channel, 64 m x 64 m BEV
 sidecar (`outputs/memflow/route_bev_{trainval,navtest}.npz`), and
 `scripts/build/build_safe_action_bev_risk.py` samples that BEV along each
 candidate beta trajectory into 40 candidate-conditioned risk features stored in
 `outputs/memflow/safe_action_policy/bev_risk_{trainval,navtest}.npz`.
-`memwam/memflow/safe_action_policy.py` replaces the unconstrained [8, 3]
+`memwam/memflow/action/safe_action_policy.py` replaces the unconstrained [8, 3]
 residual with a compact action parameterization:
 
 - longitudinal branch: one scalar terminal-velocity extension `beta` selected

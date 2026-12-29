@@ -23,7 +23,7 @@ if REPO_ROOT not in sys.path:
 from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
 from memwam.memflow.action_utils import normalize_action_poses
-from memwam.memflow.safe_action_policy import (
+from memwam.memflow.action.safe_action_policy import (
     KinematicLimits,
     SafeActionPolicy,
     apply_safe_action,

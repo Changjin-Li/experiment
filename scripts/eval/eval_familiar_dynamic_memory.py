@@ -23,7 +23,9 @@ if REPO_ROOT not in sys.path:
 from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
 from memwam.memflow.action_utils import normalize_action_poses
-from memwam.memflow.familiar_dynamic_memory import FamiliarDynamicMemoryPolicy
+from memwam.memflow.action.familiar_dynamic_memory import (
+    FamiliarDynamicMemoryPolicy,
+)
 
 ACTION_KEYS = ("pdms", "nc", "dac", "ep", "ttc", "comfort", "ddc")
 

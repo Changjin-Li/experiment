@@ -47,7 +47,7 @@ def spectral_initializer_loss(
     action_weight: float = 1.0,
 ) -> dict[str, torch.Tensor]:
     """Spectral future-frame loss for the clean-latent memory initializer."""
-    from memwam.memflow.spectral import split_bands
+    from memwam.memflow.video.spectral import split_bands
 
     target = video_target.float()
     current = current_latent.float()

@@ -1,24 +1,26 @@
 """MAC-Flow: memory-anchored coupled video-action flow prior."""
 
-from memwam.memflow.flow_model import MemoryConditionedFlowPrior
-from memwam.memflow.objectives import flow_matching_loss
-from memwam.memflow.route_bev import (
+from memwam.memflow.action import (
+    BEV_RISK_FEATURE_NAMES,
+    KinematicLimits,
     ROUTE_BEV_CHANNELS,
     ROUTE_BEV_HEIGHT,
     ROUTE_BEV_WIDTH,
-    route_bev_grid,
-)
-from memwam.memflow.safe_action_policy import (
-    BEV_RISK_FEATURE_NAMES,
-    KinematicLimits,
     SafeActionPolicy,
     apply_safe_action,
     build_bev_risk_features,
     build_policy_features,
     build_policy_targets,
     kinematic_feasibility,
+    route_bev_grid,
     safe_action_policy_loss,
     select_beta_indices,
+)
+from memwam.memflow.video import (
+    MemoryConditionedFlowPrior,
+    SpectralMemoryInitializer,
+    flow_matching_loss,
+    spectral_initializer_loss,
 )
 
 __all__ = [
@@ -29,6 +31,7 @@ __all__ = [
     "ROUTE_BEV_HEIGHT",
     "ROUTE_BEV_WIDTH",
     "SafeActionPolicy",
+    "SpectralMemoryInitializer",
     "apply_safe_action",
     "build_bev_risk_features",
     "build_policy_features",
@@ -38,4 +41,5 @@ __all__ = [
     "route_bev_grid",
     "safe_action_policy_loss",
     "select_beta_indices",
+    "spectral_initializer_loss",
 ]

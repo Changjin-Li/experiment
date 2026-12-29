@@ -19,7 +19,7 @@ if REPO_ROOT not in sys.path:
 from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
 from memwam.memflow.data import load_packed_records
-from memwam.memflow.familiar_dynamic_memory import (
+from memwam.memflow.action.familiar_dynamic_memory import (
     FamiliarDynamicMemoryPolicy,
     familiar_dynamic_memory_loss,
 )

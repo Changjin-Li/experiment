@@ -7,7 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from memwam.memflow.familiar_dynamic_memory import (
+from memwam.memflow.action.familiar_dynamic_memory import (
     FamiliarDynamicMemoryPolicy,
     familiar_dynamic_memory_loss,
 )

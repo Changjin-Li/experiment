@@ -20,7 +20,7 @@ from memwam.experiments.config import apply_defaults
 from memwam.experiments.provenance import save_json
 from memwam.memflow.action_utils import denormalize_action_poses
 from memwam.memflow.data import load_packed_records
-from memwam.memflow.safe_action_policy import (
+from memwam.memflow.action.safe_action_policy import (
     SafeActionPolicy,
     build_policy_features,
     build_policy_targets,

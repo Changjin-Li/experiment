@@ -8,8 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from memwam.memflow.flow_model import MemoryConditionedFlowPrior
-from memwam.memflow.spectral import (
+from memwam.memflow.video.flow_model import MemoryConditionedFlowPrior
+from memwam.memflow.video.spectral import (
     combine_bands,
     radial_band_masks,
     split_bands,
