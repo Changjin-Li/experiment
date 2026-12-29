@@ -497,6 +497,27 @@ memory, so the memory branch needs explicit supervision/architecture before
 further evaluation. The ablation log is kept at
 `outputs/evaluation/val_himeflow_ablation/eval.log`.
 
+The memory branch was then redesigned with speed-ratio/yaw-rate motion
+primitives, a transformer memory value decoder, action-conditioned retrieval
+supervision and a counterfactual usage loss that compares flow predictions with
+real versus zero memory. On the validation ablation the memory prior ADE
+improved from `0.5634` to `0.5107`, and the generated ADE became sensitive to
+memory: real memory `0.5198`, shuffled memory `0.5379`, no memory `0.5311`
+(base `0.5359`), with the memory-usage gap increasing from `0.0009` to
+`0.0181` ADE. The updated ablation log is kept at
+`outputs/evaluation/val_himeflow_memv2/`.
+
+With the redesigned memory value decoder, official trainval validation PDM
+selection applied 232/1,547 tokens with PDMS delta `+0.00112` (SE `0.000289`,
+181 wins / 3 losses, no NC/DAC/TTC degradation). Full navtest evaluation with
+the selected threshold applied 165/5,992 active tokens and gave full-split
+PDMS `0.90049` versus base `0.90048`, delta `+0.000010` (SE `0.000110`). This
+confirms that the memory branch is now genuinely used and improves validation,
+but the small deployment subset and limited transfer still prevent a
+statistically meaningful full-navtest gain. Logs are kept at
+`outputs/evaluation/val_himeflow_memv2_pdm/eval.log` and
+`outputs/evaluation/navtest_himeflow_memv2/eval.log`.
+
 ## Official PDMS scoring
 
 ```bash

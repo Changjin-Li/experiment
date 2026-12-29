@@ -27,6 +27,7 @@ from memwam.memflow.action.himeflow import (
     FUTURE_AGENT_FEATURE_DIM,
     HiMeFlow,
     decode_control_torch,
+    encode_motion_values_numpy,
     future_margin_torch,
     inverse_control_numpy,
     retrieve_episode_torch,
@@ -85,6 +86,9 @@ def flow_step_losses(
     memory_dropout: float = 0.1,
     physical_weight: float = 0.5,
     risk_weight: float = 0.05,
+    memory_value_weight: float = 0.5,
+    usage_weight: float = 0.5,
+    usage_margin: float = 0.01,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     batch = int(target_residual.shape[0])
     device = target_residual.device
@@ -136,13 +140,41 @@ def flow_step_losses(
     physical_loss = F.smooth_l1_loss(
         decoded_x0, target_pose, beta=0.5
     )
+    usage_loss = decoded_x0.new_zeros(())
+    if float(usage_weight) > 0.0:
+        zero_memory = torch.zeros_like(memory_input)
+        velocity_zero = model.fine_flow(
+            state_f,
+            time_f,
+            scene_output["tokens"],
+            zero_memory,
+            mode_pred.detach(),
+        )
+        residual_zero = (
+            state_f - time_f[:, None, None] * velocity_zero
+        )
+        control_zero = (
+            base_control.reshape(batch, HORIZON, CONTROL_DIM)
+            + residual_zero
+        )
+        decoded_zero = decode_control_torch(control_zero)
+        err_real = F.smooth_l1_loss(
+            decoded_x0, target_pose, reduction="none"
+        ).mean(dim=(1, 2))
+        err_zero = F.smooth_l1_loss(
+            decoded_zero.detach(), target_pose, reduction="none"
+        ).mean(dim=(1, 2))
+        usage_loss = F.relu(
+            float(usage_margin) + err_zero.detach() - err_real
+        ).mean()
     risk = future_margin_torch(
         decoded_x0, future_agents, future_mask
     )
     total = (
         coarse_loss
         + fine_loss
-        + 0.1 * prior_loss
+        + float(memory_value_weight) * prior_loss
+        + float(usage_weight) * usage_loss
         + float(physical_weight) * physical_loss
         + float(risk_weight) * risk["risk_loss"]
     )
@@ -152,6 +184,7 @@ def flow_step_losses(
         "fine_loss": float(fine_loss.detach()),
         "physical_loss": float(physical_loss.detach()),
         "prior_loss": float(prior_loss.detach()),
+        "usage_loss": float(usage_loss.detach()),
         "risk_loss": float(risk["risk_loss"].detach()),
         "soft_min_clearance": float(
             risk["soft_min_clearance"].mean().detach()
@@ -211,6 +244,11 @@ def main() -> None:
     parser.add_argument("--align_weight", type=float, default=0.1)
     parser.add_argument("--physical_weight", type=float, default=0.5)
     parser.add_argument("--risk_weight", type=float, default=0.05)
+    parser.add_argument("--memory_value_weight", type=float, default=0.5)
+    parser.add_argument("--retrieval_weight", type=float, default=0.5)
+    parser.add_argument("--usage_weight", type=float, default=0.5)
+    parser.add_argument("--usage_margin", type=float, default=0.01)
+    parser.add_argument("--retrieval_loss_tau", type=float, default=0.05)
     parser.add_argument("--memory_dropout", type=float, default=0.1)
     parser.add_argument("--init_t0", type=float, default=0.5)
     parser.add_argument("--sample_steps", type=int, default=4)
@@ -321,6 +359,13 @@ def main() -> None:
     ).astype(np.float32)
     proprio = np.asarray(raw["proprio"], dtype=np.float32)
     history = np.asarray(raw["history"], dtype=np.float32)
+    initial_speed = np.maximum(
+        np.linalg.norm(proprio[:, :2], axis=1), 2.0
+    ).astype(np.float32)
+    motion_values = encode_motion_values_numpy(
+        target_control, initial_speed
+    )
+    motion_flat = motion_values.reshape(len(tokens), -1)
 
     model = HiMeFlow(
         d_model=int(args.d_model),
@@ -391,8 +436,13 @@ def main() -> None:
                 .to(device)
             )
             keys_now = scene_output["memory_query"].detach()
-            values_now = residual_target.detach().reshape(len(rows), -1)
+            values_now = torch.from_numpy(
+                motion_flat[rows]
+            ).to(device).detach()
             logs_now = torch.from_numpy(log_ids[rows]).to(device)
+            initial_speed_batch = torch.from_numpy(
+                initial_speed[rows]
+            ).to(device)
             bank_keys = torch.cat([queue_keys, keys_now], dim=0)
             bank_values = torch.cat([queue_values, values_now], dim=0)
             bank_logs = torch.cat([queue_logs, logs_now], dim=0)
@@ -400,15 +450,34 @@ def main() -> None:
                 scene_output["memory_query"],
                 bank_keys,
                 bank_values,
+                base_control=base_ctrl,
+                initial_speed=initial_speed_batch,
                 top_k=int(args.retrieval_top_k),
                 temperature=float(args.retrieval_temperature),
                 query_log_ids=logs_now,
                 bank_log_ids=bank_logs,
             )
             memory_tokens = retrieval["memory_tokens"]
-            prior_residual = retrieval["prior_residual"].reshape(
-                len(rows), HORIZON, CONTROL_DIM
+            prior_residual = model.memory_prior(memory_tokens)
+            retrieved_motion = retrieval["retrieved_values"]
+            target_motion = torch.from_numpy(
+                motion_flat[rows]
+            ).to(device)
+            retrieval_distance = F.smooth_l1_loss(
+                retrieved_motion,
+                target_motion[:, None, :].expand_as(retrieved_motion),
+                reduction="none",
+                beta=0.05,
+            ).mean(dim=-1)
+            target_prob = torch.softmax(
+                -retrieval_distance
+                / max(float(args.retrieval_loss_tau), 1e-6),
+                dim=1,
             )
+            retrieval_loss = -(
+                target_prob
+                * torch.log(retrieval["weights"].clamp_min(1e-8))
+            ).sum(dim=1).mean()
             loss, metrics = flow_step_losses(
                 model,
                 scene_output,
@@ -422,6 +491,9 @@ def main() -> None:
                 memory_dropout=float(args.memory_dropout),
                 physical_weight=float(args.physical_weight),
                 risk_weight=float(args.risk_weight),
+                memory_value_weight=float(args.memory_value_weight),
+                usage_weight=float(args.usage_weight),
+                usage_margin=float(args.usage_margin),
             )
             vq_loss = scene_output["vq_loss"]
             mode_target = model.encode_mode(residual_target).detach()
@@ -434,6 +506,7 @@ def main() -> None:
                 loss
                 + float(args.vq_weight) * vq_loss
                 + float(args.align_weight) * align_loss
+                + float(args.retrieval_weight) * retrieval_loss
             )
             optimizer.zero_grad(set_to_none=True)
             total.backward()
@@ -443,6 +516,7 @@ def main() -> None:
             optimizer.step()
             metrics["vq_loss"] = float(vq_loss.detach())
             metrics["align_loss"] = float(align_loss.detach())
+            metrics["retrieval_loss"] = float(retrieval_loss.detach())
             metrics["total_loss"] = float(total.detach())
             for key, value in metrics.items():
                 running[key] = running.get(key, 0.0) + float(value)
@@ -462,6 +536,9 @@ def main() -> None:
                     f"loss={running['total_loss'] / batches:.4f} "
                     f"coarse={running['coarse_loss'] / batches:.4f} "
                     f"fine={running['fine_loss'] / batches:.4f} "
+                    f"usage={running['usage_loss'] / batches:.4f} "
+                    f"prior={running['prior_loss'] / batches:.4f} "
+                    f"retrieval={running['retrieval_loss'] / batches:.4f} "
                     f"risk={running['risk_loss'] / batches:.4f} "
                     f"vq={running['vq_loss'] / batches:.4f}"
                 )
@@ -501,7 +578,7 @@ def main() -> None:
                 )
                 bank_keys = bank_scene["memory_query"]
                 bank_values = torch.from_numpy(
-                    target_residual[bank_rows].reshape(len(bank_rows), -1)
+                    motion_flat[bank_rows]
                 ).to(device)
                 val_rows = usable_rows[val_positions]
                 val_scene = model.encode_scene(
@@ -517,26 +594,37 @@ def main() -> None:
                 val_base = torch.from_numpy(
                     base_control[val_rows].reshape(len(val_rows), -1)
                 ).to(device)
+                val_speed = torch.from_numpy(
+                    initial_speed[val_rows]
+                ).to(device)
                 val_retrieval = retrieve_episode_torch(
                     val_scene["memory_query"],
                     bank_keys,
                     bank_values,
+                    base_control=val_base,
+                    initial_speed=val_speed,
                     top_k=int(args.retrieval_top_k),
                     temperature=float(args.retrieval_temperature),
+                )
+                val_memory_prior = model.memory_prior(
+                    val_retrieval["memory_tokens"]
                 )
                 torch.manual_seed(int(args.seed))
                 sampled = sample_control_residual(
                     model,
                     val_scene,
                     val_retrieval["memory_tokens"],
-                    val_retrieval["prior_residual"],
+                    val_memory_prior,
                     val_base,
                     steps=int(args.sample_steps),
                     init_t0=float(args.init_t0),
                     residual_scale=float(args.residual_scale),
-                    noise=torch.randn_like(
-                        val_retrieval["prior_residual"]
-                    ).reshape(len(val_rows), HORIZON, CONTROL_DIM),
+                    noise=torch.randn(
+                        len(val_rows),
+                        HORIZON,
+                        CONTROL_DIM,
+                        device=device,
+                    ),
                     mode_noise=torch.randn(
                         len(val_rows),
                         int(args.mode_dim),
@@ -555,7 +643,7 @@ def main() -> None:
                 prior_norm = normalize_action_poses(
                     decode_control_torch(
                         val_base.reshape(len(val_rows), HORIZON, CONTROL_DIM)
-                        + val_retrieval["prior_residual"].reshape(
+                        + val_memory_prior.reshape(
                             len(val_rows), HORIZON, CONTROL_DIM
                         )
                     ).cpu().numpy()
@@ -619,9 +707,7 @@ def main() -> None:
         tokens=np.asarray([tokens[row] for row in bank_rows]),
         logs=np.asarray([logs[row] for row in bank_rows]),
         keys=bank_keys,
-        values=target_residual[bank_rows].reshape(len(bank_rows), -1).astype(
-            np.float32
-        ),
+        values=motion_flat[bank_rows].astype(np.float32),
     )
     summary = {
         "usable_rows": int(len(usable_rows)),

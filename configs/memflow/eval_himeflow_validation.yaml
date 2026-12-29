@@ -10,10 +10,10 @@ pdm_labels: outputs/memflow/pdm_labels_trainval_v3.npz
 visual_features: outputs/injection/action_refiner/trainval_features.npz
 agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
 out: outputs/evaluation/val_himeflow
-init_t0: 0.5
+init_t0: 0.1
 sample_steps: 4
 samples: 8
-residual_scale: 0.6
+residual_scale: 1.0
 retrieval_top_k: 8
 retrieval_temperature: 0.1
 seed: 0

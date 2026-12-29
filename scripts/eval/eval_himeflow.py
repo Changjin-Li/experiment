@@ -227,6 +227,9 @@ def main() -> None:
     route_bev = np.asarray(raw["route_bev"], dtype=np.float32)
     proprio = np.asarray(raw["proprio"], dtype=np.float32)
     history = np.asarray(raw["history"], dtype=np.float32)
+    initial_speed = np.maximum(
+        np.linalg.norm(proprio[:, :2], axis=1), 2.0
+    ).astype(np.float32)
     visual_payload = np.load(args.visual_features, allow_pickle=True)
     visual_tokens = [
         str(token) for token in visual_payload["tokens"].tolist()
@@ -276,21 +279,28 @@ def main() -> None:
             base_ctrl = torch.from_numpy(
                 base_control[rows].reshape(len(rows), HORIZON * CONTROL_DIM)
             ).to(device)
+            initial_speed_batch = torch.from_numpy(
+                initial_speed[rows]
+            ).to(device)
             retrieval = retrieve_episode_torch(
                 scene["memory_query"],
                 bank_keys,
                 bank_values,
+                base_control=base_ctrl,
+                initial_speed=initial_speed_batch,
                 top_k=int(args.retrieval_top_k),
                 temperature=float(args.retrieval_temperature),
             )
+            memory_tokens = retrieval["memory_tokens"]
+            memory_prior = model.memory_prior(memory_tokens)
             residuals = []
             for sample_index in range(max(int(args.samples), 1)):
                 torch.manual_seed(int(args.seed) + 1009 * sample_index)
                 sampled = sample_control_residual(
                     model,
                     scene,
-                    retrieval["memory_tokens"],
-                    retrieval["prior_residual"],
+                    memory_tokens,
+                    memory_prior,
                     base_ctrl,
                     steps=int(args.sample_steps),
                     init_t0=float(args.init_t0),

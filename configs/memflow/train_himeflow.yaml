@@ -29,7 +29,12 @@ vq_weight: 0.1
 align_weight: 0.1
 physical_weight: 0.5
 risk_weight: 0.05
-memory_dropout: 0.1
+memory_value_weight: 0.5
+retrieval_weight: 0.05
+usage_weight: 0.5
+usage_margin: 0.01
+retrieval_loss_tau: 0.05
+memory_dropout: 0.05
 init_t0: 0.5
 sample_steps: 4
 residual_scale: 0.6

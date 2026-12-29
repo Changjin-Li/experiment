@@ -257,6 +257,9 @@ def main() -> None:
     route_bev = np.asarray(raw["route_bev"], dtype=np.float32)
     proprio = np.asarray(raw["proprio"], dtype=np.float32)
     history = np.asarray(raw["history"], dtype=np.float32)
+    initial_speed = np.maximum(
+        np.linalg.norm(proprio[:, :2], axis=1), 2.0
+    ).astype(np.float32)
     visual_payload = np.load(args.visual_features, allow_pickle=True)
     visual_tokens = [
         str(token) for token in visual_payload["tokens"].tolist()
@@ -355,20 +358,23 @@ def main() -> None:
                         len(rows), HORIZON * CONTROL_DIM
                     )
                 ).to(device)
+                initial_speed_batch = torch.from_numpy(
+                    initial_speed[rows]
+                ).to(device)
                 retrieval = retrieve_episode_torch(
                     scene["memory_query"],
                     bank_keys,
                     bank_values,
+                    base_control=base_ctrl,
+                    initial_speed=initial_speed_batch,
                     top_k=int(args.retrieval_top_k),
                     temperature=float(args.retrieval_temperature),
                 )
                 memory_tokens = retrieval["memory_tokens"].clone()
-                prior_residual = retrieval["prior_residual"].clone()
+                memory_prior = model.memory_prior(memory_tokens)
+                diagnostic_prior = memory_prior.clone()
                 init_t0 = float(args.init_t0)
-                if mode in (
-                    "shuffle_all",
-                    "shuffle_prior",
-                ):
+                if mode in ("shuffle_all", "shuffle_prior"):
                     torch.manual_seed(
                         int(args.seed) + 7919 * mode_index + offset
                     )
@@ -377,14 +383,18 @@ def main() -> None:
                     )
                     if mode == "shuffle_all":
                         memory_tokens = memory_tokens[permutation]
-                    prior_residual = prior_residual[permutation]
-                elif mode in ("zero_tokens",):
+                        memory_prior = model.memory_prior(
+                            memory_tokens
+                        )
+                    else:
+                        memory_prior = memory_prior[permutation]
+                elif mode == "zero_tokens":
                     memory_tokens.zero_()
-                elif mode in ("zero_prior",):
-                    prior_residual.zero_()
+                elif mode == "zero_prior":
+                    memory_prior.zero_()
                 elif mode in ("no_memory", "no_memory_t0_1"):
                     memory_tokens.zero_()
-                    prior_residual.zero_()
+                    memory_prior.zero_()
                     if mode == "no_memory_t0_1":
                         init_t0 = 1.0
                 residuals = []
@@ -396,7 +406,7 @@ def main() -> None:
                         model,
                         scene,
                         memory_tokens,
-                        prior_residual,
+                        memory_prior,
                         base_ctrl,
                         steps=int(args.sample_steps),
                         init_t0=init_t0,
@@ -422,7 +432,7 @@ def main() -> None:
                 predicted = decode_control_torch(control)
                 prior_control = (
                     base_ctrl.reshape(len(rows), HORIZON, CONTROL_DIM)
-                    + retrieval["prior_residual"].reshape(
+                    + diagnostic_prior.reshape(
                         len(rows), HORIZON, CONTROL_DIM
                     )
                 )

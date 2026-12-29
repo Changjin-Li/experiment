@@ -24,9 +24,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from memwam.memflow.action_utils import (
-    denormalize_action_poses,
-)
+
 
 AGENT_COUNT = 8
 AGENT_FEATURE_DIM = 11
@@ -63,6 +61,34 @@ def inverse_control_numpy(
         prev_xy = xy[..., index, :]
         prev_yaw = yaw[..., index]
     return controls.astype(np.float32)
+
+
+def encode_motion_values_numpy(
+    control: np.ndarray, initial_speed: np.ndarray
+) -> np.ndarray:
+    """Encode normalized controls as speed-ratio and yaw-rate primitives."""
+    control = np.asarray(control, dtype=np.float32)
+    speed = control[..., 0] * CONTROL_SPEED_SCALE
+    denominator = np.maximum(
+        np.asarray(initial_speed, dtype=np.float32), 2.0
+    )
+    ratio = np.clip(
+        speed / denominator[..., None], 0.0, 3.0
+    )
+    yaw = control[..., 1]
+    return np.stack([ratio, yaw], axis=-1).astype(np.float32)
+
+
+def decode_motion_values_torch(
+    values: torch.Tensor, initial_speed: torch.Tensor
+) -> torch.Tensor:
+    """Adapt stored motion primitives to the query initial speed."""
+    denominator = initial_speed.clamp_min(2.0)
+    while denominator.dim() < values.dim() - 1:
+        denominator = denominator.unsqueeze(1)
+    speed = values[..., 0] * denominator / CONTROL_SPEED_SCALE
+    yaw = values[..., 1]
+    return torch.stack([speed, yaw], dim=-1)
 
 
 def decode_control_torch(
@@ -513,6 +539,71 @@ class MemoryQueryEncoder(nn.Module):
         )
 
 
+class MemoryValueDecoder(nn.Module):
+    """Decode retrieved multi-modal memory tokens into a control residual."""
+
+    def __init__(
+        self,
+        memory_dim: int = 18,
+        hidden_dim: int = 128,
+        heads: int = 4,
+        layers: int = 2,
+        horizon: int = HORIZON,
+        control_dim: int = CONTROL_DIM,
+        dropout: float = 0.05,
+    ) -> None:
+        super().__init__()
+        self.memory_dim = int(memory_dim)
+        self.hidden_dim = int(hidden_dim)
+        self.heads = int(heads)
+        self.layers = int(layers)
+        self.horizon = int(horizon)
+        self.control_dim = int(control_dim)
+        self.token_in = nn.Linear(self.memory_dim, self.hidden_dim)
+        self.cls_token = nn.Parameter(
+            torch.randn(1, 1, self.hidden_dim) * 0.02
+        )
+        layer = nn.TransformerEncoderLayer(
+            d_model=self.hidden_dim,
+            nhead=self.heads,
+            dim_feedforward=2 * self.hidden_dim,
+            dropout=dropout,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
+        )
+        self.encoder = nn.TransformerEncoder(
+            layer, num_layers=self.layers, enable_nested_tensor=False
+        )
+        self.norm = nn.LayerNorm(self.hidden_dim)
+        self.out = nn.Linear(
+            self.hidden_dim, self.horizon * self.control_dim
+        )
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, memory_tokens: torch.Tensor) -> torch.Tensor:
+        batch = int(memory_tokens.shape[0])
+        tokens = self.token_in(memory_tokens)
+        cls = self.cls_token.expand(batch, -1, -1)
+        hidden = self.encoder(torch.cat([cls, tokens], dim=1))
+        hidden = self.norm(hidden[:, 0])
+        return self.out(hidden).reshape(
+            batch, self.horizon, self.control_dim
+        )
+
+    def config_dict(self) -> dict:
+        return {
+            "memory_dim": self.memory_dim,
+            "hidden_dim": self.hidden_dim,
+            "heads": self.heads,
+            "layers": self.layers,
+            "horizon": self.horizon,
+            "control_dim": self.control_dim,
+            "dropout": 0.05,
+        }
+
+
 class CoarseModeFlow(nn.Module):
     """Flow over a coarse maneuver latent."""
 
@@ -624,7 +715,6 @@ class FineControlFlow(nn.Module):
         memory_tokens: torch.Tensor,
         mode_latent: torch.Tensor,
     ) -> torch.Tensor:
-        batch = int(control_state.shape[0])
         time_features = sinusoidal_time_embedding(
             timesteps, self.time_dim
         )
@@ -677,6 +767,9 @@ class HiMeFlow(nn.Module):
         agent_count: int = AGENT_COUNT,
         visual_dim: int = 7055,
         time_dim: int = 32,
+        memory_decoder_dim: int = 128,
+        memory_decoder_layers: int = 2,
+        memory_decoder_heads: int = 4,
     ) -> None:
         super().__init__()
         self.d_model = int(d_model)
@@ -698,6 +791,13 @@ class HiMeFlow(nn.Module):
             d_model=self.d_model, count=schema_count
         )
         self.memory_query = MemoryQueryEncoder(self.d_model)
+        self.memory_value_decoder = MemoryValueDecoder(
+            memory_dim=18,
+            hidden_dim=int(memory_decoder_dim),
+            heads=int(memory_decoder_heads),
+            layers=int(memory_decoder_layers),
+            dropout=dropout,
+        )
         self.memory_context_encoder = nn.Sequential(
             nn.LayerNorm(18),
             nn.Linear(18, self.d_model),
@@ -755,6 +855,11 @@ class HiMeFlow(nn.Module):
             control_residual.reshape(len(control_residual), -1)
         )
 
+    def memory_prior(self, memory_tokens: torch.Tensor) -> torch.Tensor:
+        return self.memory_value_decoder(memory_tokens).reshape(
+            len(memory_tokens), -1
+        )
+
     def coarse_condition(
         self,
         scene_output: dict[str, torch.Tensor],
@@ -789,6 +894,9 @@ class HiMeFlow(nn.Module):
             "agent_count": self.scene_tokenizer.agent_count,
             "visual_dim": self.scene_tokenizer.visual_dim,
             "time_dim": self.fine_flow.time_dim,
+            "memory_decoder_dim": self.memory_value_decoder.hidden_dim,
+            "memory_decoder_layers": self.memory_value_decoder.layers,
+            "memory_decoder_heads": self.memory_value_decoder.heads,
         }
 
     @classmethod
@@ -807,12 +915,14 @@ def retrieve_episode_torch(
     bank_keys: torch.Tensor,
     bank_values: torch.Tensor,
     *,
+    base_control: torch.Tensor,
+    initial_speed: torch.Tensor,
     top_k: int = 8,
     temperature: float = 0.1,
     query_log_ids: torch.Tensor | None = None,
     bank_log_ids: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Differentiable top-k retrieval of base-relative control residuals."""
+    """Retrieve motion primitives, adapt to query speed and build memory tokens."""
     query = F.normalize(query, dim=-1)
     keys = F.normalize(bank_keys, dim=-1)
     similarity = query @ keys.T
@@ -824,7 +934,16 @@ def retrieve_episode_torch(
     weights = torch.softmax(
         values / max(float(temperature), 1e-6), dim=-1
     )
-    retrieved_residual = bank_values[indices]
+    batch = int(query.shape[0])
+    retrieved_values = bank_values[indices].reshape(
+        batch, k, HORIZON, CONTROL_DIM
+    )
+    speed = initial_speed.reshape(batch, 1)
+    retrieved_control = decode_motion_values_torch(
+        retrieved_values, speed
+    ).reshape(batch, k, HORIZON * CONTROL_DIM)
+    base = base_control.reshape(batch, 1, HORIZON * CONTROL_DIM)
+    retrieved_residual = retrieved_control - base
     prior_residual = (
         weights.unsqueeze(-1) * retrieved_residual
     ).sum(dim=1)
@@ -855,6 +974,9 @@ def retrieve_episode_torch(
         "indices": indices,
         "scores": values,
         "weights": weights,
+        "retrieved_values": bank_values[indices],
+        "retrieved_control": retrieved_control,
+        "retrieved_residual": retrieved_residual,
         "memory_tokens": memory_tokens,
         "prior_residual": prior_residual,
         "retrieval_stats": stats,

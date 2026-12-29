@@ -12,6 +12,8 @@ from memwam.memflow.action.himeflow import (
     HORIZON,
     HiMeFlow,
     decode_control_torch,
+    decode_motion_values_torch,
+    encode_motion_values_numpy,
     future_margin_torch,
     inverse_control_numpy,
     retrieve_episode_torch,
@@ -48,6 +50,24 @@ def test_control_inverse_and_decode_round_trip():
     assert float(error.mean()) < 0.1
 
 
+def test_motion_value_encoding_and_speed_adaptation():
+    control = np.zeros((1, HORIZON, CONTROL_DIM), dtype=np.float32)
+    control[..., 0] = 0.5
+    control[..., 1] = 0.02
+    initial_speed = np.array([10.0], dtype=np.float32)
+    values = encode_motion_values_numpy(control, initial_speed)
+    assert values.shape == control.shape
+    same_speed = decode_motion_values_torch(
+        torch.from_numpy(values), torch.from_numpy(initial_speed)
+    )
+    assert np.allclose(same_speed.numpy(), control, atol=1e-5)
+    half_speed = decode_motion_values_torch(
+        torch.from_numpy(values), torch.tensor([5.0])
+    )
+    assert np.allclose(half_speed[..., 0].numpy(), 0.25, atol=1e-5)
+    assert np.allclose(half_speed[..., 1].numpy(), 0.02, atol=1e-5)
+
+
 def test_scene_encode_retrieve_and_sample():
     model = _model()
     batch = 3
@@ -64,11 +84,15 @@ def test_scene_encode_retrieve_and_sample():
     assert scene["memory_query"].shape == (batch, 64)
     assert "vq_loss" in scene
     bank_keys = torch.randn(12, 64)
-    bank_values = torch.randn(12, HORIZON * CONTROL_DIM)
+    bank_values = torch.randn(12, HORIZON * CONTROL_DIM) * 0.1
+    base_control = torch.zeros(batch, HORIZON * CONTROL_DIM)
+    initial_speed = torch.full((batch,), 5.0)
     retrieval = retrieve_episode_torch(
         scene["memory_query"],
         bank_keys,
         bank_values,
+        base_control=base_control,
+        initial_speed=initial_speed,
         top_k=4,
         temperature=0.1,
     )
@@ -77,12 +101,18 @@ def test_scene_encode_retrieve_and_sample():
         batch,
         HORIZON * CONTROL_DIM,
     )
-    base_control = torch.zeros(batch, HORIZON * CONTROL_DIM)
+    assert retrieval["retrieved_values"].shape == (
+        batch,
+        4,
+        HORIZON * CONTROL_DIM,
+    )
+    memory_prior = model.memory_prior(retrieval["memory_tokens"])
+    assert memory_prior.shape == (batch, HORIZON * CONTROL_DIM)
     sampled = sample_control_residual(
         model,
         scene,
         retrieval["memory_tokens"],
-        retrieval["prior_residual"],
+        memory_prior,
         base_control,
         steps=2,
         init_t0=0.5,
@@ -106,6 +136,8 @@ def test_retrieval_masks_same_log_and_future_margin():
         query,
         keys,
         values,
+        base_control=torch.zeros(2, HORIZON * CONTROL_DIM),
+        initial_speed=torch.full((2,), 5.0),
         top_k=2,
         query_log_ids=torch.tensor([0, 1]),
         bank_log_ids=torch.tensor([0, 1, 2]),
