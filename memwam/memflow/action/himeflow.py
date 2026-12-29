@@ -926,6 +926,8 @@ def retrieve_episode_torch(
     query = F.normalize(query, dim=-1)
     keys = F.normalize(bank_keys, dim=-1)
     similarity = query @ keys.T
+    query_mean = similarity.mean(dim=-1)
+    query_std = similarity.std(dim=-1, unbiased=False).clamp_min(1e-6)
     if query_log_ids is not None and bank_log_ids is not None:
         same_log = query_log_ids[:, None] == bank_log_ids[None, :]
         similarity = similarity.masked_fill(same_log, -1e9)
@@ -970,6 +972,11 @@ def retrieve_episode_torch(
     stats = torch.stack(
         [top1, weighted_score, margin, dispersion], dim=-1
     )
+    entropy = -(
+        weights * torch.log(weights.clamp_min(1e-8))
+    ).sum(dim=-1) / math.log(float(k))
+    z_top1 = (top1 - query_mean) / query_std
+    z_weighted = (weighted_score - query_mean) / query_std
     return {
         "indices": indices,
         "scores": values,
@@ -980,6 +987,12 @@ def retrieve_episode_torch(
         "memory_tokens": memory_tokens,
         "prior_residual": prior_residual,
         "retrieval_stats": stats,
+        "similarity_mean": query_mean,
+        "similarity_std": query_std,
+        "z_top1": z_top1,
+        "z_weighted": z_weighted,
+        "entropy": entropy,
+        "top1_weight": weights[:, 0],
     }
 
 

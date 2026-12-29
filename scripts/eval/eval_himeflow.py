@@ -184,6 +184,13 @@ def main() -> None:
         default="weighted",
     )
     parser.add_argument("--gate_threshold", type=float, default=0.5)
+    parser.add_argument(
+        "--candidate_mode",
+        choices=("generated", "prior"),
+        default="generated",
+    )
+    parser.add_argument("--rank_fraction", type=float, default=0.0)
+    parser.add_argument("--save_evidence", type=int, default=0)
     parser.add_argument("--batch_size", type=int, default=256)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--link_baseline", type=int, default=1)
@@ -260,6 +267,7 @@ def main() -> None:
         np.asarray(bank_payload["values"], dtype=np.float32)
     ).to(device)
     predictions = []
+    priors = []
     stats_all = []
     with torch.no_grad():
         for offset in range(0, len(tokens), int(args.batch_size)):
@@ -326,12 +334,29 @@ def main() -> None:
             predictions.append(
                 decode_control_torch(control).cpu().numpy()
             )
+            prior_control = (
+                base_ctrl.reshape(len(rows), HORIZON, CONTROL_DIM)
+                + memory_prior.reshape(len(rows), HORIZON, CONTROL_DIM)
+            )
+            priors.append(
+                decode_control_torch(prior_control).cpu().numpy()
+            )
             stats_all.append(retrieval["retrieval_stats"].cpu().numpy())
         del bank_keys, bank_values
-        pred_phys = np.concatenate(predictions, axis=0)
+        generated_phys = np.concatenate(predictions, axis=0)
+        prior_phys = np.concatenate(priors, axis=0)
         retrieval_stats = np.concatenate(stats_all, axis=0)
+    pred_phys = (
+        prior_phys if args.candidate_mode == "prior" else generated_phys
+    )
     gate = gate_scores(retrieval_stats, str(args.gate_metric))
-    applied = (gate >= float(args.gate_threshold)) & np.isfinite(
+    if float(args.rank_fraction) > 0.0:
+        threshold = float(
+            np.quantile(gate, 1.0 - float(args.rank_fraction))
+        )
+    else:
+        threshold = float(args.gate_threshold)
+    applied = (gate >= threshold) & np.isfinite(
         pred_phys
     ).all(axis=(1, 2))
     final_phys = np.where(
@@ -342,8 +367,19 @@ def main() -> None:
     ]
     log(
         f"active={len(tokens)} applied={len(applied_tokens)} "
-        f"gate_metric={args.gate_metric} threshold={args.gate_threshold}"
+        f"gate_metric={args.gate_metric} threshold={threshold:.6f} "
+        f"candidate={args.candidate_mode}"
     )
+    if bool(int(args.save_evidence)):
+        np.savez(
+            os.path.join(args.out, "evidence.npz"),
+            tokens=np.asarray(tokens),
+            gate=gate,
+            retrieval_stats=retrieval_stats,
+            base_phys=base_phys,
+            generated_phys=generated_phys,
+            prior_phys=prior_phys,
+        )
     pred_dir = os.path.join(args.out, "pred_actions")
     os.makedirs(pred_dir, exist_ok=True)
 

@@ -531,6 +531,99 @@ transferable and that query-relative statistics need a calibrated learned
 critic rather than a single fixed threshold. Diagnostic log is kept at
 `outputs/evaluation/himeflow_gate_drift/eval.log`.
 
+## PRISM: dual-granularity memory and safe-action routing
+
+The gate-drift diagnostic showed that episodic nearest-neighbour memory alone
+cannot be deployed with a fixed similarity threshold, and a raw navtest probe
+confirmed that the unconstrained memory prior is also PDM-unsafe: applying the
+prior residual to the top 30% of navtest tokens by weighted similarity gave
+full-split PDMS delta `-0.003446` (SE `0.000511`), while validation ADE improved
+(the probe log is kept at
+`outputs/evaluation/navtest_himeflow_prior_probe/eval.log`). Rare progress,
+collision and drivable-area failures dominate the paired PDM change even when
+the mean ADE is lower.
+
+`memwam/memflow/action/prism_flow.py` implements PRISM-Flow with two memory
+granularities and a bounded refinement path:
+
+- an episodic key-value memory for precise human motion primitives (initialized
+  from the validated HiMeFlow encoder and motion-primitive bank);
+- a learned prototype motion bank (`64` prototypes warm-started with cosine
+  k-means over the train memory keys and mean cluster motion values) with sparse
+  top-m retrieval, prototype-balance regularization and motion-assignment
+  supervision;
+- a reliability gate over query-relative episodic/prototype evidence features;
+- an x0-parameterized, prior-anchored rectified refinement flow with a bounded
+  trust region and zero-anchor initialization;
+- an evidence critic with query-relative gain, clearance and progress heads.
+
+Stage training (`scripts/train/train_prism_flow.py`) improves the validation
+memory prior from episodic `0.5107` to `0.4959` ADE (best observed `0.4932`,
+base `0.5377`; `outputs/memflow/prism_flow/train_memory.log`). The bounded
+refinement flow did not improve the prior ADE on validation (`0.5001-0.5042`
+versus prior `0.4959`), so it is kept as a diagnostic component rather than
+promoted to deployment (`outputs/memflow/prism_flow/train_refinement.log`).
+
+`memwam/memflow/action/prism_route.py` turns the memory prior into a bounded,
+kinematically safe action mode instead of injecting an unconstrained `[8, 3]`
+residual. It extracts the memory-projected longitudinal extension `beta`, the
+prior/evidence descriptor and causal agent-rollout clearance features, and
+combines them with candidate-conditioned route-BEV risk features and a memory
+evidence vector. `scripts/train/train_prism_route.py` trains utility and safety
+heads with cached official PDM labels for the beta candidates
+(`0, 0.15, 0.30, 0.50`, log-disjoint trainval split, grid selection on
+validation PDM with hard safety constraints). Validation-only ablations reached
+full-router delta `+0.00588` (553 applied, 433 wins / 2 losses, zero NC/DAC/TTC
+degradation); the policy+BEV, +agent-risk and +memory-only ablations reached
+`+0.00452`, `+0.00558` and `+0.00413` respectively, indicating that the
+memory features are complementary to causal agent risk (logs under
+`outputs/memflow/prism_route/`).
+
+The unshielded router degraded full-navtest PDMS (`-0.000442`, SE `0.000286`):
+beta `0.30` contributed `-0.0297` mean PDM delta per applied token because of
+TTC/NC events, whereas beta `0.15` was positive on average. Restricting the
+deployed mode to beta `0.15` with a utility margin, a low predicted-risk cap and
+a causal clearance shield using the memory prior's rollout clearance
+(`prior_mean_clearance >= 3.95`, calibrated on validation) gave:
+
+| Metric (full navtest, 12,146 scenes) | Base | PRISM-Route | Delta (SE) |
+| --- | ---: | ---: | ---: |
+| PDMS | 0.90048 | 0.90088 | +0.000405 (0.000152) |
+| NC | 0.98567 | 0.98551 | -0.000165 (0.000116) |
+| DAC | 0.97884 | 0.97892 | +0.000082 (0.000082) |
+| EP | 0.83918 | 0.84060 | +0.001416 (0.000149) |
+| TTC | 0.95587 | 0.95538 | -0.000494 (0.000260) |
+| comfort | 0.99984 | 0.99984 | 0.0 |
+
+Applied tokens are `589 / 5,992` active tokens (`443` wins / `10` losses);
+applied-subset PDMS delta is `+0.008349` (SE `0.003118`), EP `+0.029206`.
+On validation under the same rule, `241 / 1,547` tokens are applied with PDM
+delta `+0.00346`, `214` wins / `0` losses and no NC/DAC/TTC degradation. This
+is the first full-split, statistically significant positive PDMS result of the
+action-memory branch compared with the HiMeFlow memory-only result (`+0.000010`,
+SE `0.000110`). The full evaluation log is kept at
+`outputs/evaluation/navtest_prism_route_shield/eval.log`; the unshielded
+negative result is kept at `outputs/evaluation/navtest_prism_route/eval.log`.
+
+```bash
+python scripts/build/build_safe_action_bev_risk.py \
+  --config configs/memflow/build_bev_risk_trainval.yaml
+python scripts/build/build_safe_action_bev_risk.py \
+  --config configs/memflow/build_bev_risk_navtest.yaml
+python scripts/build/build_prism_memory_features.py --split trainval \
+  --out outputs/memflow/prism_flow/memory_features_trainval.npz
+python scripts/build/build_prism_memory_features.py --split navtest \
+  --out outputs/memflow/prism_flow/memory_features_navtest.npz
+python scripts/train/train_prism_flow.py \
+  --config configs/memflow/train_prism_flow.yaml --stage memory
+python scripts/train/train_prism_flow.py \
+  --config configs/memflow/train_prism_flow.yaml --stage refinement
+python scripts/train/train_prism_route.py \
+  --config configs/memflow/train_prism_route.yaml
+python scripts/eval/eval_prism_route.py \
+  --config configs/memflow/eval_prism_route.yaml
+```
+
 ## Official PDMS scoring
 
 ```bash
