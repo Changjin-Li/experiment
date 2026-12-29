@@ -3,9 +3,10 @@ generator_checkpoint: outputs/memflow/mam_flow/checkpoint_last.pt
 features: outputs/memflow/mam_flow/trainval_generator_features.npz
 pdm_labels: outputs/memflow/pdm_labels_trainval_v3.npz
 out: outputs/evaluation/val_mam_flow
-init_t0: 0.25
+init_t0: 0.5
 sample_steps: 4
-samples: 1
+samples: 8
+residual_scale: 0.6
 seed: 0
 output_mode: flow
 gate_metric: weighted

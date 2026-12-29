@@ -14,9 +14,10 @@ retrieval_temperature: 0.1
 maneuver_similarity_weight: 0.6
 route_similarity_weight: 0.2
 interaction_similarity_weight: 0.2
-init_t0: 0.25
+init_t0: 0.5
 sample_steps: 4
-samples: 1
+samples: 8
+residual_scale: 0.6
 seed: 0
 output_mode: flow
 gate_metric: weighted

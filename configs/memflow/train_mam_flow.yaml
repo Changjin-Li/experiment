@@ -19,7 +19,7 @@ layers: 3
 dropout: 0.05
 time_dim: 32
 batch_size: 512
-epochs: 40
+epochs: 120
 lr: 0.001
 weight_decay: 0.0001
 grad_clip: 1.0
@@ -27,8 +27,9 @@ velocity_weight: 1.0
 x0_weight: 0.5
 memory_dropout: 0.2
 prior_dropout: 0.1
-init_t0: 0.25
+init_t0: 0.5
 sample_steps: 4
+residual_scale: 0.6
 seed: 0
 device: cuda
 limit_batches: 0

@@ -139,8 +139,9 @@ def main() -> None:
     parser.add_argument("--x0_weight", type=float, default=0.5)
     parser.add_argument("--memory_dropout", type=float, default=0.2)
     parser.add_argument("--prior_dropout", type=float, default=0.1)
-    parser.add_argument("--init_t0", type=float, default=0.25)
+    parser.add_argument("--init_t0", type=float, default=0.5)
     parser.add_argument("--sample_steps", type=int, default=4)
+    parser.add_argument("--residual_scale", type=float, default=0.6)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--limit_batches", type=int, default=0)
@@ -398,27 +399,33 @@ def main() -> None:
                 prior_tensor[val_index],
                 steps=int(args.sample_steps),
                 init_t0=float(args.init_t0),
+                residual_scale=float(args.residual_scale),
                 noise=torch.randn_like(prior_tensor[val_index]),
             )
-        val_base = base_tensor[val_index] + sampled["residual_flow"]
-        val_x0 = base_tensor[val_index] + sampled["residual_x0"]
-        val_target = target_tensor[val_index] + base_tensor[val_index]
+        base_values = base_tensor[val_index].cpu().numpy()
+        target_values = (
+            target_tensor[val_index].cpu().numpy() + base_values
+        )
+        prior_values = (
+            prior_tensor[val_index].cpu().numpy() + base_values
+        )
+        flow_values = (
+            sampled["residual_flow"].cpu().numpy() + base_values
+        )
+        x0_values = (
+            sampled["residual_x0"].cpu().numpy() + base_values
+        )
         diagnostic = {
             "val_loss": val_loss / max(val_batches, 1),
             "base": physical_trajectory_errors(
-                val_base.numpy() * 0.0 + base_tensor[val_index].numpy(),
-                val_target.numpy(),
+                base_values, target_values
             ),
             "flow": physical_trajectory_errors(
-                val_base.numpy(), val_target.numpy()
+                flow_values, target_values
             ),
-            "x0": physical_trajectory_errors(
-                val_x0.numpy(), val_target.numpy()
-            ),
+            "x0": physical_trajectory_errors(x0_values, target_values),
             "prior": physical_trajectory_errors(
-                prior_tensor[val_index].numpy()
-                + base_tensor[val_index].numpy(),
-                val_target.numpy(),
+                prior_values, target_values
             ),
         }
         history.append({"epoch": epoch, "val": diagnostic})

@@ -397,6 +397,43 @@ by `1.1526` and preserves behavior-level retrieval across logs. Logs and
 summary are stored locally under `outputs/memflow/maneuver_memory/`; the
 encoder checkpoint and memory bank remain on the server.
 
+## Maneuver-aligned memory (MAM-Flow) - stage 2
+
+Stage 2 trains the memory-conditioned action flow generator
+`memwam/memflow/action/mam_flow.py`. The generator predicts a residual
+trajectory relative to the frozen base action and takes three memory inputs:
+the aggregated retrieved prior residual (used to initialize rectified-flow
+integration), top-k retrieved maneuver residual tokens with similarity/weight
+features (cross-attention conditioning), and the factorized scene context from
+stage 1. It is trained with rectified-flow velocity loss plus direct residual
+reconstruction, with random memory/prior dropout so the generator also works
+when memory is unreliable.
+
+```bash
+python scripts/train/train_mam_flow.py \
+  --config configs/memflow/train_mam_flow.yaml
+python scripts/eval/eval_mam_flow_validation.py \
+  --config configs/memflow/eval_mam_flow_validation.yaml
+python scripts/eval/eval_mam_flow.py \
+  --config configs/memflow/eval_mam_flow_navtest.yaml
+```
+
+Stage-2 trainval result (14,495 train / 1,547 validation usable rows, 120
+epochs, 1.092M parameters, `init_t0=0.5`, `residual_scale=0.6`,
+`sample_steps=4`):
+
+| Model (validation) | ADE | FDE | Heading MAE |
+| --- | ---: | ---: | ---: |
+| Frozen SimWAM base action | 0.5359 | 1.3155 | 0.0120 |
+| Retrieved memory prior | 0.7577 | 1.8027 | 0.0214 |
+| MAM-Flow generated trajectory | 0.5163 | 1.2164 | 0.0122 |
+
+The memory-conditioned generator improves validation ADE by `0.0196` and FDE
+by `0.0991` over the frozen base action. Training logs and summary are stored
+locally under `outputs/memflow/mam_flow/`; the checkpoint and generator
+features remain on the server. Official PDM validation gate selection and
+full-navtest evaluation are the next stage.
+
 ## Official PDMS scoring
 
 ```bash

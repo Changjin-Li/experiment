@@ -198,6 +198,7 @@ def sample_mam_flow(
     *,
     steps: int = 4,
     init_t0: float = 0.25,
+    residual_scale: float = 1.0,
     noise: torch.Tensor | None = None,
     generator: torch.Generator | None = None,
 ) -> dict[str, torch.Tensor]:
@@ -226,7 +227,8 @@ def sample_mam_flow(
             state = state - (current_time - next_time) * outputs["velocity"]
     zero_time = torch.zeros(batch, device=device, dtype=torch.float32)
     final_outputs = model(state, zero_time, context, memory, prior)
+    scale = float(residual_scale)
     return {
-        "residual_flow": state,
-        "residual_x0": final_outputs["x0"],
+        "residual_flow": state * scale,
+        "residual_x0": final_outputs["x0"] * scale,
     }

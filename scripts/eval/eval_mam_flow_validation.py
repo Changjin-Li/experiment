@@ -65,6 +65,7 @@ def generate_residual(
     sample_steps: int,
     seed: int,
     output_mode: str,
+    residual_scale: float,
 ) -> torch.Tensor:
     residuals = []
     for index in range(max(int(samples), 1)):
@@ -77,6 +78,7 @@ def generate_residual(
             prior,
             steps=int(sample_steps),
             init_t0=float(init_t0),
+            residual_scale=float(residual_scale),
             noise=noise,
         )
         residuals.append(sampled[f"residual_{output_mode}"])
@@ -195,9 +197,10 @@ def main() -> None:
         "--pdm_labels", default="outputs/memflow/pdm_labels_trainval_v3.npz"
     )
     parser.add_argument("--out", default="outputs/evaluation/val_mam_flow")
-    parser.add_argument("--init_t0", type=float, default=0.25)
+    parser.add_argument("--init_t0", type=float, default=0.5)
     parser.add_argument("--sample_steps", type=int, default=4)
-    parser.add_argument("--samples", type=int, default=1)
+    parser.add_argument("--samples", type=int, default=8)
+    parser.add_argument("--residual_scale", type=float, default=0.6)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--output_mode", choices=("flow", "x0"), default="flow"
@@ -266,6 +269,7 @@ def main() -> None:
         sample_steps=int(args.sample_steps),
         seed=int(args.seed),
         output_mode=str(args.output_mode),
+        residual_scale=float(args.residual_scale),
     )
     pred_norm = (
         np.asarray(base_norm, dtype=np.float32)
@@ -343,6 +347,7 @@ def main() -> None:
         "init_t0": float(args.init_t0),
         "sample_steps": int(args.sample_steps),
         "samples": int(args.samples),
+        "residual_scale": float(args.residual_scale),
         "output_mode": str(args.output_mode),
     }
     if best is not None:
