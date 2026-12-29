@@ -43,6 +43,7 @@ memwam/
     rollout.py             # frozen SimWAM video/action rollouts
     familiar_dynamic_memory.py # dynamic memory action policy
     safe_action_policy.py  # low-dimensional safety-constrained action residual policy
+  # candidate-conditioned BEV risk features are built by scripts/build/build_safe_action_bev_risk.py
 scripts/
   build/                   # clip index, route/3D memory, memflow dataset and action-memory builders
   train/                   # memflow, dynamic action memory and safe action policy training
@@ -278,6 +279,43 @@ were removed; only logs remain at
 `outputs/evaluation/val_safe_action_policy/eval.log`,
 `outputs/evaluation/val_safe_action_policy/grid.log` and
 `outputs/evaluation/navtest_safe_action_policy/eval.log`.
+
+### Candidate-conditioned memory BEV risk head
+
+To move safety-risk supervision from scalar trainval PDM labels toward spatial
+scene risk, `build_safe_action_bev_risk.py` samples the existing 8-channel
+memory route BEV (`outputs/memflow/route_bev_{trainval,navtest}.npz`) along each
+candidate beta trajectory and computes 40 candidate-conditioned features
+(route support/top-1 gap, sigma uncertainty, consistency, uncertainty corridor,
+heading alignment, speed-profile mismatch/overspeed, path/endpoint geometry and
+their deltas versus the base candidate). `SafeActionPolicy` encodes these
+features per candidate before its utility and risk heads, so the risk prediction
+is explicitly action- and BEV-conditioned.
+
+Validation with the BEV risk head selected by cached official PDM labels:
+
+| Validation setting | PDMS delta (SE) | Wins / losses | Applied | NC / DAC / TTC degrade |
+| --- | ---: | ---: | ---: | ---: |
+| broader (`margin=0.0`, `max_risk=0.02`) | +0.005962 (0.000898) | 428 / 1 | 513 / 1,547 | 0 / 0 / 1 |
+| safer (`margin=0.02`, `max_risk=0.02`) | +0.002202 (0.000401) | 160 / 0 | 173 / 1,547 | 0 / 0 / 0 |
+
+Full-navtest results (12,146 scenes; lateral disabled):
+
+| Setting | Full PDMS delta (SE) | Wins / losses | Applied | NC delta | DAC delta | TTC delta | EP delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| broader (`margin=0.0`) | +0.000294 (0.000246) | 727 / 18 | 961 | 0.0 | -0.000412 | -0.000823 | +0.002106 |
+| safer (`margin=0.02`) | +0.000196 (0.000168) | 357 / 10 | 422 | 0.0 | -0.000082 | -0.000659 | +0.001244 |
+
+Relative to the previous scalar-risk policy, BEV-conditioned gating eliminated
+all NC degradations (9 -> 0), reduced DAC degradation (13 -> 2 losses), and
+halved TTC losses (22 -> 8) on the safer setting, while keeping a small positive
+PDMS point estimate. However, TTC still degrades with statistical significance
+and the PDMS gain is not significant, so the result is still considered not
+satisfactory. Limitation: `route_bev` is memory-geometry BEV rather than live
+agent occupancy; cached NAVSIM metric cache covers only 4,975 / 16,050 matched
+trainval tokens, so it could not be used for full-coverage occupancy training.
+Artifacts were cleaned after the experiment; retained logs are listed under
+`outputs/memflow/safe_action_policy/` and the safe-action evaluation directories.
 
 ## Official PDMS scoring
 

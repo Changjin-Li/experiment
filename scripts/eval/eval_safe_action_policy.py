@@ -29,6 +29,7 @@ from memwam.memflow.safe_action_policy import (
     apply_safe_action,
     build_policy_features,
     kinematic_feasibility,
+    load_bev_risk_features,
     select_beta_indices,
 )
 
@@ -167,6 +168,10 @@ def main() -> None:
     parser.add_argument(
         "--out", default="outputs/evaluation/navtest_safe_action_policy"
     )
+    parser.add_argument(
+        "--bev_risk",
+        default="outputs/memflow/safe_action_policy/bev_risk_navtest.npz",
+    )
     parser.add_argument("--candidate_betas", default="0.0,0.15,0.30,0.50")
     parser.add_argument("--risk_select_weight", type=float, default=0.005)
     parser.add_argument("--select_margin", type=float, default=0.005)
@@ -201,6 +206,7 @@ def main() -> None:
         "baseline_actions",
         "baseline_rows",
         "out",
+        "bev_risk",
     ):
         setattr(args, name, resolve(getattr(args, name)))
     os.makedirs(args.out, exist_ok=True)
@@ -241,11 +247,17 @@ def main() -> None:
     features = build_policy_features(
         proprio, context, quality, base_norm, query_history
     )
+    bev_risk = load_bev_risk_features(args.bev_risk, tokens)
     model = SafeActionPolicy.load(args.checkpoint, device)
     if int(model.input_dim) != int(features.shape[1]):
         raise ValueError(
             f"input dim mismatch checkpoint={model.input_dim} "
             f"actual={features.shape[1]}"
+        )
+    if int(model.bev_dim) not in (0, int(bev_risk.shape[-1])):
+        raise ValueError(
+            f"bev dim mismatch checkpoint={model.bev_dim} "
+            f"actual={bev_risk.shape[-1]}"
         )
     betas = np.asarray(
         [float(item) for item in str(args.candidate_betas).split(",") if item.strip()],
@@ -257,7 +269,10 @@ def main() -> None:
             batch = torch.from_numpy(
                 features[offset : offset + int(args.batch_size)]
             ).to(device)
-            output = model(batch)
+            risk_batch = torch.from_numpy(
+                bev_risk[offset : offset + int(args.batch_size)]
+            ).to(device)
+            output = model(batch, bev_risk=risk_batch)
             outputs_list.append(
                 {
                     "utility": output["utility"].cpu().numpy(),

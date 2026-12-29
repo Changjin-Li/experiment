@@ -5,11 +5,12 @@ pdm_labels: outputs/memflow/pdm_labels_trainval_v3.npz
 baseline: outputs/injection/action_refiner/trainval_baseline_norm.npz
 candidates: outputs/memflow/memory_prior_decoder/trainval_candidates.npz
 val_mask: outputs/memflow/pattern_memory_mvp/val_mask.npy
-out: outputs/evaluation/val_safe_action_policy
+out: outputs/evaluation/val_safe_action_policy_bev_safe
+bev_risk: outputs/memflow/safe_action_policy/bev_risk_trainval.npz
 candidate_betas: "0.0,0.15,0.30,0.50"
-risk_select_weight: 0.005
+risk_select_weight: 0.01
 select_margin: 0.02
-select_max_risk: 0.2
+select_max_risk: 0.02
 max_beta: 0.30
 use_lateral: 0
 source: cached

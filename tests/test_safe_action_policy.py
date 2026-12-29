@@ -6,9 +6,11 @@ import numpy as np
 import torch
 
 from memwam.memflow.safe_action_policy import (
+    BEV_RISK_FEATURE_NAMES,
     KinematicLimits,
     SafeActionPolicy,
     apply_safe_action,
+    build_bev_risk_features,
     build_policy_features,
     extrapolate_policy_pose,
     kinematic_feasibility,
@@ -77,6 +79,36 @@ def test_policy_forward_loss_and_fallback_selection():
         max_beta=0.30,
     )
     assert chosen.tolist() == [0, 0, 0, 0]
+
+
+def test_bev_risk_features_and_candidate_risk_head():
+    base = _base_pose()
+    route_bev = np.zeros((1, 8, 32, 32), dtype=np.float32)
+    route_bev[:, 0] = 0.8
+    route_bev[:, 1] = 1.0
+    route_bev[:, 3] = 0.4
+    route_bev[:, 4] = 0.1
+    route_bev[:, 5] = 0.9
+    route_bev[:, 6] = 0.7
+    route_bev[:, 7] = 0.5
+    features = build_bev_risk_features(route_bev, base)
+    assert features.shape == (1, 4, len(BEV_RISK_FEATURE_NAMES))
+    assert np.isfinite(features).all()
+    assert abs(float(features[0, 0, 0]) - 0.8) < 1e-4
+    assert abs(float(features[0, 1, 30])) > 0.5
+    model = SafeActionPolicy(
+        input_dim=16,
+        hidden_dim=32,
+        candidate_betas=(0.0, 0.15, 0.30, 0.50),
+        bev_dim=len(BEV_RISK_FEATURE_NAMES),
+        bev_hidden=16,
+    )
+    outputs = model(
+        torch.zeros(1, 16),
+        bev_risk=torch.from_numpy(features),
+    )
+    assert outputs["utility"].shape == (1, 4)
+    assert outputs["risk_logits"].shape == (1, 4)
 
 
 def test_policy_features_shape():

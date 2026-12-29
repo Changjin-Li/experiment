@@ -5,11 +5,12 @@ candidates: outputs/memflow/memory_prior_decoder/navtest_candidates.npz
 static_features: outputs/evaluation/navtest_action_features.npz
 baseline_actions: outputs/official_eval/navtest/pred_actions
 baseline_rows: outputs/baseline/navtest_action/rows.jsonl
-out: outputs/evaluation/navtest_safe_action_policy
+out: outputs/evaluation/navtest_safe_action_policy_bev_safe
+bev_risk: outputs/memflow/safe_action_policy/bev_risk_navtest.npz
 candidate_betas: "0.0,0.15,0.30,0.50"
-risk_select_weight: 0.005
+risk_select_weight: 0.01
 select_margin: 0.02
-select_max_risk: 0.2
+select_max_risk: 0.02
 max_beta: 0.30
 use_lateral: 0
 min_lateral_apply: 0.001

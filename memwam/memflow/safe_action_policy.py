@@ -207,6 +207,232 @@ def build_policy_features(
     ).astype(np.float32)
 
 
+BEV_RISK_FEATURE_NAMES = (
+    "occ_mean",
+    "occ_min",
+    "occ_end",
+    "top1_mean",
+    "top1_min",
+    "top1_end",
+    "support_gap_mean",
+    "sigma_mean",
+    "sigma_max",
+    "sigma_end",
+    "corridor_mean",
+    "corridor_max",
+    "corridor_end",
+    "consistency_mean",
+    "consistency_min",
+    "consistency_end",
+    "heading_align_mean",
+    "heading_align_min",
+    "heading_align_end",
+    "heading_err_mean",
+    "heading_err_max",
+    "speed_diff_mean",
+    "speed_diff_max",
+    "overspeed_mean",
+    "overspeed_max",
+    "off_support_frac",
+    "off_corridor_frac",
+    "path_length",
+    "end_forward",
+    "abs_end_lateral",
+    "has_bev_support",
+    "occ_mean_delta",
+    "occ_end_delta",
+    "sigma_max_delta",
+    "corridor_max_delta",
+    "consistency_min_delta",
+    "heading_align_min_delta",
+    "speed_diff_max_delta",
+    "overspeed_max_delta",
+    "path_length_delta",
+)
+
+
+def load_bev_risk_features(
+    path: str,
+    wanted_tokens: list[str],
+) -> np.ndarray:
+    """Load candidate BEV risk features aligned to ``wanted_tokens``."""
+    payload = np.load(path, allow_pickle=True)
+    tokens = [str(token) for token in payload["tokens"].tolist()]
+    values = np.asarray(payload["features"], dtype=np.float32)
+    index = {token: row for row, token in enumerate(tokens)}
+    output = np.zeros(
+        (len(wanted_tokens), values.shape[1], values.shape[2]), dtype=np.float32
+    )
+    missing = 0
+    for row, token in enumerate(wanted_tokens):
+        source = index.get(str(token))
+        if source is None:
+            missing += 1
+            continue
+        output[row] = values[source]
+    if tokens and missing == len(wanted_tokens):
+        raise KeyError(f"no BEV risk features matched in {path}")
+    return output
+
+
+def _sample_bev_grid(
+    route_bev: np.ndarray,
+    forward: np.ndarray,
+    left: np.ndarray,
+) -> np.ndarray:
+    """Bilinearly sample ``route_bev [N, C, H, W]`` at ego-frame points.
+
+    Returns ``[N, C, P, channels]`` with the same grid convention used by
+    ``route_bev_grid`` (forward in ``[0, 64]`` m, left in ``[-32, 32]`` m).
+    """
+    route_bev = np.asarray(route_bev, dtype=np.float32)
+    if route_bev.ndim != 4:
+        raise ValueError(f"route_bev must be [N, C, H, W], got {route_bev.shape}")
+    count, channels, height, width = route_bev.shape
+    forward = np.asarray(forward, dtype=np.float32)
+    left = np.asarray(left, dtype=np.float32)
+    original_shape = forward.shape
+    points = forward.size // count
+    forward = forward.reshape(count, points)
+    left = left.reshape(count, points)
+    row = forward / 64.0 * float(height - 1)
+    col = (left + 32.0) / 64.0 * float(width - 1)
+    row = np.clip(np.nan_to_num(row), 0.0, float(height - 1) - 1e-4)
+    col = np.clip(np.nan_to_num(col), 0.0, float(width - 1) - 1e-4)
+    r0 = np.floor(row).astype(np.int64)
+    c0 = np.floor(col).astype(np.int64)
+    r1 = np.minimum(r0 + 1, height - 1)
+    c1 = np.minimum(c0 + 1, width - 1)
+    wr = (row - r0).astype(np.float32)
+    wc = (col - c0).astype(np.float32)
+    batch_index = np.repeat(np.arange(count, dtype=np.int64), points)
+    r0_flat = r0.reshape(-1)
+    c0_flat = c0.reshape(-1)
+    r1_flat = r1.reshape(-1)
+    c1_flat = c1.reshape(-1)
+    wr_flat = wr.reshape(-1, 1)
+    wc_flat = wc.reshape(-1, 1)
+    sampled = (
+        route_bev[batch_index, :, r0_flat, c0_flat]
+        * (1.0 - wr_flat)
+        * (1.0 - wc_flat)
+        + route_bev[batch_index, :, r0_flat, c1_flat] * (1.0 - wr_flat) * wc_flat
+        + route_bev[batch_index, :, r1_flat, c0_flat] * wr_flat * (1.0 - wc_flat)
+        + route_bev[batch_index, :, r1_flat, c1_flat] * wr_flat * wc_flat
+    )
+    sampled = sampled.reshape(count, points, channels)
+    sampled = np.transpose(sampled, (0, 2, 1))
+    return sampled.reshape((count,) + original_shape[1:] + (channels,))
+
+
+def build_bev_risk_features(
+    route_bev: np.ndarray,
+    base_phys: np.ndarray,
+    betas: tuple[float, ...] | np.ndarray = DEFAULT_CANDIDATE_BETAS,
+) -> np.ndarray:
+    """Compute candidate-conditioned memory BEV risk features ``[N, C, D]``."""
+    route_bev = np.asarray(route_bev, dtype=np.float32)
+    base_phys = np.asarray(base_phys, dtype=np.float32)
+    betas = np.asarray(betas, dtype=np.float32)
+    count = len(base_phys)
+    candidate_count = len(betas)
+    horizon = base_phys.shape[1]
+    candidates = np.stack(
+        [
+            apply_safe_action(base_phys, np.full(count, float(beta), np.float32))
+            for beta in betas
+        ],
+        axis=1,
+    )
+    xy = candidates[..., :2]
+    yaw = candidates[..., 2]
+    forward = xy[..., 0]
+    left = xy[..., 1]
+    sampled = _sample_bev_grid(route_bev, forward, left)
+    occ = sampled[..., 0]
+    cos_h = sampled[..., 1]
+    sin_h = sampled[..., 2]
+    speed_mem_ratio = sampled[..., 3]
+    sigma = sampled[..., 4]
+    consistency = sampled[..., 5]
+    top1 = sampled[..., 6]
+    corridor = sampled[..., 7]
+    memory_heading = np.arctan2(sin_h, cos_h)
+    heading_align = np.cos(yaw - memory_heading)
+    heading_diff = np.abs(np.arctan2(np.sin(yaw - memory_heading), np.cos(yaw - memory_heading)))
+    heading_err = np.clip(heading_diff / np.pi, 0.0, 1.0)
+    origin = np.zeros((count, candidate_count, 1, 2), dtype=np.float32)
+    previous_xy = np.concatenate([origin, xy[:, :, :-1, :]], axis=2)
+    speed_candidate = np.linalg.norm(xy - previous_xy, axis=-1) / ACTION_DT
+    speed_memory = speed_mem_ratio * 15.0
+    speed_diff = np.abs(speed_candidate - speed_memory) / 10.0
+    overspeed = np.maximum(0.0, speed_candidate - speed_memory) / 10.0
+    path_length = np.linalg.norm(
+        np.diff(np.concatenate([origin[:, :, :1], xy], axis=2), axis=-1),
+        axis=-1,
+    ).sum(axis=-1)
+    has_bev = ((occ.max(axis=-1) > 1e-6) | (corridor.max(axis=-1) > 1e-6)).astype(np.float32)
+    base_occ_mean = occ[:, 0:1].mean(axis=-1, keepdims=True)
+    base_occ_end = occ[:, 0:1, -1][..., None]
+    base_sigma_max = sigma[:, 0:1].max(axis=-1, keepdims=True)
+    base_corridor_max = corridor[:, 0:1].max(axis=-1, keepdims=True)
+    base_consistency_min = consistency[:, 0:1].min(axis=-1, keepdims=True)
+    base_align_min = heading_align[:, 0:1].min(axis=-1, keepdims=True)
+    base_speed_diff_max = speed_diff[:, 0:1].max(axis=-1, keepdims=True)
+    base_overspeed_max = overspeed[:, 0:1].max(axis=-1, keepdims=True)
+    base_path_length = path_length[:, 0:1]
+    features = np.stack(
+        [
+            occ.mean(axis=-1),
+            occ.min(axis=-1),
+            occ[..., -1],
+            top1.mean(axis=-1),
+            top1.min(axis=-1),
+            top1[..., -1],
+            np.maximum(0.0, occ - top1).mean(axis=-1),
+            sigma.mean(axis=-1),
+            sigma.max(axis=-1),
+            sigma[..., -1],
+            corridor.mean(axis=-1),
+            corridor.max(axis=-1),
+            corridor[..., -1],
+            consistency.mean(axis=-1),
+            consistency.min(axis=-1),
+            consistency[..., -1],
+            heading_align.mean(axis=-1),
+            heading_align.min(axis=-1),
+            heading_align[..., -1],
+            heading_err.mean(axis=-1),
+            heading_err.max(axis=-1),
+            speed_diff.mean(axis=-1),
+            speed_diff.max(axis=-1),
+            overspeed.mean(axis=-1),
+            overspeed.max(axis=-1),
+            (occ < 0.05).mean(axis=-1),
+            (corridor < 0.05).mean(axis=-1),
+            path_length,
+            forward[..., -1],
+            np.abs(left[..., -1]),
+            has_bev,
+            occ.mean(axis=-1) - base_occ_mean[..., 0],
+            occ[..., -1] - base_occ_end[..., 0],
+            sigma.max(axis=-1) - base_sigma_max[..., 0],
+            corridor.max(axis=-1) - base_corridor_max[..., 0],
+            consistency.min(axis=-1) - base_consistency_min[..., 0],
+            heading_align.min(axis=-1) - base_align_min[..., 0],
+            speed_diff.max(axis=-1) - base_speed_diff_max[..., 0],
+            overspeed.max(axis=-1) - base_overspeed_max[..., 0],
+            path_length - base_path_length,
+        ],
+        axis=-1,
+    )
+    if features.shape[-1] != len(BEV_RISK_FEATURE_NAMES):
+        raise RuntimeError("BEV risk feature dimension mismatch")
+    return np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32
+    )
+
+
 class SafeActionPolicy(nn.Module):
     """Compact policy predicting PDM utility, safety risk and lateral params."""
 
@@ -218,6 +444,8 @@ class SafeActionPolicy(nn.Module):
         candidate_betas: tuple[float, ...] = DEFAULT_CANDIDATE_BETAS,
         max_lateral: float = 0.08,
         max_yaw: float = 0.012,
+        bev_dim: int = 0,
+        bev_hidden: int = 128,
     ) -> None:
         super().__init__()
         self.input_dim = int(input_dim)
@@ -226,6 +454,8 @@ class SafeActionPolicy(nn.Module):
         self.candidate_betas = tuple(float(value) for value in candidate_betas)
         self.max_lateral = float(max_lateral)
         self.max_yaw = float(max_yaw)
+        self.bev_dim = int(bev_dim)
+        self.bev_hidden = int(bev_hidden)
         self.register_buffer(
             "betas", torch.tensor(self.candidate_betas, dtype=torch.float32)
         )
@@ -240,13 +470,41 @@ class SafeActionPolicy(nn.Module):
             nn.Linear(self.hidden_dim, self.hidden_dim),
             nn.GELU(),
         )
-        self.utility_head = nn.Linear(self.hidden_dim, len(self.candidate_betas))
-        self.risk_head = nn.Linear(self.hidden_dim, len(self.candidate_betas))
+        if self.bev_dim > 0:
+            self.bev_encoder = nn.Sequential(
+                nn.LayerNorm(self.bev_dim),
+                nn.Linear(self.bev_dim, self.bev_hidden),
+                nn.GELU(),
+                nn.Linear(self.bev_hidden, self.bev_hidden),
+                nn.GELU(),
+            )
+            head_dim = self.hidden_dim + self.bev_hidden + 1
+            self.utility_head = nn.Sequential(
+                nn.Linear(head_dim, 128),
+                nn.GELU(),
+                nn.Linear(128, 1),
+            )
+            self.risk_head = nn.Sequential(
+                nn.Linear(head_dim, 128),
+                nn.GELU(),
+                nn.Linear(128, 1),
+            )
+        else:
+            self.utility_head = nn.Linear(
+                self.hidden_dim, len(self.candidate_betas)
+            )
+            self.risk_head = nn.Linear(
+                self.hidden_dim, len(self.candidate_betas)
+            )
         self.lateral_head = nn.Linear(self.hidden_dim, 2)
         nn.init.zeros_(self.lateral_head.weight)
         nn.init.zeros_(self.lateral_head.bias)
 
-    def forward(self, features: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward(
+        self,
+        features: torch.Tensor,
+        bev_risk: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         hidden = self.trunk(features)
         lateral = torch.tanh(self.lateral_head(hidden))
         lateral = torch.stack(
@@ -256,9 +514,27 @@ class SafeActionPolicy(nn.Module):
             ],
             dim=-1,
         )
+        if self.bev_dim > 0:
+            if bev_risk is None:
+                raise ValueError("bev_risk is required when bev_dim > 0")
+            bev = self.bev_encoder(bev_risk)
+            count = features.shape[0]
+            candidate_count = len(self.candidate_betas)
+            scene = hidden[:, None, :].expand(count, candidate_count, -1)
+            beta_scalar = (
+                self.betas[None, :, None]
+                .expand(count, candidate_count, 1)
+                / 0.5
+            )
+            fused = torch.cat([scene, bev, beta_scalar], dim=-1)
+            utility = self.utility_head(fused).squeeze(-1)
+            risk_logits = self.risk_head(fused).squeeze(-1)
+        else:
+            utility = self.utility_head(hidden)
+            risk_logits = self.risk_head(hidden)
         return {
-            "utility": self.utility_head(hidden),
-            "risk_logits": self.risk_head(hidden),
+            "utility": utility,
+            "risk_logits": risk_logits,
             "lateral": lateral,
         }
 
@@ -270,6 +546,8 @@ class SafeActionPolicy(nn.Module):
             "candidate_betas": list(self.candidate_betas),
             "max_lateral": self.max_lateral,
             "max_yaw": self.max_yaw,
+            "bev_dim": self.bev_dim,
+            "bev_hidden": self.bev_hidden,
         }
 
     @classmethod

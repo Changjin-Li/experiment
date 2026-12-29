@@ -1,0 +1,7 @@
+# Candidate-conditioned memory BEV risk features for navtest tokens.
+route_bev: outputs/memflow/route_bev_navtest.npz
+base_npz: outputs/evaluation/navtest_action_features.npz
+base_key: base_phys
+candidate_betas: "0.0,0.15,0.30,0.50"
+out: outputs/memflow/safe_action_policy/bev_risk_navtest.npz
+chunk_size: 2048

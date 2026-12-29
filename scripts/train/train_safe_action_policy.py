@@ -25,6 +25,7 @@ from memwam.memflow.safe_action_policy import (
     build_policy_features,
     build_policy_targets,
     extrapolate_policy_pose_torch,
+    load_bev_risk_features,
     safe_action_policy_loss,
     select_beta_indices,
 )
@@ -154,14 +155,18 @@ def load_policy_dataset(args) -> dict[str, object]:
 
     val_mask = np.load(args.val_mask).astype(bool)
     val_flags = val_mask[matched_rows_array]
+    matched_tokens = [packed_tokens[index] for index in matched_rows_array]
+    bev_risk = load_bev_risk_features(args.bev_risk, matched_tokens)
     log(
         f"train rows={int((~val_flags).sum())} "
-        f"val rows={int(val_flags.sum())}"
+        f"val rows={int(val_flags.sum())} "
+        f"bev_risk={bev_risk.shape}"
     )
     return {
-        "tokens": [packed_tokens[index] for index in matched_rows_array],
+        "tokens": matched_tokens,
         "logs": [packed_logs[index] for index in matched_rows_array],
         "features": features,
+        "bev_risk": bev_risk,
         "base_norm": base_norm,
         "base_phys": base_phys,
         "target_phys": target_phys,
@@ -255,6 +260,7 @@ def run_epoch(
             continue
         index = torch.from_numpy(row_batch.astype(np.int64)).to(device)
         features = arrays["features"][index]
+        bev_risk = arrays["bev_risk"][index]
         base_phys = arrays["base_phys"][index]
         target_phys = arrays["target_phys"][index]
         utility_target = arrays["utility_target"][index]
@@ -262,7 +268,7 @@ def run_epoch(
         sample_weight = arrays["sample_weight"][index]
         candidate_phys = candidate_pose_tensor(base_phys, betas)
         with torch.set_grad_enabled(optimizer is not None):
-            outputs = model(features)
+            outputs = model(features, bev_risk=bev_risk)
             loss, metrics = safe_action_policy_loss(
                 outputs,
                 target_utility=utility_target,
@@ -319,8 +325,13 @@ def main() -> None:
         "--val_mask", default="outputs/memflow/pattern_memory_mvp/val_mask.npy"
     )
     parser.add_argument("--out", default="outputs/memflow/safe_action_policy")
+    parser.add_argument(
+        "--bev_risk",
+        default="outputs/memflow/safe_action_policy/bev_risk_trainval.npz",
+    )
     parser.add_argument("--candidate_betas", default="0.0,0.15,0.30,0.50")
     parser.add_argument("--hidden_dim", type=int, default=256)
+    parser.add_argument("--bev_hidden", type=int, default=128)
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--max_lateral", type=float, default=0.08)
     parser.add_argument("--max_yaw", type=float, default=0.012)
@@ -352,6 +363,7 @@ def main() -> None:
         "candidates",
         "val_mask",
         "out",
+        "bev_risk",
     ):
         setattr(args, name, resolve(getattr(args, name)))
     os.makedirs(args.out, exist_ok=True)
@@ -374,6 +386,7 @@ def main() -> None:
         ).to(device)
         for key in (
             "features",
+            "bev_risk",
             "base_phys",
             "target_phys",
             "utility_target",
@@ -389,6 +402,8 @@ def main() -> None:
         candidate_betas=betas_tuple,
         max_lateral=float(args.max_lateral),
         max_yaw=float(args.max_yaw),
+        bev_dim=int(device_arrays["bev_risk"].shape[-1]),
+        bev_hidden=int(args.bev_hidden),
     ).to(device)
     log(f"model params={sum(p.numel() for p in model.parameters()) / 1e6:.3f}M")
     optimizer = torch.optim.AdamW(
@@ -419,9 +434,11 @@ def main() -> None:
         scheduler.step()
         model.eval()
         with torch.no_grad():
-            outputs = model(device_arrays["features"][
-                torch.from_numpy(val_rows.astype(np.int64)).to(device)
-            ])
+            val_index = torch.from_numpy(val_rows.astype(np.int64)).to(device)
+            outputs = model(
+                device_arrays["features"][val_index],
+                bev_risk=device_arrays["bev_risk"][val_index],
+            )
             utility = outputs["utility"].cpu().numpy()
             risk_logits = outputs["risk_logits"].cpu().numpy()
         chosen = select_beta_indices(

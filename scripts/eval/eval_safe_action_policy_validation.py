@@ -25,6 +25,7 @@ from memwam.memflow.safe_action_policy import (
     SafeActionPolicy,
     apply_safe_action,
     kinematic_feasibility,
+    load_bev_risk_features,
     select_beta_indices,
 )
 from scripts.train.train_safe_action_policy import load_policy_dataset
@@ -45,6 +46,7 @@ def resolve(value: str) -> str:
 def predict_policy(
     model: SafeActionPolicy,
     features: np.ndarray,
+    bev_risk: np.ndarray,
     base_phys: np.ndarray,
     betas: np.ndarray,
     args,
@@ -56,7 +58,10 @@ def predict_policy(
             batch = torch.from_numpy(
                 features[offset : offset + int(args.batch_size)]
             ).to(device)
-            outputs = model(batch)
+            risk_batch = torch.from_numpy(
+                bev_risk[offset : offset + int(args.batch_size)]
+            ).to(device)
+            outputs = model(batch, bev_risk=risk_batch)
             outputs_list.append(
                 {
                     "utility": outputs["utility"].cpu().numpy(),
@@ -286,6 +291,10 @@ def main() -> None:
     parser.add_argument(
         "--out", default="outputs/evaluation/val_safe_action_policy"
     )
+    parser.add_argument(
+        "--bev_risk",
+        default="outputs/memflow/safe_action_policy/bev_risk_trainval.npz",
+    )
     parser.add_argument("--candidate_betas", default="0.0,0.15,0.30,0.50")
     parser.add_argument("--risk_select_weight", type=float, default=1.0)
     parser.add_argument("--select_margin", type=float, default=0.0)
@@ -319,6 +328,7 @@ def main() -> None:
         "candidates",
         "val_mask",
         "out",
+        "bev_risk",
     ):
         setattr(args, name, resolve(getattr(args, name)))
     os.makedirs(args.out, exist_ok=True)
@@ -334,6 +344,8 @@ def main() -> None:
     data = load_policy_dataset(args)
     val_rows = np.flatnonzero(np.asarray(data["val_flags"], dtype=bool))
     features = np.asarray(data["features"], dtype=np.float32)[val_rows]
+    bev_risk_all = load_bev_risk_features(args.bev_risk, data["tokens"])
+    bev_risk = bev_risk_all[val_rows]
     base_phys = np.asarray(data["base_phys"], dtype=np.float32)[val_rows]
     model = SafeActionPolicy.load(args.checkpoint, device)
     log(
@@ -350,7 +362,10 @@ def main() -> None:
                 batch = torch.from_numpy(
                     features[offset : offset + int(args.batch_size)]
                 ).to(device)
-                output = model(batch)
+                risk_batch = torch.from_numpy(
+                    bev_risk[offset : offset + int(args.batch_size)]
+                ).to(device)
+                output = model(batch, bev_risk=risk_batch)
                 outputs_list.append(
                     {
                         "utility": output["utility"].cpu().numpy(),
@@ -407,7 +422,7 @@ def main() -> None:
             log(json.dumps(item))
         return
     prediction = predict_policy(
-        model, features, base_phys, betas, args, device
+        model, features, bev_risk, base_phys, betas, args, device
     )
     if args.source == "cached":
         if int(args.use_lateral):
