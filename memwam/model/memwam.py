@@ -21,6 +21,7 @@ from memwam.model.memory.banks import (
     MemoryValueEncoder,
     PrototypeMemory,
     StaticMemoryEncoder,
+    StaticMetaEncoder,
 )
 from memwam.model.memory.reader import (
     MemoryFusionTransformer,
@@ -54,6 +55,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "route_patch_size": 8,
     "visual_dim": 0,
     "prototype_count": 32,
+    "prototype_slots": 8,
+    "memory_top_k": 8,
+    "static_meta_tokens": 4,
     "num_memory_tokens": 8,
     "planner_modes": 4,
     "critic_hidden_dim": 256,
@@ -94,6 +98,18 @@ class MemWAM(nn.Module):
             latent_height=int(merged["latent_height"]),
             latent_width=int(merged["latent_width"]),
         )
+        self.static_meta_encoder = StaticMetaEncoder(
+            d_model=self.d_model,
+            heads=int(merged["heads"]),
+            num_tokens=int(merged.get("static_meta_tokens", 4)),
+            latent_frames=int(merged["latent_frames"]),
+            latent_height=int(merged["latent_height"]),
+            latent_width=int(merged["latent_width"]),
+            patch_t=int(merged["patch_t"]),
+            patch_h=int(merged["patch_h"]),
+            patch_w=int(merged["patch_w"]),
+            dropout=float(merged["dropout"]),
+        )
         self.memory_key_encoder = MemoryKeyEncoder(
             self.d_model, self.d_model
         )
@@ -109,10 +125,13 @@ class MemWAM(nn.Module):
             count=int(merged["prototype_count"]),
             heads=int(merged["heads"]),
             dropout=float(merged["dropout"]),
+            slots=int(merged.get("prototype_slots", 8)),
         )
         self.memory_reader = MemoryReader(
             self.d_model,
             key_dim=self.d_model,
+            top_k=int(merged.get("memory_top_k", 8)),
+            heads=int(merged["heads"]),
             dropout=float(merged["dropout"]),
         )
         self.memory_fusion = MemoryFusionTransformer(
@@ -206,9 +225,25 @@ class MemWAM(nn.Module):
         bank_keys: torch.Tensor | None = None,
         bank_values: torch.Tensor | None = None,
         bank_mask: torch.Tensor | None = None,
+        memory_reliability: torch.Tensor | None = None,
+        memory_variance: torch.Tensor | None = None,
+        memory_band_precision: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         static_tokens = self.static_encoder(memory_latent)
-        prototypes = self.prototype_memory(scene_output["tokens"])
+        static_meta_tokens = None
+        if (
+            memory_reliability is not None
+            and memory_variance is not None
+            and memory_band_precision is not None
+        ):
+            static_meta_tokens = self.static_meta_encoder(
+                memory_reliability,
+                memory_variance,
+                memory_band_precision,
+            )
+        prototypes = self.prototype_memory(
+            scene_output["tokens"], scene_output["token_mask"]
+        )
         if bank_keys is None and len(self.memory_bank) > 0:
             bank_keys = self.memory_bank.keys
             bank_values = self.memory_bank.values
@@ -220,14 +255,21 @@ class MemWAM(nn.Module):
             bank_mask=bank_mask,
         )
         episodic_tokens = None
+        episodic_mask = None
         if episodic["weights"] is not None:
             episodic_tokens = episodic["tokens"]
+            episodic_mask = episodic["slot_mask"]
+        source_tokens = dict(scene_output.get("source_tokens", {}))
+        if static_meta_tokens is not None:
+            source_tokens["static_meta"] = static_meta_tokens
         fused = self.memory_fusion(
             scene_output["tokens"],
             scene_output["token_mask"],
             episodic_tokens=episodic_tokens,
+            episodic_mask=episodic_mask,
             prototype_tokens=prototypes["tokens"],
             static_tokens=static_tokens,
+            source_tokens=source_tokens,
         )
         condition_tokens = torch.cat(
             [
@@ -261,9 +303,13 @@ class MemWAM(nn.Module):
             "condition_mask": condition_mask,
             "episodic_tokens": episodic["tokens"],
             "episodic_weights": episodic["weights"],
+            "episodic_similarities": episodic["similarities"],
+            "episodic_slot_mask": episodic["slot_mask"],
             "episodic_active": episodic["active"],
             "prototype_weights": prototypes["weights"],
             "prototype_balance_loss": prototypes["balance_loss"],
+            "static_meta_tokens": static_meta_tokens,
+            "source_gates": fused.get("source_gates"),
         }
 
     def encode_scene_memory(
@@ -280,6 +326,9 @@ class MemWAM(nn.Module):
             bank_keys=bank_keys,
             bank_values=bank_values,
             bank_mask=bank_mask,
+            memory_reliability=batch.get("memory_reliability"),
+            memory_variance=batch.get("memory_variance"),
+            memory_band_precision=batch.get("memory_band_precision"),
         )
         return scene_output, memory_output
 
@@ -435,6 +484,7 @@ class MemWAM(nn.Module):
             modules = [
                 self.scene_encoder,
                 self.static_encoder,
+                self.static_meta_encoder,
                 self.prototype_memory,
                 self.memory_reader,
                 self.memory_fusion,

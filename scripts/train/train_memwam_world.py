@@ -403,6 +403,7 @@ def main() -> None:
         model.train()
         running: dict[str, float] = {}
         batches = 0
+        epoch_started = time.time()
         limit_train = int(train_cfg.get("limit_train_batches", 0))
         for batch_index, batch in enumerate(train_loader):
             if limit_train > 0 and batch_index >= limit_train:
@@ -435,6 +436,13 @@ def main() -> None:
             for key, value in metrics.items():
                 running[key] = running.get(key, 0.0) + float(value)
             batches += 1
+            if batches % 20 == 0:
+                log(
+                    f"epoch={epoch} batch={batches}/{len(train_loader)} "
+                    f"loss={running.get('loss', 0.0) / batches:.5f} "
+                    f"elapsed={time.time() - epoch_started:.1f}s",
+                    log_file,
+                )
         epoch_metrics = {
             key: value / max(batches, 1)
             for key, value in running.items()
@@ -474,7 +482,8 @@ def main() -> None:
             f"epoch={epoch} train_loss={epoch_metrics.get('loss', 0):.5f} "
             f"val_loss={record.get('validation', {}).get('loss', -1):.5f} "
             f"prior_ade={record.get('validation', {}).get('prior_action_ade', -1):.5f} "
-            f"planner_ade={record.get('validation', {}).get('planner_ade', -1):.5f}",
+            f"planner_ade={record.get('validation', {}).get('planner_ade', -1):.5f} "
+            f"seconds={time.time() - epoch_started:.1f}",
             log_file,
         )
     model.save(

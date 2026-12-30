@@ -136,6 +136,15 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
         self.action_quality = np.load(
             os.path.join(self.cache_dir, "action_quality.npy"), mmap_mode="r"
         )
+        self.memory_reliability = self._optional_array(
+            "memory_reliability.npy"
+        )
+        self.memory_variance = self._optional_array(
+            "memory_variance.npy"
+        )
+        self.memory_band_precision = self._optional_array(
+            "memory_band_precision.npy"
+        )
         self.route_store = (
             _TokenFeatureStore(route_bev_path, "route_bev")
             if bool(use_route_bev) and route_bev_path
@@ -151,6 +160,12 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
             if bool(use_visual) and visual_features_path
             else _TokenFeatureStore("", "features")
         )
+
+    def _optional_array(self, name: str):
+        path = os.path.join(self.cache_dir, name)
+        if not os.path.isfile(path):
+            return None
+        return np.load(path, mmap_mode="r")
 
     def __len__(self) -> int:
         return len(self.records)
@@ -215,6 +230,19 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
             sample["visual_features"] = torch.from_numpy(
                 np.asarray(visual, dtype=np.float32)
             )
+        for key, array in (
+            ("memory_reliability", self.memory_reliability),
+            ("memory_variance", self.memory_variance),
+            ("memory_band_precision", self.memory_band_precision),
+        ):
+            if array is not None:
+                sample[key] = torch.from_numpy(
+                    np.array(
+                        array[memory_index],
+                        dtype=np.float32,
+                        copy=True,
+                    )
+                )
         return sample
 
 

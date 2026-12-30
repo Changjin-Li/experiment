@@ -62,6 +62,9 @@ def make_batch() -> dict[str, torch.Tensor]:
         "context": torch.randn(batch, 9),
         "visual_features": torch.randn(batch, 16),
         "memory_latent": torch.randn(batch, 8, 1, 8, 14),
+        "memory_reliability": torch.randn(batch, 1, 8, 14),
+        "memory_variance": torch.randn(batch, 1, 8, 14),
+        "memory_band_precision": torch.randn(batch, 4, 3),
         "video_target": torch.randn(batch, 8, 1,8, 14),
         "action_target": torch.randn(batch, 4, 3),
     }
@@ -86,7 +89,12 @@ def test_memwam_forward_and_losses() -> None:
     assert scene["tokens"].shape[0] == 2
     assert memory["memory_tokens"].shape == (2, 2, 32)
     assert memory["episodic_weights"].shape == (2, 5)
-    assert memory["episodic_tokens"].shape == (2, 1, 32)
+    assert memory["episodic_tokens"].shape == (2, 5, 32)
+    assert memory["episodic_slot_mask"].shape == (2, 5)
+    assert memory["episodic_similarities"].shape == (2, 5)
+    assert memory["prototype_weights"].shape == (2, 8, 4)
+    assert memory["static_meta_tokens"].shape == (2, 4, 32)
+    assert memory["source_gates"].shape == (3,)
     assert memory["condition_tokens"].shape[1] > 4
     prior = model.predict_prior(memory)
     assert prior["video_mu"].shape == (2, 4, 8 * 1 * 4 * 7)
@@ -173,6 +181,10 @@ def test_world_stage_freezes_memory_encoders() -> None:
     assert not any(
         id(p) in world_params
         for p in model.memory_value_encoder.parameters()
+    )
+    assert any(
+        id(p) in world_params
+        for p in model.static_meta_encoder.parameters()
     )
 
 

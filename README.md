@@ -102,11 +102,15 @@ The architecture separates memory construction from model inference:
 
 - `SceneEncoder` tokenizes raw route BEV, dynamic agents, ego/context and
   frozen SimWAM visual features, then fuses them with a Transformer;
-- `StaticMemoryEncoder` encodes static route memory latents into tokens;
-- `EpisodicMemoryBank` + `MemoryReader` retrieves train-split scene memories
-  with learned attention and log/token leakage masks;
-- `PrototypeMemory` stores trainable prototype/schema tokens;
-- `MemoryFusionTransformer` fuses all memory sources into compact memory tokens;
+- `StaticMemoryEncoder` and `StaticMetaEncoder` encode static scene memory
+  latents and reliability/variance/band metadata into independent tokens;
+- `EpisodicMemoryBank` + `MemoryReader` retrieves top-k historical memory slots
+  with learned similarity reliability gates, slot conflict reasoning and
+  log/token leakage masks;
+- `PrototypeMemory` stores trainable prototype/schema slots read by learned
+  scene queries;
+- `MemoryFusionTransformer` fuses scene, episodic, prototype, static and
+  route/appearance source tokens with per-source gates into memory tokens;
 - `MemoryConditionedLatentPrior` and `MemoryConditionedLatentFlow` predict
   video/action latent prior distributions and run coupled flow denoising;
 - `MultimodalPlannerHead` decodes learned trajectory modes;

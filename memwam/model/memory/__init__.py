@@ -6,6 +6,7 @@ from memwam.model.memory.banks import (
     MemoryValueEncoder,
     PrototypeMemory,
     StaticMemoryEncoder,
+    StaticMetaEncoder,
 )
 from memwam.model.memory.reader import (
     MemoryFusionTransformer,
@@ -18,6 +19,7 @@ __all__ = [
     "MemoryValueEncoder",
     "PrototypeMemory",
     "StaticMemoryEncoder",
+    "StaticMetaEncoder",
     "MemoryFusionTransformer",
     "MemoryReader",
 ]

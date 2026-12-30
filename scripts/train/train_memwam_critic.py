@@ -238,6 +238,11 @@ def main() -> None:
                     bank_keys=keys,
                     bank_values=values,
                     bank_mask=bank_mask,
+                    memory_reliability=moved.get("memory_reliability"),
+                    memory_variance=moved.get("memory_variance"),
+                    memory_band_precision=moved.get(
+                        "memory_band_precision"
+                    ),
                 )
                 action = moved[action_key]
                 outputs = model.predict_critic(scene, memory, action)

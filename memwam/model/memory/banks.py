@@ -6,6 +6,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from ..blocks import MultiHeadAttention
+
 
 class StaticMemoryEncoder(nn.Module):
     """Encode a static route/scene memory latent into tokens."""
@@ -44,6 +46,80 @@ class StaticMemoryEncoder(nn.Module):
         tokens = self.stem(memory_latent.float())
         tokens = tokens.flatten(2).transpose(1, 2)
         return self.norm(tokens + self.position)
+
+
+class StaticMetaEncoder(nn.Module):
+    """Encode static memory reliability, variance and band fields."""
+
+    def __init__(
+        self,
+        d_model: int,
+        heads: int = 4,
+        num_tokens: int = 4,
+        latent_frames: int = 3,
+        latent_height: int = 24,
+        latent_width: int = 42,
+        patch_t: int = 1,
+        patch_h: int = 4,
+        patch_w: int = 7,
+        band_features: int = 12,
+        dropout: float = 0.05,
+    ) -> None:
+        super().__init__()
+        self.patch_t = int(patch_t)
+        self.patch_h = int(patch_h)
+        self.patch_w = int(patch_w)
+        self.grid_t = int(latent_frames) // self.patch_t
+        self.grid_h = int(latent_height) // self.patch_h
+        self.grid_w = int(latent_width) // self.patch_w
+        num_map_tokens = self.grid_t * self.grid_h * self.grid_w
+        self.stem = nn.Conv3d(
+            2,
+            d_model,
+            kernel_size=(self.patch_t, self.patch_h, self.patch_w),
+            stride=(self.patch_t, self.patch_h, self.patch_w),
+        )
+        self.position = nn.Parameter(
+            torch.randn(1, num_map_tokens, d_model) * 0.02
+        )
+        self.band_proj = nn.Sequential(
+            nn.LayerNorm(int(band_features)),
+            nn.Linear(int(band_features), d_model),
+            nn.GELU(),
+            nn.Linear(d_model, d_model),
+        )
+        self.queries = nn.Parameter(
+            torch.randn(1, int(num_tokens), d_model) * 0.02
+        )
+        self.attention = MultiHeadAttention(
+            d_model, heads, dropout=dropout
+        )
+        self.norm = nn.LayerNorm(d_model)
+
+    def forward(
+        self,
+        reliability: torch.Tensor,
+        variance: torch.Tensor,
+        band_precision: torch.Tensor,
+    ) -> torch.Tensor:
+        maps = torch.cat(
+            [
+                reliability.float().unsqueeze(1),
+                variance.float().unsqueeze(1),
+            ],
+            dim=1,
+        )
+        tokens = self.stem(maps).flatten(2).transpose(1, 2)
+        tokens = tokens + self.position
+        band = self.band_proj(
+            band_precision.float().reshape(
+                band_precision.shape[0], -1
+            )
+        ).unsqueeze(1)
+        tokens = torch.cat([tokens, band], dim=1)
+        queries = self.queries.expand(tokens.shape[0], -1, -1)
+        pooled = self.attention(queries, tokens)
+        return self.norm(queries + pooled)
 
 
 class MemoryKeyEncoder(nn.Module):
@@ -115,7 +191,7 @@ class MemoryValueEncoder(nn.Module):
 
 
 class PrototypeMemory(nn.Module):
-    """Trainable prototype/schema memory with soft slot assignment."""
+    """Trainable prototype/schema memory with learned slot queries."""
 
     def __init__(
         self,
@@ -123,10 +199,12 @@ class PrototypeMemory(nn.Module):
         count: int = 32,
         heads: int = 4,
         dropout: float = 0.05,
+        slots: int = 8,
     ) -> None:
         super().__init__()
         self.count = int(count)
         self.d_model = int(d_model)
+        self.slots = int(slots)
         self.prototypes = nn.Parameter(
             torch.randn(self.count, d_model) * 0.02
         )
@@ -136,14 +214,31 @@ class PrototypeMemory(nn.Module):
             nn.GELU(),
             nn.Linear(d_model, d_model),
         )
+        self.scene_pool = nn.Linear(d_model, 1)
+        self.slot_queries = nn.Parameter(
+            torch.randn(1, self.slots, d_model) * 0.02
+        )
         self.out_norm = nn.LayerNorm(d_model)
 
     def forward(
-        self, scene_tokens: torch.Tensor
+        self,
+        scene_tokens: torch.Tensor,
+        scene_mask: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
-        query = self.query_proj(scene_tokens)
+        projected = self.query_proj(scene_tokens)
+        pool_logits = self.scene_pool(projected).squeeze(-1)
+        if scene_mask is not None:
+            pool_logits = pool_logits.masked_fill(
+                ~scene_mask.bool(), float("-inf")
+            )
+        pool_weights = torch.softmax(pool_logits, dim=-1)
+        context = (pool_weights.unsqueeze(-1) * projected).sum(dim=1)
+        queries = (
+            self.slot_queries.expand(scene_tokens.shape[0], -1, -1)
+            + context.unsqueeze(1)
+        )
         prototypes = F.normalize(self.prototypes, dim=-1)
-        logits = query @ prototypes.T / math.sqrt(float(self.d_model))
+        logits = queries @ prototypes.T / math.sqrt(float(self.d_model))
         weights = torch.softmax(logits, dim=-1)
         read = weights @ self.prototypes
         read = self.out_norm(read)

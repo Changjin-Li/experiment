@@ -163,6 +163,9 @@ def main() -> None:
                 bank_keys=bank_keys,
                 bank_values=bank_values,
                 bank_mask=bank_mask,
+                memory_reliability=moved.get("memory_reliability"),
+                memory_variance=moved.get("memory_variance"),
+                memory_band_precision=moved.get("memory_band_precision"),
             )
             prior = model.predict_prior(memory)
             target = moved["action_target"]

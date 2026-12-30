@@ -169,6 +169,7 @@ class SceneEncoder(nn.Module):
     ) -> dict[str, torch.Tensor]:
         token_chunks = []
         mask_chunks = []
+        source_tokens: dict[str, torch.Tensor] = {}
         batch = None
         for value in (
             route_bev,
@@ -184,9 +185,9 @@ class SceneEncoder(nn.Module):
             raise ValueError("at least one scene modality is required")
         if route_bev is not None:
             tokens = self.route_encoder(route_bev)
-            token_chunks.append(
-                tokens + self.modality_embedding[0]
-            )
+            route_tokens = tokens + self.modality_embedding[0]
+            token_chunks.append(route_tokens)
+            source_tokens["route"] = route_tokens
             mask_chunks.append(
                 torch.ones(
                     tokens.shape[:2], device=tokens.device, dtype=torch.bool
@@ -225,9 +226,9 @@ class SceneEncoder(nn.Module):
             and self.visual_encoder is not None
         ):
             tokens = self.visual_encoder(visual_features)
-            token_chunks.append(
-                tokens + self.modality_embedding[3]
-            )
+            appearance_tokens = tokens + self.modality_embedding[3]
+            token_chunks.append(appearance_tokens)
+            source_tokens["appearance"] = appearance_tokens
             mask_chunks.append(
                 torch.ones(
                     tokens.shape[:2], device=tokens.device, dtype=torch.bool
@@ -252,4 +253,5 @@ class SceneEncoder(nn.Module):
             "token_mask": mask,
             "pooled": pooled,
             "pool_weights": weights,
+            "source_tokens": source_tokens,
         }

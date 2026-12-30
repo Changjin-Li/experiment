@@ -22,6 +22,9 @@ model:
   route_patch_size: 8
   visual_dim: 7055
   prototype_count: 64
+  prototype_slots: 8
+  memory_top_k: 8
+  static_meta_tokens: 4
   num_memory_tokens: 8
   planner_modes: 4
   critic_hidden_dim: 256
