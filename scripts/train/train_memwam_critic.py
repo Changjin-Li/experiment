@@ -29,6 +29,7 @@ from memwam.memory.episodic.storage import (
     load_memory_bank_tensors,
 )
 from memwam.model import MemWAM
+from memwam.model.checkpoint import load_state_dict_compatible
 from memwam.model.objectives import critic_loss
 
 
@@ -90,7 +91,7 @@ def main() -> None:
         world_checkpoint, map_location="cpu", weights_only=False
     )
     model = MemWAM(**payload["model_config"])
-    model.load_state_dict(payload["state_dict"], strict=False)
+    load_state_dict_compatible(model, payload["state_dict"])
     model.set_trainable("critic")
     device_name = args.device or train_cfg.get("device", "cuda")
     device = torch.device(

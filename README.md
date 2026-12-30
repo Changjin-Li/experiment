@@ -116,9 +116,11 @@ The architecture separates memory construction from model inference:
 - `MultimodalPlannerHead` decodes learned trajectory modes;
 - `WorldPDMCritic` predicts PDM utility and safety-violation probabilities;
 - `SimWAMMemoryBridge` injects memory tokens into frozen SimWAM DiT blocks with
-  zero-initialized gated cross-attention adapters, while `SimWAMMemWAM` exposes
-  memory-conditioned initial video/action latents at a configurable handoff
-  time and keeps the baseline path intact when memory is absent.
+  zero-initialized gated cross-attention adapters (3072-d video / 1024-d action
+  experts; patched into the MoT post-block path used by real inference), while
+  `SimWAMMemWAM` exposes memory-conditioned initial video/action latents at a
+  configurable handoff time and keeps the baseline path intact when memory is
+  absent.
 
 Configs live in `configs/memwam/`:
 
@@ -126,7 +128,9 @@ Configs live in `configs/memwam/`:
   train-only episodic bank building;
 - `train_world.yaml`: model/data paths, memory bank settings and training
   hyperparameters for the memory-conditioned prior/flow/planner stage;
-- `train_critic.yaml`: world/PDM critic training on cached official PDM labels.
+- `train_critic.yaml`: world/PDM critic training on cached official PDM labels;
+- `eval_navtest.yaml`: memory-initialized SimWAM action inference and official
+  navtest PDMS scoring.
 
 Default outputs are organized under `outputs/memwam_model/`:
 
@@ -134,8 +138,9 @@ Default outputs are organized under `outputs/memwam_model/`:
 outputs/memwam_model/
   checkpoints/   # memory_encoder_best.pt, world_best.pt, critic_best.pt, *_last.pt
   memory_bank/   # memwam_bank.npz
-  logs/          # train_memory_encoder.log, build_memory_bank.log, train_world.log, eval_world.log
-  summaries/     # JSON summaries for encoder training, bank building, quality checks and eval
+  navtest_packed/ # navtest video/action/static-memory inference cache
+  logs/          # train_memory_encoder.log, train_world.log, eval_world.log, eval_navtest.log
+  summaries/     # JSON summaries for training, bank building, quality checks and eval
   eval/          # validation trace
 ```
 
@@ -157,6 +162,22 @@ python scripts/eval/eval_memwam.py \
 python scripts/train/train_memwam_critic.py \
   --config configs/memwam/train_critic.yaml
 ```
+
+Navtest inference and official PDMS evaluation:
+
+```bash
+python scripts/build/build_memwam_navtest_packed.py \
+  --records outputs/memflow/navtest_records.json \
+  --features outputs/evaluation/navtest_action_features.npz \
+  --out outputs/memwam_model/navtest_packed
+python scripts/eval/eval_memwam_navtest.py \
+  --config configs/memwam/eval_navtest.yaml
+```
+
+The navtest evaluator runs MemWAM memory-conditioned latent initialization
+through the frozen SimWAM action expert, writes all 12,146 official
+`pred_actions`, and scores them with the official PDM scorer; active memory
+scenes are also paired against the frozen SimWAM baseline.
 
 ## Official PDMS scoring
 

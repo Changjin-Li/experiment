@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 from memwam.model import MemWAM
+from memwam.model.checkpoint import load_state_dict_compatible
 from memwam.model.generation.latent_prior import (
     patchify_video_latent,
     unpatchify_video_latent,
@@ -47,7 +48,8 @@ def make_model() -> MemWAM:
         num_memory_tokens=2,
         planner_modes=3,
         critic_hidden_dim=32,
-        simwam_d_model=32,
+        simwam_video_dim=32,
+        simwam_action_dim=32,
         simwam_heads=2,
     )
 
@@ -197,7 +199,12 @@ def test_memory_bridge_and_lora() -> None:
         def forward(self, hidden: torch.Tensor) -> torch.Tensor:
             return self.proj(hidden)
 
-    bridge = SimWAMMemoryBridge(d_model=16, heads=2, dropout=0.0)
+    bridge = SimWAMMemoryBridge(
+        video_d_model=16,
+        action_d_model=16,
+        heads=2,
+        dropout=0.0,
+    )
     block = FakeBlock(16)
     bridge.attach_blocks([block], "video")
     hidden = torch.randn(2, 5, 16)
@@ -217,6 +224,89 @@ def test_memory_bridge_and_lora() -> None:
     assert torch.allclose(linear(inputs), lora(inputs))
     lora.up.weight.data.normal_()
     assert not torch.allclose(linear(inputs), lora(inputs))
+
+
+def test_bridge_patches_mot_post_block() -> None:
+    class FakeBlock(nn.Module):
+        pass
+
+    class FakeExpert(nn.Module):
+        def __init__(self, block: nn.Module) -> None:
+            super().__init__()
+            self.blocks = nn.ModuleList([block])
+
+    class FakeMot(nn.Module):
+        def _apply_expert_post_block(
+            self,
+            block,
+            residual_x,
+            mixed_attn_out,
+            gate_msa,
+            shift_mlp,
+            scale_mlp,
+            gate_mlp,
+            context_payload,
+        ):
+            return residual_x
+
+    class FakeModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.video_expert = FakeExpert(FakeBlock())
+            self.action_expert = FakeExpert(FakeBlock())
+            self.mot = FakeMot()
+
+    model = FakeModel()
+    bridge = SimWAMMemoryBridge(
+        video_d_model=16,
+        action_d_model=16,
+        heads=2,
+        dropout=0.0,
+    )
+    bridge.attach_simwam(model)
+    assert bridge._patched_mot is not None
+    assert len(bridge._modality_by_id) == 2
+    hidden = torch.randn(2, 4, 16)
+    memory = torch.randn(2, 3, 16)
+    kwargs = {
+        "mixed_attn_out": None,
+        "gate_msa": None,
+        "shift_mlp": None,
+        "scale_mlp": None,
+        "gate_mlp": None,
+        "context_payload": None,
+    }
+    with bridge.with_memory(memory):
+        plain = model.mot._apply_expert_post_block(
+            block=model.video_expert.blocks[0],
+            residual_x=hidden,
+            **kwargs,
+        )
+        assert torch.allclose(plain, hidden)
+        with torch.no_grad():
+            bridge.video_adapter.gate.fill_(0.5)
+        gated = model.mot._apply_expert_post_block(
+            block=model.video_expert.blocks[0],
+            residual_x=hidden,
+            **kwargs,
+        )
+        assert not torch.allclose(gated, hidden)
+    bridge.detach()
+    assert bridge._patched_mot is None
+
+
+def test_load_state_dict_compatible() -> None:
+    module = nn.Module()
+    module.current = nn.Linear(2, 2)
+    state = {
+        "current.weight": torch.zeros(2, 2),
+        "current.bias": torch.zeros(2),
+        "current.legacy": torch.zeros(5, 5),
+        "removed.weight": torch.zeros(3, 3),
+    }
+    report = load_state_dict_compatible(module, state)
+    assert "removed.weight" in report["unexpected_keys"]
+    assert "current.legacy" in report["unexpected_keys"]
 
 
 def test_simwam_memwam_interface() -> None:
@@ -242,6 +332,10 @@ def test_simwam_memwam_interface() -> None:
     assert wrapper.host_attached
     batch = make_batch()
     scene, memory = model.encode_scene_memory(batch)
+    projected = model.project_memory_for_simwam(memory)
+    assert projected["video"].shape == (2, 2, 32)
+    assert projected["action"].shape == (2, 2, 32)
+    assert projected["mask"].shape == (2, 2)
     prior = model.predict_prior(memory)
     init = wrapper.initial_latents(
         memory, prior, handoff_time=0.0, deterministic=True

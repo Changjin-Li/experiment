@@ -9,6 +9,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from memwam.model.checkpoint import load_state_dict_compatible
 from memwam.model.generation.critic import WorldPDMCritic
 from memwam.model.generation.latent_prior import (
     MemoryConditionedLatentFlow,
@@ -61,8 +62,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "num_memory_tokens": 8,
     "planner_modes": 4,
     "critic_hidden_dim": 256,
-    "simwam_d_model": 768,
-    "simwam_heads": 8,
+    "simwam_video_dim": 3072,
+    "simwam_action_dim": 1024,
+    "simwam_heads": 24,
 }
 
 
@@ -190,12 +192,18 @@ class MemWAM(nn.Module):
         self.memory_bank = EpisodicMemoryBank(
             key_dim=self.d_model, value_dim=self.d_model
         )
-        self.memory_to_simwam = nn.Linear(
-            self.d_model, int(merged["simwam_d_model"])
+        video_dim = int(
+            merged.get("simwam_video_dim", 3072)
         )
+        action_dim = int(
+            merged.get("simwam_action_dim", 1024)
+        )
+        self.memory_to_video = nn.Linear(self.d_model, video_dim)
+        self.memory_to_action = nn.Linear(self.d_model, action_dim)
         self.memory_bridge = SimWAMMemoryBridge(
-            d_model=int(merged["simwam_d_model"]),
-            heads=int(merged["simwam_heads"]),
+            video_d_model=video_dim,
+            action_d_model=action_dim,
+            heads=int(merged.get("simwam_heads", 24)),
             dropout=float(merged["dropout"]),
         )
         self.simwam_attached_modules: list[str] = []
@@ -384,20 +392,28 @@ class MemWAM(nn.Module):
 
     def project_memory_for_simwam(
         self, memory_output: dict[str, Any]
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        tokens = self.memory_to_simwam(memory_output["memory_tokens"])
+    ) -> dict[str, torch.Tensor]:
+        tokens = memory_output["memory_tokens"]
         mask = torch.ones(
             tokens.shape[:2],
             device=tokens.device,
             dtype=torch.bool,
         )
-        return tokens, mask
+        return {
+            "video": self.memory_to_video(tokens),
+            "action": self.memory_to_action(tokens),
+            "mask": mask,
+        }
 
     @contextmanager
     def bind_simwam_memory(self, memory_output: dict[str, Any]):
-        tokens, mask = self.project_memory_for_simwam(memory_output)
-        with self.memory_bridge.with_memory(tokens, mask):
-            yield tokens, mask
+        projected = self.project_memory_for_simwam(memory_output)
+        with self.memory_bridge.with_memory(
+            projected["video"],
+            projected["mask"],
+            action_memory_tokens=projected["action"],
+        ):
+            yield projected
 
     def attach_simwam(self, host_model: nn.Module) -> None:
         self.memory_bridge.attach_simwam(host_model)
@@ -477,7 +493,11 @@ class MemWAM(nn.Module):
                 self.memory_value_encoder,
             ]
         elif stage == "adapter":
-            modules = [self.memory_to_simwam, self.memory_bridge]
+            modules = [
+                self.memory_to_video,
+                self.memory_to_action,
+                self.memory_bridge,
+            ]
         elif stage == "all":
             return list(self.parameters())
         else:
@@ -491,7 +511,6 @@ class MemWAM(nn.Module):
                 self.latent_prior,
                 self.latent_flow,
                 self.planner,
-                self.memory_to_simwam,
             ]
         return [p for module in modules for p in module.parameters()]
 
@@ -522,5 +541,5 @@ class MemWAM(nn.Module):
             path, map_location=map_location, weights_only=False
         )
         model = cls(**payload["model_config"])
-        model.load_state_dict(payload["state_dict"], strict=False)
+        load_state_dict_compatible(model, payload["state_dict"])
         return model

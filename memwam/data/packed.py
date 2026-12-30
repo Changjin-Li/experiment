@@ -108,17 +108,24 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
         use_route_bev: bool = True,
         use_agents: bool = True,
         use_visual: bool = True,
+        require_targets: bool = True,
     ) -> None:
         self.records = list(records)
         self.cache_dir = os.path.abspath(cache_dir)
-        self.target_latents = np.load(
-            os.path.join(self.cache_dir, "target_latents.npy"), mmap_mode="r"
-        )
+        target_path = os.path.join(self.cache_dir, "target_latents.npy")
+        action_path = os.path.join(self.cache_dir, "action_target.npy")
+        if os.path.isfile(target_path) and os.path.isfile(action_path):
+            self.target_latents = np.load(target_path, mmap_mode="r")
+            self.action_target = np.load(action_path, mmap_mode="r")
+        elif bool(require_targets):
+            raise FileNotFoundError(
+                f"packed targets missing in {self.cache_dir}"
+            )
+        else:
+            self.target_latents = None
+            self.action_target = None
         self.memory_latents = np.load(
             os.path.join(self.cache_dir, "memory_latents.npy"), mmap_mode="r"
-        )
-        self.action_target = np.load(
-            os.path.join(self.cache_dir, "action_target.npy"), mmap_mode="r"
         )
         self.action_prior = np.load(
             os.path.join(self.cache_dir, "action_prior.npy"), mmap_mode="r"
@@ -179,18 +186,12 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
             "token": token,
             "log": str(record.get("log", "")),
             "memory_index": torch.tensor(memory_index, dtype=torch.long),
-            "video_target": torch.from_numpy(
-                np.array(self.target_latents[row], dtype=np.float32, copy=True)
-            ),
             "memory_latent": torch.from_numpy(
                 np.array(
                     self.memory_latents[memory_index],
                     dtype=np.float32,
                     copy=True,
                 )
-            ),
-            "action_target": torch.from_numpy(
-                np.array(self.action_target[row], dtype=np.float32, copy=True)
             ),
             "action_prior": torch.from_numpy(
                 np.array(self.action_prior[row], dtype=np.float32, copy=True)
@@ -212,6 +213,14 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
                 float(self.action_quality[row]), dtype=torch.float32
             ),
         }
+        if self.target_latents is not None:
+            sample["video_target"] = torch.from_numpy(
+                np.array(self.target_latents[row], dtype=np.float32, copy=True)
+            )
+        if self.action_target is not None:
+            sample["action_target"] = torch.from_numpy(
+                np.array(self.action_target[row], dtype=np.float32, copy=True)
+            )
         route = self.route_store.get(token)
         if route is not None:
             sample["route_bev"] = torch.from_numpy(

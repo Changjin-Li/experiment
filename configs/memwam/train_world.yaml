@@ -28,8 +28,9 @@ model:
   num_memory_tokens: 8
   planner_modes: 4
   critic_hidden_dim: 256
-  simwam_d_model: 768
-  simwam_heads: 8
+  simwam_video_dim: 3072
+  simwam_action_dim: 1024
+  simwam_heads: 24
 
 data:
   packed_cache: outputs/memflow/packed_cache

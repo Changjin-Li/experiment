@@ -30,6 +30,7 @@ from memwam.memory.episodic.storage import (
     pairwise_exclusion_mask,
 )
 from memwam.model import MemWAM
+from memwam.model.checkpoint import load_state_dict_compatible
 from memwam.model.generation.latent_prior import patchify_video_latent
 from memwam.model.objectives import (
     flow_matching_loss,
@@ -333,8 +334,14 @@ def main() -> None:
         payload = torch.load(
             resume_path, map_location="cpu", weights_only=False
         )
-        model.load_state_dict(payload["state_dict"], strict=False)
-        log(f"resumed={resume_path}", log_file)
+        report = load_state_dict_compatible(
+            model, payload["state_dict"]
+        )
+        log(
+            f"resumed={resume_path} missing={len(report['missing_keys'])} "
+            f"skipped={len(report['unexpected_keys'])}",
+            log_file,
+        )
     model.to(device)
     model.set_trainable(train_cfg.get("stage", "world"))
     bank_path = resolve(args.memory_bank or bank_cfg.get("path", ""))

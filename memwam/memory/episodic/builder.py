@@ -16,6 +16,7 @@ from memwam.data.packed import (
 )
 from memwam.memory.episodic.storage import save_memory_bank
 from memwam.model import MemWAM
+from memwam.model.checkpoint import load_state_dict_compatible
 
 
 def _resolve(value: str, repo_root: str) -> str:
@@ -102,7 +103,7 @@ def build_memory_bank(
         )
         model_config = payload["model_config"]
         model = MemWAM(**model_config)
-        model.load_state_dict(payload["state_dict"], strict=False)
+        load_state_dict_compatible(model, payload["state_dict"])
         config = dict(config)
         config["model"] = model_config
         if log_fn is not None:

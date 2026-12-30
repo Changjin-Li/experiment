@@ -101,15 +101,14 @@ class SimWAMMemWAM(nn.Module):
         else:
             init_video = video_latent
             init_action = action_latent
-        memory_tokens, memory_mask = self.memwam.project_memory_for_simwam(
-            memory_output
-        )
+        projected = self.memwam.project_memory_for_simwam(memory_output)
         return {
             "video_latent_t0": init_video,
             "action_t0": init_action,
             "video_prior_latent": video_latent,
             "action_prior": action_latent,
-            "memory_tokens": memory_tokens,
-            "memory_mask": memory_mask,
+            "video_memory_tokens": projected["video"],
+            "action_memory_tokens": projected["action"],
+            "memory_mask": projected["mask"],
             "handoff_time": torch.tensor(t0),
         }

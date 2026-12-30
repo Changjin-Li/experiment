@@ -28,6 +28,7 @@ from memwam.memory.episodic.storage import (
     load_memory_bank_tensors,
 )
 from memwam.model import MemWAM
+from memwam.model.checkpoint import load_state_dict_compatible
 
 
 def resolve(value: str) -> str:
@@ -68,7 +69,7 @@ def main() -> None:
     )
     model_config = payload["model_config"]
     model = MemWAM(**model_config)
-    model.load_state_dict(payload["state_dict"], strict=False)
+    load_state_dict_compatible(model, payload["state_dict"])
     train_cfg = dict(config.get("training", {}))
     data_cfg = dict(config.get("data", {}))
     bank_cfg = dict(config.get("memory_bank", {}))
