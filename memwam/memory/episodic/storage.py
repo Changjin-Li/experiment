@@ -60,14 +60,19 @@ def build_bank_mask(
         log if log else token
         for token, log in zip(query_tokens, query_logs)
     ]
-    mask = torch.tensor(
-        [
-            [bank_key != query_key for bank_key in bank_keys]
-            for query_key in query_keys
-        ],
+    positions: dict[str, list[int]] = {}
+    for index, key in enumerate(bank_keys):
+        positions.setdefault(key, []).append(index)
+    mask = torch.ones(
+        len(query_keys),
+        len(bank_keys),
         device=device,
         dtype=torch.bool,
     )
+    for row, key in enumerate(query_keys):
+        matched = positions.get(key)
+        if matched:
+            mask[row, matched] = False
     return mask
 
 

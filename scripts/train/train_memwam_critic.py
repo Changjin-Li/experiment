@@ -215,6 +215,7 @@ def main() -> None:
         total_metrics: dict[str, float] = {}
         batches = 0
         training = optimizer_obj is not None
+        started = time.time()
         model.train() if training else model.eval()
         context = torch.enable_grad() if training else torch.no_grad()
         with context:
@@ -266,6 +267,13 @@ def main() -> None:
                         total_metrics.get(key, 0.0) + float(value)
                     )
                 batches += 1
+                if training and batches % 20 == 0:
+                    log(
+                        f"batch={batches}/{len(loader)} "
+                        f"loss={total_metrics.get('critic_loss', 0.0) / batches:.5f} "
+                        f"elapsed={time.time() - started:.1f}s",
+                        log_file,
+                    )
         return {
             key: value / max(batches, 1)
             for key, value in total_metrics.items()

@@ -181,7 +181,10 @@ class SimWAMMemoryBridge(nn.Module):
         ):
             return hidden
         adapter = self._adapter(modality)
-        if float(adapter.gate.detach().abs().max()) == 0.0:
+        if (
+            not self.training
+            and float(adapter.gate.detach().abs().max()) == 0.0
+        ):
             return hidden
         batch = hidden.shape[0]
         if memory.shape[0] == 1 and batch > 1:

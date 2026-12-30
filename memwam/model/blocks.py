@@ -94,9 +94,7 @@ class MultiHeadAttention(nn.Module):
                 mask, dtype=q.dtype
             ).masked_fill(~mask, float("-inf"))
         attended = F.scaled_dot_product_attention(
-            q,
-            k,
-            v,
+            q, k, v,
             attn_mask=mask,
             dropout_p=self.dropout if self.training else 0.0,
         )

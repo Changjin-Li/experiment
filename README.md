@@ -129,6 +129,8 @@ Configs live in `configs/memwam/`:
 - `train_world.yaml`: model/data paths, memory bank settings and training
   hyperparameters for the memory-conditioned prior/flow/planner stage;
 - `train_critic.yaml`: world/PDM critic training on cached official PDM labels;
+- `train_adapter.yaml`: memory-adapter training against the frozen SimWAM
+  action expert;
 - `eval_navtest.yaml`: memory-initialized SimWAM action inference and official
   navtest PDMS scoring.
 
@@ -161,6 +163,8 @@ python scripts/eval/eval_memwam.py \
   --config configs/memwam/train_world.yaml
 python scripts/train/train_memwam_critic.py \
   --config configs/memwam/train_critic.yaml
+python scripts/train/train_memwam_adapter.py \
+  --config configs/memwam/train_adapter.yaml
 ```
 
 Navtest inference and official PDMS evaluation:
