@@ -18,9 +18,15 @@ from memwam.model.memory.assignment import (
 from memwam.model.memory.static_structure import (
     StaticStructurePrototypeMemory,
 )
+from memwam.model.memory.prototype_retrieval import PrototypeLogIndex
+from memwam.model.memory.slot_fusion import CompetitiveSlotAttention
+from memwam.model.memory.static_injection import PSSFVideoMemoryRollout
 from memwam.model.memory.strategy import (
     StrategyPrototypeMemory,
     TrajectoryStrategyTokenizer,
+)
+from memwam.model.memory.strategy_injection import (
+    HSHFStrategyMemoryInjection,
 )
 
 
@@ -127,3 +133,124 @@ def test_prototype_bank_storage(tmp_path) -> None:
     loaded_strategy = load_strategy_bank(str(strategy_path))
     assert loaded_strategy["strategy_probs"].shape == (4, 3)
     assert loaded_strategy["strategy_trajectories"].shape == (3, 4, 3)
+
+
+class _DummyStaticEncoder(torch.nn.Module):
+    def __init__(self, d_model: int, key_dim: int) -> None:
+        super().__init__()
+        self.anchor = torch.nn.Parameter(torch.zeros(1))
+        self.d_model = d_model
+        self.key_dim = key_dim
+
+    def forward(self, *args):
+        batch = args[0].shape[0]
+        tokens = self.anchor.expand(batch, 4, self.d_model)
+        keys = torch.ones(batch, self.key_dim)
+        return tokens, keys
+
+
+class _DummyBehaviorEncoder(torch.nn.Module):
+    def __init__(self, key_dim: int) -> None:
+        super().__init__()
+        self.anchor = torch.nn.Parameter(torch.zeros(1))
+        self.key_dim = key_dim
+
+    def forward(self, *args):
+        batch = args[0].shape[0]
+        return torch.ones(batch, self.key_dim)
+
+
+def test_competitive_slot_attention() -> None:
+    layer = CompetitiveSlotAttention(
+        d_model=16, heads=2, num_slots=4, rounds=2
+    )
+    tokens = torch.randn(2, 7, 16)
+    mask = torch.ones(2, 7, dtype=torch.bool)
+    slots = layer(tokens, token_mask=mask)
+    assert slots.shape == (2, 4, 16)
+    assert torch.isfinite(slots).all()
+
+
+def test_video_memory_injection_modes() -> None:
+    log_index = PrototypeLogIndex(
+        ["log_a", "log_b"], [0, 1], 3
+    )
+    model = PSSFVideoMemoryRollout(
+        query_encoder=_DummyStaticEncoder(16, 8),
+        bank_keys=torch.randn(3, 8),
+        bank_tokens=torch.randn(3, 4, 16),
+        log_index=log_index,
+        d_model=16,
+        heads=2,
+        key_dim=8,
+        visual_dim=8,
+        retrieval_top_m=2,
+        num_slots=4,
+        slot_rounds=1,
+        rollout_steps=2,
+        latent_channels=4,
+        patch_t=1,
+        patch_h=2,
+        patch_w=2,
+        latent_frames=1,
+        latent_height=4,
+        latent_width=4,
+    )
+    inputs = {
+        "route_bev": torch.randn(2, 8, 32, 32),
+        "agent_features": torch.randn(2, 8, 11),
+        "agent_mask": torch.ones(2, 8, dtype=torch.bool),
+        "proprio": torch.randn(2, 8),
+        "context": torch.randn(2, 9),
+        "visual_features": torch.randn(2, 8),
+        "static_latent": torch.randn(2, 4, 1, 4, 4),
+        "logs": ["log_x", "log_y"],
+    }
+    outputs = {}
+    for mode in ("on", "off", "shuffled"):
+        out = model(**inputs, memory_mode=mode)
+        assert out["final_latent"].shape == (2, 4, 1, 4, 4)
+        assert torch.isfinite(out["final_latent"]).all()
+        outputs[mode] = out["final_latent"]
+    assert not torch.allclose(outputs["on"], outputs["off"])
+    assert not torch.allclose(outputs["on"], outputs["shuffled"])
+
+
+def test_action_memory_injection_modes() -> None:
+    log_index = PrototypeLogIndex(
+        ["log_a", "log_b"], [0, 1], 3
+    )
+    model = HSHFStrategyMemoryInjection(
+        key_encoder=_DummyBehaviorEncoder(8),
+        bank_keys=torch.randn(3, 8),
+        strategy_probs=torch.softmax(torch.randn(3, 6), dim=-1),
+        strategy_trajectories=torch.randn(6, 4, 3),
+        log_index=log_index,
+        d_model=16,
+        heads=2,
+        key_dim=8,
+        visual_dim=8,
+        retrieval_top_m=2,
+        num_slots=4,
+        slot_rounds=1,
+        action_horizon=4,
+        action_dim=3,
+    )
+    inputs = {
+        "route_bev": torch.randn(2, 8, 32, 32),
+        "agent_features": torch.randn(2, 8, 11),
+        "agent_mask": torch.ones(2, 8, dtype=torch.bool),
+        "proprio": torch.randn(2, 8),
+        "context": torch.randn(2, 9),
+        "visual_features": torch.randn(2, 8),
+        "logs": ["log_x", "log_y"],
+    }
+    outputs = {}
+    for mode in ("on", "off", "shuffled"):
+        out = model(**inputs, memory_mode=mode)
+        assert out["candidates"].shape == (2, 4, 4, 3)
+        assert out["scores"].shape == (2, 4)
+        assert torch.isfinite(out["candidates"]).all()
+        outputs[mode] = out["candidates"]
+    assert not torch.allclose(outputs["on"], outputs["off"])
+    assert not torch.allclose(outputs["on"], outputs["shuffled"])

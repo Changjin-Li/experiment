@@ -104,6 +104,22 @@ python scripts/build/build_strategy_memory.py \
   --config configs/memwam/build_prototype_memory.yaml
 ```
 
+Prototype memory injection modules are trained and tested independently before
+joint SimWAM integration:
+
+```bash
+python scripts/train/train_video_memory_injection.py \
+  --config configs/memwam/inject_prototype_memory.yaml
+python scripts/train/train_action_memory_injection.py \
+  --config configs/memwam/inject_prototype_memory.yaml
+python scripts/eval/eval_action_memory_injection.py \
+  --config configs/memwam/inject_prototype_memory.yaml
+```
+
+The video side uses pose-conditioned structural slot fusion (PSSF) and the
+action side uses human-strategy hypothesis fusion (HSHF); both preserve
+multiple slots/hypotheses instead of averaging retrieved memories.
+
 Prototype memory outputs default to:
 
 ```text
@@ -112,10 +128,15 @@ outputs/memwam_model/
   memory_bank/strategy_memory.npz          # 256 scenario prototypes x 64 strategy codes
   checkpoints/static_structure_memory.pt
   checkpoints/strategy_memory.pt
+  checkpoints/video_memory_injection.pt
+  checkpoints/action_memory_injection.pt
   logs/build_static_structure_memory.log
   logs/build_strategy_memory.log
   summaries/build_static_structure_memory.json
   summaries/build_strategy_memory.json
+  summaries/train_video_memory_injection.json
+  summaries/train_action_memory_injection.json
+  summaries/eval_action_memory_injection.json
 ```
 
 ## MemWAM end-to-end architecture
