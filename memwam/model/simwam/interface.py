@@ -8,7 +8,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from ..core import MemWAM
+from ..memwam import MemWAM
 
 
 class SimWAMMemWAM(nn.Module):

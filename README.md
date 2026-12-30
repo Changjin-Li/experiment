@@ -26,7 +26,7 @@ memwam/
     episodic/              # learned MemWAM memory bank builder/storage/masking
   model/                   # end-to-end MemWAM neural architecture
     blocks.py              # attention, modulation and coupled flow blocks
-    core.py                # top-level MemWAM model
+    memwam.py              # top-level MemWAM model
     objectives.py          # prior, flow, planner, alignment and critic losses
     scene/                 # raw modality tokenizers and scene Transformer
     memory/                # static/episodic/prototype banks and memory reader
