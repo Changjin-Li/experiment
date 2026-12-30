@@ -73,6 +73,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", default="")
     parser.add_argument("--checkpoints", default="")
     parser.add_argument("--out", default="")
+    parser.add_argument("--summary_out", default="")
     args = parser.parse_args()
     with open(resolve(args.config), "r", encoding="utf-8") as handle:
         config = yaml.safe_load(handle)
@@ -285,7 +286,8 @@ def main() -> None:
         "elapsed": time.time() - started,
     }
     summary_file = resolve(
-        cfg.get(
+        args.summary_out
+        or cfg.get(
             "navtest_summary_file",
             "outputs/memwam_model/summaries/eval_pdm_residual_policy.json",
         )

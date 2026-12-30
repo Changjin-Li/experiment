@@ -46,6 +46,8 @@ def main() -> None:
     parser.add_argument("--alpha", type=float, default=0.25)
     parser.add_argument("--alphas", default="")
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--mc_samples", type=int, default=1)
+    parser.add_argument("--ensemble_mode", default="mean")
     parser.add_argument("--stride", type=int, default=1)
     parser.add_argument("--workers", type=int, default=24)
     parser.add_argument("--out", default="")
@@ -162,15 +164,37 @@ def main() -> None:
                     memory_mode=mode,
                     shuffle_seed=int(cfg.get("shuffle_seed", 1234)),
                 )
-                residual = sum(
-                    policy(
-                        base,
-                        memory_out["memory_tokens"],
-                        memory_out["memory_token_mask"],
-                    )
-                    for policy in policies
-                ) / float(len(policies))
-                residuals[mode].append(residual.cpu().numpy())
+                policy_outputs = []
+                for policy in policies:
+                    if args.mc_samples > 1:
+                        policy.train()
+                        samples = torch.stack(
+                            [
+                                policy(
+                                    base,
+                                    memory_out["memory_tokens"],
+                                    memory_out["memory_token_mask"],
+                                )
+                                for _ in range(args.mc_samples)
+                            ],
+                            dim=0,
+                        ).mean(dim=0)
+                        policy.eval()
+                        policy_outputs.append(samples)
+                    else:
+                        policy_outputs.append(
+                            policy(
+                                base,
+                                memory_out["memory_tokens"],
+                                memory_out["memory_token_mask"],
+                            )
+                        )
+                stacked = torch.stack(policy_outputs, dim=0)
+                if args.ensemble_mode == "median":
+                    policy_sum = stacked.median(dim=0).values
+                else:
+                    policy_sum = stacked.mean(dim=0)
+                residuals[mode].append(policy_sum.cpu().numpy())
     residuals = {
         mode: np.concatenate(value, axis=0)
         for mode, value in residuals.items()

@@ -21,6 +21,7 @@ pdm_residual_policy:
   safety_weight: 0.5
   safety_component_weights: [1.0, 0.5, 0.0, 2.0, 0.5]
   apply_alpha: 0.25
+  loss_beta: 0.05
   d_model: 128
   heads: 4
   dropout: 0.1
@@ -31,13 +32,13 @@ pdm_residual_policy:
   weight_decay: 0.0001
   grad_clip: 1.0
   shuffle_seed: 1234
-  seed: 0
+  seed: 2
   score_val_pdm: true
   eval_alphas: [0.25]
   pdm_split: trainval
   pdm_workers: 24
   navtest_summary_file: outputs/memwam_model/summaries/eval_pdm_residual_policy.json
   output:
-    checkpoint_file: outputs/memwam_model/checkpoints/pdm_residual_policy_safe.pt
-    summary_file: outputs/memwam_model/summaries/train_pdm_residual_policy_safe.json
-    log_file: outputs/memwam_model/logs/train_pdm_residual_policy_safe.log
+    checkpoint_file: outputs/memwam_model/checkpoints/pdm_residual_policy_big_huber.pt
+    summary_file: outputs/memwam_model/summaries/train_pdm_residual_policy_big_huber.json
+    log_file: outputs/memwam_model/logs/train_pdm_residual_policy_big_huber.log
