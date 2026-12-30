@@ -1,0 +1,108 @@
+model:
+  latent_channels: 48
+  latent_frames: 3
+  latent_height: 24
+  latent_width: 42
+  patch_t: 1
+  patch_h: 4
+  patch_w: 7
+  route_in_channels: 8
+  route_patch_size: 8
+  agent_dim: 11
+  proprio_dim: 8
+  context_dim: 9
+  action_horizon: 8
+  action_dim: 3
+  visual_dim: 7055
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  visual_features: outputs/injection/action_refiner/trainval_features.npz
+  val_log_fraction: 0.05
+  seed: 0
+  max_records: 0
+
+action_integration:
+  strategy_checkpoint: outputs/memwam_model/checkpoints/strategy_memory.pt
+  strategy_bank: outputs/memwam_model/memory_bank/strategy_memory.npz
+  init_checkpoint: outputs/memwam_model/checkpoints/action_memory_injection.pt
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  key_dim: 128
+  retrieval_top_m: 4
+  num_slots: 8
+  slot_rounds: 2
+  batch_size: 8
+  epochs: 2
+  lr: 0.0002
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  num_workers: 2
+  seed: 0
+  device: cuda
+  handoff_sigma_min: 0.3
+  handoff_sigma_max: 0.7
+  train_rollout_steps: 2
+  trajectory_weight: 0.5
+  selection_weight: 0.2
+  critic_weight: 0.5
+  diversity_weight: 0.02
+  memory_on_prob: 0.8
+  memory_off_prob: 0.1
+  log_every_batches: 20
+  eval_modes: ["on", "off", "shuffled"]
+  eval_handoff_sigma: 0.5
+  eval_steps: [1, 2, 4]
+  shuffle_seed: 1234
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/action_memory_simwam.pt
+    summary_file: outputs/memwam_model/summaries/train_action_memory_simwam.json
+    log_file: outputs/memwam_model/logs/train_action_memory_simwam.log
+  navtest:
+    packed_cache: outputs/memwam_model/navtest_packed
+    records: outputs/memflow/navtest_records.json
+    route_bev: outputs/memflow/route_bev_navtest.npz
+    agent_tokens: outputs/memflow/himeflow/agent_navtest.npz
+    visual_features: outputs/evaluation/navtest_action_features.npz
+    baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+    baseline_actions: outputs/official_eval/navtest/pred_actions
+    out_root: outputs/evaluation/action_memory_simwam
+    summary_file: outputs/memwam_model/summaries/eval_action_memory_simwam.json
+    log_file: outputs/memwam_model/logs/eval_action_memory_simwam.log
+    batch_size: 8
+    image_workers: 8
+    stride: 1
+    handoff_sigma: 0.5
+    action_steps: 2
+    modes: ["on", "off", "shuffled"]
+    shuffle_seed: 1234
+    workers: 24
+    score_batch: 32
+    log_every: 100
+
+video_integration:
+  static_checkpoint: outputs/memwam_model/checkpoints/static_structure_memory.pt
+  static_bank: outputs/memwam_model/memory_bank/static_structure_memory.npz
+  init_checkpoint: outputs/memwam_model/checkpoints/video_memory_injection.pt
+  d_model: 96
+  heads: 4
+  dropout: 0.05
+  key_dim: 128
+  retrieval_top_m: 4
+  num_slots: 108
+  slot_rounds: 2
+  rollout_steps: 3
+  batch_size: 8
+  seed: 0
+  device: cuda
+  shuffle_seed: 1234
+  modes: ["on", "off", "shuffled", "noise"]
+  handoff_sigma: 0.5
+  eval_steps: [1, 2]
+  limit: 0
+  output:
+    summary_file: outputs/memwam_model/summaries/eval_video_memory_simwam.json
+    log_file: outputs/memwam_model/logs/eval_video_memory_simwam.log

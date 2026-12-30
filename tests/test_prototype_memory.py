@@ -28,6 +28,11 @@ from memwam.model.memory.strategy import (
 from memwam.model.memory.strategy_injection import (
     HSHFStrategyMemoryInjection,
 )
+from memwam.model.simwam.memory_init import (
+    action_clean_prediction,
+    memory_action_state,
+    memory_video_state,
+)
 
 
 def test_sinkhorn_and_diversity_loss() -> None:
@@ -254,3 +259,50 @@ def test_action_memory_injection_modes() -> None:
         outputs[mode] = out["candidates"]
     assert not torch.allclose(outputs["on"], outputs["off"])
     assert not torch.allclose(outputs["on"], outputs["shuffled"])
+
+
+def test_memory_action_state_interpolation() -> None:
+    candidate = torch.zeros(2, 4, 3)
+    noise = torch.ones(2, 4, 3)
+    state = memory_action_state(candidate, 0.25, noise)
+    assert torch.allclose(state, torch.full_like(state, 0.25))
+    sigma = torch.tensor([0.0, 1.0])
+    state = memory_action_state(candidate, sigma, noise)
+    assert torch.allclose(state[0], torch.zeros(4, 3))
+    assert torch.allclose(state[1], torch.ones(4, 3))
+
+
+def test_memory_video_state_pins_first_frame() -> None:
+    memory = torch.zeros(1, 2, 3, 2, 2)
+    first = torch.ones(1, 2, 1, 2, 2) * 5.0
+    noise = torch.ones(1, 2, 3, 2, 2)
+    state = memory_video_state(memory, first, 0.5, noise)
+    assert torch.allclose(state[:, :, 0:1], first)
+    assert torch.allclose(
+        state[:, :, 1:], torch.full_like(state[:, :, 1:], 0.5)
+    )
+
+
+def test_action_clean_prediction() -> None:
+    class _DummyScheduler:
+        num_train_timesteps = 1000
+
+    class _DummyModel:
+        action_prediction_type = "velocity"
+        infer_action_scheduler = _DummyScheduler()
+
+    latents = torch.full((2, 4, 3), 0.5)
+    timestep = torch.full((2,), 500.0)
+    output = torch.full((2, 4, 3), 0.2)
+    prediction = action_clean_prediction(
+        _DummyModel(), output, latents, timestep
+    )
+    assert torch.allclose(prediction, torch.full((2, 4, 3), 0.4))
+
+    class _SampleModel(_DummyModel):
+        action_prediction_type = "sample"
+
+    prediction = action_clean_prediction(
+        _SampleModel(), output, latents, timestep
+    )
+    assert torch.allclose(prediction, output)

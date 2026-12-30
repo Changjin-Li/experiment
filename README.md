@@ -120,6 +120,56 @@ The video side uses pose-conditioned structural slot fusion (PSSF) and the
 action side uses human-strategy hypothesis fusion (HSHF); both preserve
 multiple slots/hypotheses instead of averaging retrieved memories.
 
+### SimWAM memory-initialized rollout integration
+
+The trained PSSF/HSHF modules are wired into the frozen SimWAM host through
+memory-initialized latent states rather than residual adapters:
+
+- `memwam/model/simwam/memory_init.py` prefills the frozen video KV cache,
+  interpolates a memory prior with noise at a handoff sigma
+  (`x_sigma = (1 - sigma) * x_memory + sigma * noise`), and continues frozen
+  SimWAM action or video denoising from that state.
+- On the action side, the HSHF-selected strategy hypothesis initializes the
+  SimWAM action state and is trained end-to-end through the frozen SimWAM
+  action rollout on trainval, then evaluated on the complete navtest split
+  (`memwam/eval/mode_scoring.py` scores prediction modes jointly and merges
+  baseline rows for inactive tokens).
+- On the video side, the PSSF rolled-out static-structure latent initializes
+  the SimWAM video latent rollout; this is evaluated on the log-disjoint
+  trainval validation split where video latent targets exist.
+
+```bash
+python scripts/train/train_memory_simwam.py \
+  --config configs/memwam/integrate_simwam.yaml
+python scripts/eval/eval_memory_simwam_navtest.py \
+  --config configs/memwam/integrate_simwam.yaml
+python scripts/eval/eval_video_memory_simwam.py \
+  --config configs/memwam/integrate_simwam.yaml
+```
+
+Integration findings on held-out trainval validation and full navtest:
+
+- Action side: initializing the frozen SimWAM action state with the HSHF
+  hypothesis at handoff sigma 0.5 and running 2 frozen denoising steps matches
+  full-step baseline quality on the complete navtest split (PDMS 0.9004 vs
+  baseline 0.9005; full NC 0.9858, DAC 0.9785, EP 0.8396, TTC 0.9558). On the
+  5,992 memory-active tokens the paired PDMS delta versus baseline is
+  -0.000087 (SE 0.000747; 2,817 wins / 1,569 losses / 1,606 ties), so the
+  memory-initialized fast rollout is not a significant improvement. Memory
+  content itself has negligible effect: held-out validation rollout ADE is
+  0.018003 (on) / 0.018025 (off) / 0.018042 (shuffled) at 2 steps and 0.017945
+  / 0.017951 / 0.017949 at 4 steps. End-to-end tuning through the frozen
+  rollout degraded the standalone HSHF candidate (selected ADE 0.0441 ->
+  0.0624-0.0896) without improving the rollout loss; the integrated action
+  checkpoint and summaries were removed, keeping the training/eval logs.
+- Video side: initializing the frozen SimWAM video latent rollout at handoff
+  sigma 0.5 with PSSF memory cuts held-out validation latent RMSE from 1.0214
+  (pure-noise init, 2 steps) to 0.4352 (memory init, 2 steps; cosine 0.8433
+  vs 0.3226) and improves over the PSSF prior alone (0.5489). On/off/shuffled
+  rollout RMSE at 2 steps is 0.4352 / 0.4344 / 0.4363, indicating that most of
+  the gain comes from the learned scene encoder and handoff schedule rather
+  than retrieved prototype content.
+
 Prototype memory outputs default to:
 
 ```text
@@ -137,6 +187,10 @@ outputs/memwam_model/
   summaries/train_video_memory_injection.json
   summaries/train_action_memory_injection.json
   summaries/eval_action_memory_injection.json
+  summaries/eval_video_memory_simwam.json
+  logs/train_action_memory_simwam.log
+  logs/eval_action_memory_simwam.log
+  logs/eval_video_memory_simwam.log
 ```
 
 ## MemWAM end-to-end architecture
