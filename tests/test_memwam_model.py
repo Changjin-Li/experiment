@@ -85,6 +85,8 @@ def test_memwam_forward_and_losses() -> None:
     )
     assert scene["tokens"].shape[0] == 2
     assert memory["memory_tokens"].shape == (2, 2, 32)
+    assert memory["episodic_weights"].shape == (2, 5)
+    assert memory["episodic_tokens"].shape == (2, 1, 32)
     assert memory["condition_tokens"].shape[1] > 4
     prior = model.predict_prior(memory)
     assert prior["video_mu"].shape == (2, 4, 8 * 1 * 4 * 7)
@@ -158,6 +160,19 @@ def test_memwam_forward_and_losses() -> None:
     assert any(
         parameter.grad is not None
         for parameter in model.scene_encoder.parameters()
+    )
+
+
+def test_world_stage_freezes_memory_encoders() -> None:
+    model = make_model()
+    world_params = {id(p) for p in model.trainable_parameters("world")}
+    assert not any(
+        id(p) in world_params
+        for p in model.memory_key_encoder.parameters()
+    )
+    assert not any(
+        id(p) in world_params
+        for p in model.memory_value_encoder.parameters()
     )
 
 

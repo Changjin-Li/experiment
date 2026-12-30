@@ -27,6 +27,7 @@ from memwam.data.packed import (
 from memwam.memory.episodic.storage import (
     build_bank_mask,
     load_memory_bank_tensors,
+    pairwise_exclusion_mask,
 )
 from memwam.model import MemWAM
 from memwam.model.generation.latent_prior import patchify_video_latent
@@ -132,6 +133,11 @@ def compute_losses(
         keys,
         values,
         temperature=float(train_cfg.get("alignment_temperature", 0.1)),
+        mask=pairwise_exclusion_mask(
+            list(batch.get("token", [])),
+            list(batch.get("log", [])),
+            keys.device,
+        ),
     )
     total = (
         float(train_cfg.get("prior_weight", 1.0))
@@ -320,12 +326,15 @@ def main() -> None:
     if not val_records:
         val_records = train_records[:1]
     model = MemWAM(**config.get("model", {}))
-    if args.resume and os.path.isfile(resolve(args.resume)):
+    resume_path = resolve(
+        args.resume or train_cfg.get("init_checkpoint", "")
+    )
+    if resume_path and os.path.isfile(resume_path):
         payload = torch.load(
-            resolve(args.resume), map_location="cpu", weights_only=False
+            resume_path, map_location="cpu", weights_only=False
         )
         model.load_state_dict(payload["state_dict"], strict=False)
-        log(f"resumed={resolve(args.resume)}", log_file)
+        log(f"resumed={resume_path}", log_file)
     model.to(device)
     model.set_trainable(train_cfg.get("stage", "world"))
     bank_path = resolve(args.memory_bank or bank_cfg.get("path", ""))

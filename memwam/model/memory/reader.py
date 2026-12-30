@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import math
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -10,44 +8,45 @@ from ..blocks import ConditionBlock
 
 
 class MemoryReader(nn.Module):
-    """Cross-attend scene tokens to an episodic memory bank."""
+    """Read episodic memory values with learned scene keys."""
 
     def __init__(
         self, d_model: int, key_dim: int, dropout: float = 0.05
     ) -> None:
         super().__init__()
-        self.query_proj = nn.Sequential(
-            nn.LayerNorm(d_model),
-            nn.Linear(d_model, d_model),
-            nn.GELU(),
-            nn.Linear(d_model, d_model),
-        )
-        self.temperature = nn.Parameter(torch.tensor(0.1))
+        self.key_dim = int(key_dim)
+        self.log_temperature = nn.Parameter(torch.log(torch.tensor(0.1)))
 
     def forward(
         self,
-        scene_tokens: torch.Tensor,
+        query_keys: torch.Tensor,
         bank_keys: torch.Tensor | None,
         bank_values: torch.Tensor | None,
         bank_mask: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor | None]:
+        query = F.normalize(query_keys.float(), dim=-1)
+        batch = query.shape[0]
         if bank_keys is None or bank_values is None or bank_keys.numel() == 0:
-            zeros = torch.zeros_like(scene_tokens)
+            zeros = torch.zeros(
+                batch,
+                1,
+                query.shape[-1],
+                device=query.device,
+                dtype=query.dtype,
+            )
             return {
                 "tokens": zeros,
                 "weights": None,
                 "active": torch.zeros(
-                    scene_tokens.shape[0],
-                    device=scene_tokens.device,
+                    batch,
+                    device=query.device,
                     dtype=torch.bool,
                 ),
             }
-        query = self.query_proj(scene_tokens)
-        keys = F.normalize(bank_keys.to(query.device), dim=-1)
-        values = bank_values.to(query.device)
-        temperature = F.softplus(self.temperature).clamp_min(0.01)
+        keys = F.normalize(bank_keys.to(query.device).float(), dim=-1)
+        values = bank_values.to(query.device).float()
+        temperature = torch.exp(self.log_temperature).clamp_min(0.01)
         logits = (query @ keys.T) / temperature
-        batch = scene_tokens.shape[0]
         mask = torch.ones(
             batch,
             keys.shape[0],
@@ -61,18 +60,17 @@ class MemoryReader(nn.Module):
             elif mask.shape[0] == 1 and batch > 1:
                 mask = mask.expand(batch, -1)
         valid_any = mask.any(dim=-1)
-        logits = logits.masked_fill(~mask[:, None, :], float("-inf"))
-        has_valid = valid_any[:, None, None]
+        logits = logits.masked_fill(~mask, float("-inf"))
         safe_logits = torch.where(
-            valid_any[:, None, None],
+            valid_any[:, None],
             logits,
             torch.zeros_like(logits),
         )
         weights = torch.softmax(safe_logits, dim=-1)
-        weights = weights * has_valid
+        weights = weights * valid_any[:, None].to(weights.dtype)
         read = weights @ values
         return {
-            "tokens": read,
+            "tokens": read.unsqueeze(1),
             "weights": weights,
             "active": valid_any,
         }

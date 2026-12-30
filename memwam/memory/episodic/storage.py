@@ -20,6 +20,32 @@ def record_exclusion_keys(records) -> list[str]:
     return keys
 
 
+def pairwise_exclusion_mask(
+    tokens,
+    logs,
+    device: torch.device,
+) -> torch.Tensor:
+    """Mask same-log or same-token negatives inside a training batch."""
+    tokens = list(tokens or [])
+    logs = list(logs or [])
+    if len(logs) < len(tokens):
+        logs = logs + [""] * (len(tokens) - len(logs))
+    keys = [
+        log if log else token
+        for token, log in zip(tokens, logs)
+    ]
+    mask = torch.tensor(
+        [
+            [left != right for right in keys]
+            for left in keys
+        ],
+        device=device,
+        dtype=torch.bool,
+    )
+    mask.fill_diagonal_(True)
+    return mask
+
+
 def build_bank_mask(
     bank_records,
     query_tokens: list[str],

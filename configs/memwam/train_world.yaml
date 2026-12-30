@@ -42,10 +42,10 @@ data:
 
 memory_bank:
   path: outputs/memwam_model/memory_bank/memwam_bank.npz
-  max_entries: 512
 
 training:
   stage: world
+  init_checkpoint: outputs/memwam_model/checkpoints/memory_encoder_best.pt
   output_dir: outputs/memwam_model/checkpoints
   log_file: outputs/memwam_model/logs/train_world.log
   summary_file: outputs/memwam_model/summaries/train_world.json
@@ -77,15 +77,3 @@ training:
   eval_log_file: outputs/memwam_model/logs/eval_world.log
   eval_summary_file: outputs/memwam_model/summaries/eval_world.json
   validation_trace_file: outputs/memwam_model/eval/validation_trace.jsonl
-
-build:
-  output_dir: outputs/memwam_model/memory_bank
-  bank_file: outputs/memwam_model/memory_bank/memwam_bank.npz
-  summary_file: outputs/memwam_model/summaries/build_memory_bank.json
-  log_file: outputs/memwam_model/logs/build_memory_bank.log
-  checkpoint: outputs/memwam_model/checkpoints/world_best.pt
-  batch_size: 16
-  limit_batches: 0
-  max_entries: 512
-  device: cuda
-  seed: 0

@@ -212,8 +212,9 @@ class MemWAM(nn.Module):
         if bank_keys is None and len(self.memory_bank) > 0:
             bank_keys = self.memory_bank.keys
             bank_values = self.memory_bank.values
+        query_keys = self.memory_key_encoder(scene_output["pooled"])
         episodic = self.memory_reader(
-            scene_output["tokens"],
+            query_keys,
             bank_keys,
             bank_values,
             bank_mask=bank_mask,
@@ -434,8 +435,6 @@ class MemWAM(nn.Module):
             modules = [
                 self.scene_encoder,
                 self.static_encoder,
-                self.memory_key_encoder,
-                self.memory_value_encoder,
                 self.prototype_memory,
                 self.memory_reader,
                 self.memory_fusion,

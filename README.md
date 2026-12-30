@@ -148,8 +148,6 @@ python scripts/build/build_memwam_memory_bank.py \
   --config configs/memwam/train_memory.yaml
 python scripts/train/train_memwam_world.py \
   --config configs/memwam/train_world.yaml
-python scripts/build/build_memwam_memory_bank.py \
-  --config configs/memwam/train_world.yaml
 python scripts/eval/eval_memwam.py \
   --config configs/memwam/train_world.yaml
 python scripts/train/train_memwam_critic.py \

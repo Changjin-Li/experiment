@@ -24,6 +24,7 @@ from memwam.data.packed import (
     move_batch,
     split_records_by_log,
 )
+from memwam.memory.episodic.storage import pairwise_exclusion_mask
 from memwam.model import MemWAM
 from memwam.model.objectives import memory_alignment_loss
 
@@ -43,27 +44,6 @@ def log(message: str, log_file: str) -> None:
             handle.write(line + "\n")
 
 
-def pairwise_exclusion_mask(batch: dict, device: torch.device) -> torch.Tensor:
-    tokens = list(batch.get("token", []))
-    logs = list(batch.get("log", []))
-    if len(logs) < len(tokens):
-        logs = logs + [""] * (len(tokens) - len(logs))
-    keys = [
-        log_value if log_value else token
-        for token, log_value in zip(tokens, logs)
-    ]
-    mask = torch.tensor(
-        [
-            [left != right for right in keys]
-            for left in keys
-        ],
-        device=device,
-        dtype=torch.bool,
-    )
-    mask.fill_diagonal_(True)
-    return mask
-
-
 def memory_losses(
     model: MemWAM, batch: dict, config: dict
 ) -> tuple[torch.Tensor, dict[str, float]]:
@@ -72,7 +52,11 @@ def memory_losses(
     values = model.memory_value_encoder(
         batch["video_target"], batch["action_target"]
     )
-    mask = pairwise_exclusion_mask(batch, keys.device)
+    mask = pairwise_exclusion_mask(
+        list(batch.get("token", [])),
+        list(batch.get("log", [])),
+        keys.device,
+    )
     loss = memory_alignment_loss(
         keys,
         values,

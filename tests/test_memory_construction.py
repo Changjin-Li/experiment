@@ -13,6 +13,7 @@ from memwam.memory.episodic.storage import (
     build_bank_mask,
     load_memory_bank,
     load_memory_bank_tensors,
+    pairwise_exclusion_mask,
     record_exclusion_keys,
     save_memory_bank,
     validate_memory_bank,
@@ -117,3 +118,14 @@ def test_masked_alignment_excludes_blocked_negatives() -> None:
         keys, values, mask=identity_mask
     )
     assert float(masked_loss) < 1e-6
+
+
+def test_pairwise_exclusion_mask() -> None:
+    mask = pairwise_exclusion_mask(
+        ["a", "b", "c"],
+        ["log_1", "log_1", "log_2"],
+        torch.device("cpu"),
+    )
+    assert mask[0].tolist() == [True, False, True]
+    assert mask[1].tolist() == [False, True, True]
+    assert mask[2].tolist() == [True, True, True]
