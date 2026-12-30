@@ -1,0 +1,81 @@
+model:
+  latent_channels: 48
+  latent_frames: 3
+  latent_height: 24
+  latent_width: 42
+  patch_t: 1
+  patch_h: 4
+  patch_w: 7
+  route_in_channels: 8
+  route_patch_size: 8
+  agent_dim: 11
+  proprio_dim: 8
+  context_dim: 9
+  action_horizon: 8
+  action_dim: 3
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  val_log_fraction: 0.05
+  seed: 0
+  max_records: 0
+
+static_structure:
+  d_model: 96
+  heads: 4
+  dropout: 0.05
+  key_dim: 128
+  num_prototypes: 256
+  sinkhorn_iterations: 3
+  temperature: 0.1
+  batch_size: 128
+  epochs: 8
+  lr: 0.0003
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  num_workers: 2
+  seed: 0
+  device: cuda
+  token_recon_weight: 0.5
+  balance_weight: 0.02
+  diversity_weight: 0.02
+  log_every_batches: 20
+  output:
+    bank_file: outputs/memwam_model/memory_bank/static_structure_memory.npz
+    checkpoint_file: outputs/memwam_model/checkpoints/static_structure_memory.pt
+    summary_file: outputs/memwam_model/summaries/build_static_structure_memory.json
+    log_file: outputs/memwam_model/logs/build_static_structure_memory.log
+
+strategy:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  key_dim: 128
+  num_prototypes: 256
+  num_codes: 64
+  sinkhorn_iterations: 3
+  temperature: 0.1
+  tokenizer_temperature: 0.1
+  codebook_weight: 0.25
+  commitment_weight: 0.25
+  tokenizer_balance_weight: 0.02
+  tokenizer_epochs: 12
+  tokenizer_lr: 0.0005
+  batch_size: 128
+  epochs: 15
+  lr: 0.0003
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  balance_weight: 0.02
+  diversity_weight: 0.02
+  num_workers: 2
+  seed: 0
+  device: cuda
+  log_every_batches: 20
+  output:
+    bank_file: outputs/memwam_model/memory_bank/strategy_memory.npz
+    checkpoint_file: outputs/memwam_model/checkpoints/strategy_memory.pt
+    summary_file: outputs/memwam_model/summaries/build_strategy_memory.json
+    log_file: outputs/memwam_model/logs/build_strategy_memory.log

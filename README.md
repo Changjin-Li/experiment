@@ -23,13 +23,14 @@ memwam/
     encoding.py            # frozen SimWAM VAE clip encoding utilities
     route/                 # layered route-memory construction and causal retrieval
     static3d/              # VGGT 3D static scene memory posterior pipeline
-    episodic/              # learned MemWAM memory bank builder/storage/masking
+    episodic/              # legacy episodic bank builder/storage/masking
+    prototype/             # static-structure and human-strategy prototype builders
   model/                   # end-to-end MemWAM neural architecture
     blocks.py              # attention, modulation and coupled flow blocks
     memwam.py              # top-level MemWAM model
     objectives.py          # prior, flow, planner, alignment and critic losses
     scene/                 # raw modality tokenizers and scene Transformer
-    memory/                # static/episodic/prototype banks and memory reader
+    memory/                # static-structure/strategy prototype encoders and legacy reader
     generation/            # latent prior, multimodal planner and world/PDM critic
     simwam/                # zero-init memory adapters and SimWAM host interface
 scripts/
@@ -71,11 +72,13 @@ Memory construction is consolidated under `memwam/memory/`:
 - `route/`: layered 2D route-memory construction and causal retrieval;
 - `static3d/`: VGGT multi-view posterior static memory with surfel/visibility
   fusion and reliable static-memory composition;
-- `episodic/`: learned MemWAM episodic memory bank construction. Scene keys are
-  produced by `MemoryKeyEncoder`, future video/action values by
-  `MemoryValueEncoder`, and banks store keys, values and token/log metadata for
-  leakage masking. `storage.py` handles save/load, validation and query
-  exclusion masks.
+- `prototype/`: static-structure memory (route-level structured static tokens
+  for video latent initialization) and human-strategy memory (learned
+  trajectory strategy codebook with scenario prototype strategy distributions).
+  Both use balanced Sinkhorn prototype assignment, deduplication, provenance
+  membership and validation summaries;
+- `episodic/`: legacy per-scene InfoNCE episodic bank implementation retained
+  until the new prototype memory is wired into training and evaluation.
 
 Dataset preparation commands:
 
@@ -94,6 +97,25 @@ python -m memwam.memory.static3d.merge list-missing \
   --out-root outputs/memory/trainval_3d_ssm_posterior
 python -m memwam.memory.static3d.merge merge \
   --out-root outputs/memory/trainval_3d_ssm_posterior
+# static-structure and strategy prototype memory banks
+python scripts/build/build_static_structure_memory.py \
+  --config configs/memwam/build_prototype_memory.yaml
+python scripts/build/build_strategy_memory.py \
+  --config configs/memwam/build_prototype_memory.yaml
+```
+
+Prototype memory outputs default to:
+
+```text
+outputs/memwam_model/
+  memory_bank/static_structure_memory.npz  # 256 route/static structure prototypes
+  memory_bank/strategy_memory.npz          # 256 scenario prototypes x 64 strategy codes
+  checkpoints/static_structure_memory.pt
+  checkpoints/strategy_memory.pt
+  logs/build_static_structure_memory.log
+  logs/build_strategy_memory.log
+  summaries/build_static_structure_memory.json
+  summaries/build_strategy_memory.json
 ```
 
 ## MemWAM end-to-end architecture
