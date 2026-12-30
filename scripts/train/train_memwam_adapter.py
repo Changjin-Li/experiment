@@ -19,6 +19,7 @@ REPO_ROOT = os.path.dirname(
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from memwam.data.action_utils import action_schedule
 from memwam.data.packed import (
     MemWAMPackedDataset,
     load_meta,
@@ -195,9 +196,14 @@ def main() -> None:
         getattr(simwam.video_expert, "fuse_vae_embedding_in_latents", False)
     )
     bridge = model.memory_bridge
+    handoff_time = float(train_cfg.get("handoff_time", 0.5))
+    rollout_steps = int(train_cfg.get("rollout_steps", 8))
+    grad_steps = int(train_cfg.get("grad_steps", 1))
     log(
         f"simwam bridge patched={bridge._patched_mot is not None} "
-        f"blocks={len(bridge._modality_by_id)}",
+        f"blocks={len(bridge._modality_by_id)} "
+        f"objective=rollout handoff={handoff_time} "
+        f"steps={rollout_steps} grad_steps={grad_steps}",
         log_file,
     )
 
@@ -225,12 +231,9 @@ def main() -> None:
                 memory_variance=moved.get("memory_variance"),
                 memory_band_precision=moved.get("memory_band_precision"),
             )
-            action_memory = model.memory_to_action(
-                memory["memory_tokens"]
-            ).detach()
             action_memory_mask = torch.ones(
-                action_memory.shape[:2],
-                device=action_memory.device,
+                memory["memory_tokens"].shape[:2],
+                device=device,
                 dtype=torch.bool,
             )
             action = moved["action_target"].to(
@@ -284,86 +287,108 @@ def main() -> None:
                     :video_seq_len, :video_seq_len
                 ],
             )
-        if training:
-            noise_action = torch.randn_like(action)
-            timestep_action = simwam.train_action_scheduler.sample_training_t(
-                batch_size=batch_size,
-                device=device,
-                dtype=action.dtype,
+        with torch.no_grad():
+            prior = model.predict_prior(memory)
+            if 0.0 < handoff_time < 1.0:
+                initial_action = (1.0 - handoff_time) * prior["action_mu"]
+            elif handoff_time <= 0.0:
+                initial_action = prior["action_mu"]
+            else:
+                initial_action = torch.zeros_like(prior["action_mu"])
+            initial_action = initial_action.to(
+                device=device, dtype=simwam.torch_dtype
             )
-        else:
-            generator = torch.Generator(device=device).manual_seed(seed + 17)
-            noise_action = torch.randn(
-                action.shape,
-                generator=generator,
-                device=device,
-                dtype=action.dtype,
-            )
-            timestep_action = torch.full(
-                (batch_size,),
-                0.5 * simwam.train_action_scheduler.num_train_timesteps,
-                device=device,
-                dtype=action.dtype,
-            )
-        noisy_action = simwam.train_action_scheduler.add_noise(
-            action, noise_action, timestep_action
+        schedule_sigma = min(max(handoff_time, 1e-3), 1.0)
+        _, timesteps, deltas, _ = action_schedule(
+            simwam,
+            schedule_sigma,
+            rollout_steps,
+            device,
+            simwam.torch_dtype,
         )
-        if simwam.action_prediction_type == "sample":
-            target_action = action
-        else:
-            target_action = simwam.train_action_scheduler.training_target(
-                action, noise_action, timestep_action
-            )
         grad_context = (
             torch.enable_grad() if training else torch.no_grad()
         )
         with grad_context:
-            action_pre = simwam.action_expert.pre_dit(
-                action_tokens=noisy_action,
-                timestep=timestep_action,
-                context=context,
-                context_mask=context_mask,
+            memory_tokens = model.memory_to_action(
+                memory["memory_tokens"]
             )
-            memory_tokens = (
-                model.memory_to_action(memory["memory_tokens"])
-                if training
-                else action_memory
-            )
+            latents = initial_action
             with bridge.with_memory(
                 None,
                 action_memory_mask,
                 action_memory_tokens=memory_tokens,
             ):
-                tokens_out = simwam.mot.forward_action_with_video_cache(
-                    action_tokens=action_pre["tokens"],
-                    action_freqs=action_pre["freqs"],
-                    action_t_mod=action_pre["t_mod"],
-                    action_context_payload={
-                        "context": action_pre["context"],
-                        "mask": action_pre["context_mask"],
-                    },
-                    video_kv_cache=video_kv_cache,
-                    attention_mask=attention_mask,
-                    video_seq_len=video_seq_len,
-                )
-                pred_action = simwam.action_expert.post_dit(
-                    tokens_out, action_pre
-                )
-            token_loss = F.mse_loss(
-                pred_action.float(),
-                target_action.float(),
-                reduction="none",
-            ).mean(dim=2)
-            if simwam.action_prediction_type == "sample":
-                sigma = simwam._action_sigma(timestep_action).to(
-                    token_loss.device
-                )
-                token_loss = token_loss / (sigma * sigma).unsqueeze(1)
-            weight = simwam.train_action_scheduler.training_weight(
-                timestep_action
-            ).to(device=device, dtype=torch.float32)
-            loss = (token_loss.mean(dim=1) * weight).mean()
-        return loss, float(token_loss.detach().mean())
+                for step_index in range(timesteps.shape[0]):
+                    trainable_step = bool(training) and (
+                        step_index >= timesteps.shape[0] - max(grad_steps, 0)
+                    )
+                    step_context = (
+                        torch.enable_grad()
+                        if trainable_step
+                        else torch.no_grad()
+                    )
+                    with step_context:
+                        timestep_row = timesteps[step_index].to(
+                            device=device, dtype=latents.dtype
+                        )
+                        if timestep_row.numel() == 1:
+                            timestep_action = timestep_row.reshape(
+                                1
+                            ).expand(batch_size)
+                        else:
+                            timestep_action = timestep_row.reshape(
+                                batch_size
+                            )
+                        delta_row = deltas[step_index].to(
+                            device=device, dtype=latents.dtype
+                        )
+                        if delta_row.numel() == 1:
+                            delta_row = delta_row.reshape(1).expand(
+                                batch_size
+                            )
+                        else:
+                            delta_row = delta_row.reshape(batch_size)
+                        action_pre = simwam.action_expert.pre_dit(
+                            action_tokens=latents,
+                            timestep=timestep_action,
+                            context=context,
+                            context_mask=context_mask,
+                        )
+                        tokens_out = (
+                            simwam.mot.forward_action_with_video_cache(
+                                action_tokens=action_pre["tokens"],
+                                action_freqs=action_pre["freqs"],
+                                action_t_mod=action_pre["t_mod"],
+                                action_context_payload={
+                                    "context": action_pre["context"],
+                                    "mask": action_pre["context_mask"],
+                                },
+                                video_kv_cache=video_kv_cache,
+                                attention_mask=attention_mask,
+                                video_seq_len=video_seq_len,
+                            )
+                        )
+                        pred_action = simwam.action_expert.post_dit(
+                            tokens_out, action_pre
+                        )
+                        if simwam.action_prediction_type == "sample":
+                            pred_action = simwam._action_x_to_v(
+                                pred_action, latents, timestep_action
+                            )
+                        latents = simwam.infer_action_scheduler.step(
+                            pred_action, delta_row, latents
+                        )
+                    if not trainable_step:
+                        latents = latents.detach()
+            loss = F.smooth_l1_loss(
+                latents.float(), action.float(), beta=0.05
+            )
+            ade = torch.linalg.norm(
+                latents[..., :2].float() - action[..., :2].float(),
+                dim=-1,
+            ).mean()
+        return loss, float(ade.detach())
 
     gate_parameters = [
         parameter
@@ -407,6 +432,36 @@ def main() -> None:
         else int(train_cfg.get("limit_val_batches", 0))
     )
     log_every = max(int(train_cfg.get("log_every_batches", 20)), 1)
+
+    def evaluate_loader() -> dict[str, float]:
+        model.eval()
+        model.memory_bridge.eval()
+        model.memory_to_action.eval()
+        val_loss = 0.0
+        val_ade = 0.0
+        val_batches = 0
+        with torch.no_grad():
+            for batch_index, batch in enumerate(val_loader):
+                if limit_val > 0 and batch_index >= limit_val:
+                    break
+                loss, ade = run_batch(batch, training=False)
+                val_loss += float(loss)
+                val_ade += ade
+                val_batches += 1
+        return {
+            "loss": val_loss / max(val_batches, 1),
+            "action_ade": val_ade / max(val_batches, 1),
+            "action_gate_abs_mean": float(
+                bridge.action_adapter.gate.detach().abs().mean()
+            ),
+        }
+
+    baseline_validation = evaluate_loader()
+    log(
+        f"baseline val_loss={baseline_validation['loss']:.5f} "
+        f"val_ade={baseline_validation['action_ade']:.5f}",
+        log_file,
+    )
     history = []
     best_metric = float("inf")
     for epoch in range(epochs):
@@ -415,26 +470,26 @@ def main() -> None:
         model.memory_to_action.train()
         started = time.time()
         running_loss = 0.0
-        running_mse = 0.0
+        running_ade = 0.0
         batches = 0
         for batch_index, batch in enumerate(train_loader):
             if limit_train > 0 and batch_index >= limit_train:
                 break
             optimizer.zero_grad(set_to_none=True)
-            loss, mse = run_batch(batch, training=True)
+            loss, ade = run_batch(batch, training=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(
                 trainable, float(train_cfg.get("grad_clip", 1.0))
             )
             optimizer.step()
             running_loss += float(loss.detach())
-            running_mse += mse
+            running_ade += ade
             batches += 1
             if batches % log_every == 0:
                 log(
                     f"epoch={epoch} batch={batches}/{len(train_loader)} "
                     f"loss={running_loss / batches:.5f} "
-                    f"mse={running_mse / batches:.5f} "
+                    f"action_ade={running_ade / batches:.5f} "
                     f"gate={float(bridge.action_adapter.gate.detach().abs().mean()):.5f} "
                     f"elapsed={time.time() - started:.1f}s",
                     log_file,
@@ -442,35 +497,15 @@ def main() -> None:
         scheduler.step()
         train_metrics = {
             "loss": running_loss / max(batches, 1),
-            "mse": running_mse / max(batches, 1),
+            "action_ade": running_ade / max(batches, 1),
         }
         record = {"epoch": epoch, "train": train_metrics}
         eval_every = max(int(train_cfg.get("eval_every", 1)), 1)
         if (epoch + 1) % eval_every == 0:
-            model.eval()
-            model.memory_bridge.eval()
-            model.memory_to_action.eval()
-            val_loss = 0.0
-            val_mse = 0.0
-            val_batches = 0
-            with torch.no_grad():
-                for batch_index, batch in enumerate(val_loader):
-                    if limit_val > 0 and batch_index >= limit_val:
-                        break
-                    loss, mse = run_batch(batch, training=False)
-                    val_loss += float(loss)
-                    val_mse += mse
-                    val_batches += 1
-            val_metrics = {
-                "loss": val_loss / max(val_batches, 1),
-                "mse": val_mse / max(val_batches, 1),
-                "action_gate_abs_mean": float(
-                    bridge.action_adapter.gate.detach().abs().mean()
-                ),
-            }
+            val_metrics = evaluate_loader()
             record["validation"] = val_metrics
-            if val_metrics["loss"] < best_metric:
-                best_metric = val_metrics["loss"]
+            if val_metrics["action_ade"] < best_metric:
+                best_metric = val_metrics["action_ade"]
                 model.save(
                     best_checkpoint,
                     extra={
@@ -480,15 +515,15 @@ def main() -> None:
                     },
                 )
                 log(
-                    f"saved best epoch={epoch} val_loss={best_metric:.5f}",
+                    f"saved best epoch={epoch} val_ade={best_metric:.5f}",
                     log_file,
                 )
         history.append(record)
         log(
             f"epoch={epoch} train_loss={train_metrics['loss']:.5f} "
-            f"train_mse={train_metrics['mse']:.5f} "
+            f"train_ade={train_metrics['action_ade']:.5f} "
             f"val_loss={record.get('validation', {}).get('loss', -1):.5f} "
-            f"val_mse={record.get('validation', {}).get('mse', -1):.5f} "
+            f"val_ade={record.get('validation', {}).get('action_ade', -1):.5f} "
             f"gate={record.get('validation', {}).get('action_gate_abs_mean', -1):.5f} "
             f"seconds={time.time() - started:.1f}",
             log_file,
@@ -501,6 +536,7 @@ def main() -> None:
         "train_records": len(train_records),
         "val_records": len(val_records),
         "adapter_params": sum(p.numel() for p in trainable),
+        "baseline_validation": baseline_validation,
         "history": history,
         "checkpoint": checkpoint_file,
         "best_checkpoint": best_checkpoint,

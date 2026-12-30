@@ -160,6 +160,8 @@ def main() -> None:
     parser.add_argument("--checkpoint", default="")
     parser.add_argument("--memory_bank", default="")
     parser.add_argument("--out", default="")
+    parser.add_argument("--summary_file", default="")
+    parser.add_argument("--log_file", default="")
     parser.add_argument("--device", default="")
     parser.add_argument("--limit", type=int, default=-1)
     parser.add_argument("--stride", type=int, default=-1)
@@ -171,8 +173,12 @@ def main() -> None:
     eval_cfg = dict(config.get("eval", {}))
     data_cfg = dict(config.get("data", {}))
     bank_cfg = dict(config.get("memory_bank", {}))
-    log_file = resolve(eval_cfg.get("log_file", ""))
-    summary_file = resolve(eval_cfg.get("summary_file", ""))
+    log_file = resolve(
+        args.log_file or eval_cfg.get("log_file", "")
+    )
+    summary_file = resolve(
+        args.summary_file or eval_cfg.get("summary_file", "")
+    )
     out_dir = resolve(args.out or eval_cfg.get("out_dir", ""))
     os.makedirs(out_dir, exist_ok=True)
     pred_dir = os.path.join(out_dir, "pred_actions")
