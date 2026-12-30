@@ -1,0 +1,51 @@
+model:
+  route_in_channels: 8
+  route_patch_size: 8
+  agent_dim: 11
+  proprio_dim: 8
+  context_dim: 9
+  action_horizon: 8
+  action_dim: 3
+  visual_dim: 7055
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  visual_features: outputs/injection/action_refiner/trainval_features.npz
+  val_log_fraction: 0.05
+  seed: 0
+  max_records: 0
+
+action_prior:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  key_dim: 128
+  num_blocks: 2
+  num_prototypes: 256
+  num_modes: 8
+  sinkhorn_iterations: 3
+  temperature: 0.1
+  bandwidth: 0.12
+  batch_size: 256
+  epochs: 20
+  lr: 0.0005
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  adaptation_kl_weight: 0.5
+  balance_weight: 0.2
+  key_diversity_weight: 0.02
+  mode_diversity_weight: 0.01
+  warm_start_samples: 8192
+  num_workers: 2
+  seed: 0
+  device: cuda
+  eval_top_m: 4
+  shuffle_seed: 1234
+  log_every_batches: 40
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/action_prior_memory.pt
+    bank_file: outputs/memwam_model/memory_bank/action_prior_memory.npz
+    summary_file: outputs/memwam_model/summaries/build_action_prior_memory.json
+    log_file: outputs/memwam_model/logs/build_action_prior_memory.log

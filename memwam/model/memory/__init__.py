@@ -8,6 +8,10 @@ from memwam.model.memory.banks import (
     StaticMemoryEncoder,
     StaticMetaEncoder,
 )
+from memwam.model.memory.action_prior import (
+    ActionPriorPrototypeMemory,
+    ActionSceneKeyEncoder,
+)
 from memwam.model.memory.assignment import sinkhorn_assign
 from memwam.model.memory.reader import (
     MemoryFusionTransformer,
@@ -24,6 +28,8 @@ from memwam.model.memory.strategy import (
 )
 
 __all__ = [
+    "ActionPriorPrototypeMemory",
+    "ActionSceneKeyEncoder",
     "EpisodicMemoryBank",
     "MemoryKeyEncoder",
     "MemoryValueEncoder",

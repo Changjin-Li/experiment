@@ -176,3 +176,75 @@ def load_strategy_bank(path: str) -> dict[str, Any]:
         ],
         "member_proto": np.asarray(payload["member_proto"], dtype=np.int32),
     }
+
+
+def save_action_prior_bank(
+    path: str,
+    *,
+    keys: np.ndarray,
+    mode_trajectories: np.ndarray,
+    mode_probs: np.ndarray,
+    prototype_usage: np.ndarray,
+    member_tokens,
+    member_logs,
+    member_proto,
+) -> dict[str, Any]:
+    stats = _validate_common(
+        keys, prototype_usage, member_tokens, member_logs, member_proto
+    )
+    if mode_trajectories.ndim != 4 or mode_probs.ndim != 2:
+        raise ValueError(
+            f"invalid action-prior memory shapes: "
+            f"{mode_trajectories.shape}, {mode_probs.shape}"
+        )
+    if keys.shape[0] != mode_trajectories.shape[0] or (
+        mode_probs.shape != mode_trajectories.shape[:2]
+    ):
+        raise ValueError("action-prior prototype/mode shape mismatch")
+    if not (
+        np.isfinite(mode_trajectories).all()
+        and np.isfinite(mode_probs).all()
+    ):
+        raise ValueError("action-prior memory contains non-finite values")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    np.savez(
+        path,
+        keys=np.asarray(keys, dtype=np.float32),
+        mode_trajectories=np.asarray(mode_trajectories, dtype=np.float32),
+        mode_probs=np.asarray(mode_probs, dtype=np.float32),
+        prototype_usage=np.asarray(prototype_usage, dtype=np.float32),
+        member_tokens=np.asarray(list(member_tokens), dtype=object),
+        member_logs=np.asarray(list(member_logs), dtype=object),
+        member_proto=np.asarray(member_proto, dtype=np.int32),
+    )
+    stats.update(
+        {
+            "mode_trajectories_shape": list(mode_trajectories.shape),
+            "mode_probs_shape": list(mode_probs.shape),
+            "bank_file": path,
+        }
+    )
+    return stats
+
+
+def load_action_prior_bank(path: str) -> dict[str, Any]:
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError(f"missing action-prior bank: {path}")
+    payload = np.load(path, allow_pickle=True)
+    return {
+        "keys": np.asarray(payload["keys"], dtype=np.float32),
+        "mode_trajectories": np.asarray(
+            payload["mode_trajectories"], dtype=np.float32
+        ),
+        "mode_probs": np.asarray(payload["mode_probs"], dtype=np.float32),
+        "prototype_usage": np.asarray(
+            payload["prototype_usage"], dtype=np.float32
+        ),
+        "member_tokens": [
+            str(token) for token in payload["member_tokens"].tolist()
+        ],
+        "member_logs": [
+            str(log) for log in payload["member_logs"].tolist()
+        ],
+        "member_proto": np.asarray(payload["member_proto"], dtype=np.int32),
+    }

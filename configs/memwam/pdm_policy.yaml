@@ -1,0 +1,33 @@
+model:
+  action_horizon: 8
+  action_dim: 3
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  visual_features: outputs/injection/action_refiner/trainval_features.npz
+
+pdm_policy:
+  refiner_config: configs/memwam/action_residual_refiner.yaml
+  refiner_checkpoint: outputs/memwam_model/checkpoints/action_residual_refiner.pt
+  train_labels: outputs/memwam_model/critic_data/candidate_pdm_train.npz
+  val_labels: outputs/memwam_model/critic_data/candidate_pdm_val.npz
+  d_model: 128
+  heads: 4
+  dropout: 0.1
+  policy_blocks: 2
+  batch_size: 64
+  epochs: 100
+  lr: 0.001
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  shuffle_seed: 1234
+  seed: 0
+  score_val_pdm: true
+  pdm_split: trainval
+  pdm_workers: 24
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/pdm_policy.pt
+    summary_file: outputs/memwam_model/summaries/train_pdm_policy.json
+    log_file: outputs/memwam_model/logs/train_pdm_policy.log

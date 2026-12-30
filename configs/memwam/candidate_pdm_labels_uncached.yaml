@@ -1,0 +1,30 @@
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  visual_features: outputs/injection/action_refiner/trainval_features.npz
+  val_log_fraction: 0.05
+  seed: 0
+
+candidate_pdm_labels:
+  refiner_config: configs/memwam/action_residual_refiner.yaml
+  refiner_checkpoint: outputs/memwam_model/checkpoints/action_residual_refiner.pt
+  base_actions: outputs/injection/action_refiner/trainval_baseline_norm.npz
+  base_action_key: baseline_norm
+  cached_tokens_file: ""
+  exclude_label_files:
+    - outputs/memwam_model/critic_data/candidate_pdm_train.npz
+    - outputs/memwam_model/critic_data/candidate_pdm_train_extra.npz
+  num_prototypes: 1
+  num_train: 1500
+  num_val: 0
+  batch_size: 64
+  score_chunk: 32
+  split: trainval
+  workers: 12
+  shuffle_seed: 1234
+  seed: 2
+  out_train: outputs/memwam_model/critic_data/candidate_pdm_train_uncached.npz
+  out_val: outputs/memwam_model/critic_data/candidate_pdm_val_uncached.npz
+  summary_file: outputs/memwam_model/summaries/build_candidate_pdm_labels_uncached.json
+  log_file: outputs/memwam_model/logs/build_candidate_pdm_labels_uncached.log

@@ -105,6 +105,8 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
         route_bev_path: str = "",
         agent_tokens_path: str = "",
         visual_features_path: str = "",
+        base_actions_path: str = "",
+        base_action_key: str = "baseline_norm",
         use_route_bev: bool = True,
         use_agents: bool = True,
         use_visual: bool = True,
@@ -112,6 +114,26 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
     ) -> None:
         self.records = list(records)
         self.cache_dir = os.path.abspath(cache_dir)
+        self.base_actions = None
+        self.base_action_rows = None
+        if base_actions_path and os.path.isfile(base_actions_path):
+            payload = np.load(base_actions_path, allow_pickle=True)
+            base_tokens = [
+                str(token) for token in payload["tokens"].tolist()
+            ]
+            base_index = {
+                token: row for row, token in enumerate(base_tokens)
+            }
+            self.base_actions = np.asarray(
+                payload[base_action_key], dtype=np.float32
+            )
+            self.base_action_rows = np.asarray(
+                [
+                    base_index.get(str(record.get("token", "")), -1)
+                    for record in self.records
+                ],
+                dtype=np.int64,
+            )
         target_path = os.path.join(self.cache_dir, "target_latents.npy")
         action_path = os.path.join(self.cache_dir, "action_target.npy")
         if os.path.isfile(target_path) and os.path.isfile(action_path):
@@ -220,6 +242,19 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
         if self.action_target is not None:
             sample["action_target"] = torch.from_numpy(
                 np.array(self.action_target[row], dtype=np.float32, copy=True)
+            )
+        base_row = (
+            int(self.base_action_rows[int(index)])
+            if self.base_actions is not None
+            else -1
+        )
+        if base_row >= 0:
+            sample["base_action"] = torch.from_numpy(
+                np.array(
+                    self.base_actions[base_row],
+                    dtype=np.float32,
+                    copy=True,
+                )
             )
         route = self.route_store.get(token)
         if route is not None:

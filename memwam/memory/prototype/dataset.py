@@ -18,6 +18,7 @@ class PrototypeDataset(torch.utils.data.Dataset):
         *,
         route_bev_path: str,
         agent_tokens_path: str = "",
+        visual_features_path: str = "",
         mode: str = "static",
     ) -> None:
         self.records = list(records)
@@ -46,6 +47,8 @@ class PrototypeDataset(torch.utils.data.Dataset):
         self.agent_features = None
         self.agent_mask = None
         self.agent_rows = None
+        self.visual_features = None
+        self.visual_rows = None
         if self.mode == "static":
             self.memory_latents = np.load(
                 os.path.join(self.cache_dir, "memory_latents.npy"),
@@ -75,6 +78,24 @@ class PrototypeDataset(torch.utils.data.Dataset):
                 [self.agent_index[str(r["token"])] for r in self.records],
                 dtype=np.int64,
             )
+            if visual_features_path and os.path.isfile(visual_features_path):
+                visual = np.load(visual_features_path, allow_pickle=True)
+                visual_tokens = [
+                    str(t) for t in visual["tokens"].tolist()
+                ]
+                visual_index = {
+                    token: row for row, token in enumerate(visual_tokens)
+                }
+                visual_key = (
+                    "features"
+                    if "features" in visual.files
+                    else visual.files[-1]
+                )
+                self.visual_features = visual[visual_key]
+                self.visual_rows = np.asarray(
+                    [visual_index[str(r["token"])] for r in self.records],
+                    dtype=np.int64,
+                )
 
     def __len__(self) -> int:
         return len(self.records)
@@ -119,6 +140,14 @@ class PrototypeDataset(torch.utils.data.Dataset):
                     self.action_target[packed_row], dtype=np.float32
                 )
             )
+            if self.visual_features is not None:
+                visual_row = self.visual_rows[row]
+                sample["visual_features"] = torch.from_numpy(
+                    np.asarray(
+                        self.visual_features[visual_row],
+                        dtype=np.float32,
+                    )
+                )
         return sample
 
 
