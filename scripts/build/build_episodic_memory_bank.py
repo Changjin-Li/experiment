@@ -134,6 +134,7 @@ def main() -> None:
         num_workers=int(build_cfg.get("num_workers", 2)),
     )
     register_tokens = int(future_payload["config"].get("register_tokens", 16))
+    static_tokens = int(future_payload["config"].get("static_tokens", 8))
     d_model = int(future_payload["config"].get("d_model", 128))
     key_dim = int(scene_payload["config"].get("key_dim", 128))
     max_packed = max(int(record["packed_index"]) for record in records)
@@ -145,6 +146,7 @@ def main() -> None:
         "logs": [],
         "keys": [],
         "registers": [],
+        "static_tokens": [],
         "agents": [],
         "future_mask": [],
         "actions": [],
@@ -156,11 +158,15 @@ def main() -> None:
             moved = move_batch(batch, device)
             packed_rows = batch["packed_index"].numpy()
             future_out = future_encoder(
+                first_latent=moved["video_target"][:, :, :1].float(),
                 future_latent=moved["video_target"][:, :, 1:].float(),
                 future_agents=moved["future_agents"].float(),
                 future_mask=moved["future_mask"].bool(),
             )
             registers = future_out["registers"].float()
+            static_tokens_np = (
+                future_out["static_tokens"].float().cpu().numpy().astype(np.float16)
+            )
             target_registers[packed_rows] = (
                 registers.cpu().numpy().astype(np.float16)
             )
@@ -179,6 +185,7 @@ def main() -> None:
                 bank["logs"].append(logs[index])
                 bank["keys"].append(keys[index])
                 bank["registers"].append(reg_np[index])
+                bank["static_tokens"].append(static_tokens_np[index])
                 bank["agents"].append(agent_np[index].astype(np.float16))
                 bank["future_mask"].append(mask_np[index])
                 bank["actions"].append(action_np[index])
@@ -200,6 +207,7 @@ def main() -> None:
         logs=np.asarray(bank["logs"], dtype=object),
         keys=np.stack(bank["keys"]).astype(np.float32),
         registers=np.stack(bank["registers"]).astype(np.float16),
+        static_tokens=np.stack(bank["static_tokens"]).astype(np.float16),
         agents=np.stack(bank["agents"]).astype(np.float16),
         future_mask=np.stack(bank["future_mask"]).astype(np.bool_),
         actions=np.stack(bank["actions"]).astype(np.float32),
@@ -216,6 +224,10 @@ def main() -> None:
         "records": processed,
         "register_shape": [
             int(register_tokens),
+            int(d_model),
+        ],
+        "static_shape": [
+            int(static_tokens),
             int(d_model),
         ],
         "key_dim": int(key_dim),

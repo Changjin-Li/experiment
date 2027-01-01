@@ -103,7 +103,7 @@ def main() -> None:
     target_registers_array = np.load(
         resolve(config["bank"]["target_registers"]), mmap_mode="r"
     )
-    world_model, bridge, prior = load_world_bundle(
+    world_model, bridge, prior, scene_prior = load_world_bundle(
         payload, config, device
     )
     simwam_checkpoint = resolve(cfg.get("simwam_checkpoint", ""))
@@ -205,6 +205,15 @@ def main() -> None:
                 action_horizon=action_horizon,
             )
             scene_out = encode_scene(scene_encoder, moved)
+            scene_prior_out = scene_prior(
+                scene_tokens=scene_out["tokens"],
+                scene_mask=scene_out["token_mask"],
+                current_agents=moved["agent_features"],
+                current_agent_mask=moved["agent_mask"],
+            )
+            scene_registers = scene_prior_out[
+                "predicted_registers"
+            ].detach()
             target_regs = torch.from_numpy(
                 np.asarray(
                     target_registers_array[batch["packed_index"].numpy()],
@@ -255,7 +264,12 @@ def main() -> None:
                     generator=generator,
                 )
                 out, bridge_out = world_forward(
-                    world_model, bridge, scene_out, moved, memory
+                    world_model,
+                    bridge,
+                    scene_out,
+                    moved,
+                    memory,
+                    scene_registers=scene_registers,
                 )
                 _, metrics = world_model.world_loss(
                     out, target_regs, target_agents, target_mask

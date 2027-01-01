@@ -87,6 +87,7 @@ def build_future_encoder(config: dict, cfg: dict) -> FutureRegisterEncoder:
         dropout=float(cfg.get("dropout", 0.05)),
         blocks=int(cfg.get("blocks", 2)),
         register_tokens=int(cfg.get("register_tokens", 16)),
+        static_tokens=int(cfg.get("static_tokens", 8)),
         latent_channels=int(cfg.get("latent_channels", 48)),
         latent_frames=int(cfg.get("latent_frames", 2)),
         latent_height=int(cfg.get("latent_height", 24)),
@@ -213,6 +214,7 @@ def main() -> None:
         def future_batch(moved: dict):
             future_latent = moved["video_target"][:, :, 1:].float()
             return {
+                "first_latent": moved["video_target"][:, :, :1].float(),
                 "future_latent": future_latent,
                 "future_agents": moved["future_agents"].float(),
                 "future_mask": moved["future_mask"].bool(),
@@ -220,7 +222,12 @@ def main() -> None:
 
         for epoch in range(epochs):
             encoder.train()
-            running = {"total": 0.0, "latent": 0.0, "agent": 0.0}
+            running = {
+                "total": 0.0,
+                "latent": 0.0,
+                "static": 0.0,
+                "agent": 0.0,
+            }
             batches = 0
             started = time.time()
             for index, batch in enumerate(train_loader):
@@ -235,6 +242,10 @@ def main() -> None:
                     inputs["future_latent"],
                     inputs["future_agents"],
                     inputs["future_mask"],
+                    first_latent=inputs["first_latent"],
+                    static_weight=float(
+                        future_cfg.get("static_weight", 0.5)
+                    ),
                 )
                 losses["total"].backward()
                 torch.nn.utils.clip_grad_norm_(
@@ -250,13 +261,19 @@ def main() -> None:
                         f"future epoch={epoch} batch={batches} "
                         f"loss={running['total'] / batches:.4f} "
                         f"latent={running['latent'] / batches:.4f} "
+                        f"static={running['static'] / batches:.4f} "
                         f"agent={running['agent'] / batches:.4f} "
                         f"elapsed={time.time() - started:.0f}s",
                         log_file,
                     )
             scheduler.step()
             encoder.eval()
-            val_running = {"total": 0.0, "latent": 0.0, "agent": 0.0}
+            val_running = {
+                "total": 0.0,
+                "latent": 0.0,
+                "static": 0.0,
+                "agent": 0.0,
+            }
             val_batches = 0
             with torch.no_grad():
                 for index, batch in enumerate(val_loader):
@@ -270,6 +287,10 @@ def main() -> None:
                         inputs["future_latent"],
                         inputs["future_agents"],
                         inputs["future_mask"],
+                        first_latent=inputs["first_latent"],
+                        static_weight=float(
+                            future_cfg.get("static_weight", 0.5)
+                        ),
                     )
                     for key in val_running:
                         val_running[key] += float(losses[key].detach())
@@ -386,6 +407,10 @@ def main() -> None:
         retrieval_temp = float(
             scene_cfg.get("retrieval_temperature", 0.07)
         )
+        hard_negative_weight = float(
+            scene_cfg.get("hard_negative_weight", 0.5)
+        )
+        hard_negative_k = int(scene_cfg.get("hard_negative_k", 3))
         log(
             f"episode encoder train={len(train_records)} "
             f"val={len(val_records)} params="
@@ -399,6 +424,7 @@ def main() -> None:
         def batch_targets(moved: dict):
             with torch.no_grad():
                 future_out = future_encoder(
+                    first_latent=moved["video_target"][:, :, :1].float(),
                     future_latent=moved["video_target"][
                         :, :, 1:
                     ].float(),
@@ -443,6 +469,8 @@ def main() -> None:
                     encoded["keys"],
                     target_embedding,
                     temperature=retrieval_temp,
+                    hard_negative_weight=hard_negative_weight,
+                    hard_negative_k=hard_negative_k,
                 )
                 total = (
                     register_weight * register_loss
@@ -508,6 +536,8 @@ def main() -> None:
                         encoded["keys"],
                         target_embedding,
                         temperature=retrieval_temp,
+                        hard_negative_weight=hard_negative_weight,
+                        hard_negative_k=hard_negative_k,
                     )
                     total = (
                         register_weight * register_loss

@@ -41,6 +41,10 @@ world_model:
   dropout: 0.05
   blocks: 2
   register_tokens: 16
+  static_tokens: 8
+  planning_tokens: 8
+  action_horizon: 8
+  action_dim: 3
   memory_top_m: 4
   fallback_tokens: 4
   group_blocks: 1
@@ -58,6 +62,27 @@ world_model:
   context_scale_init: 1.0
   gate_hidden: 256
   gate_init_bias: 1.0
+  use_value_gate: true
+  voi_temperature: 0.05
+  value_gate_init_bias: 2.0
+  value_gate_dropout: 0.0
+
+scene_prior:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  blocks: 2
+  register_tokens: 16
+  planning_tokens: 8
+  action_horizon: 8
+  action_dim: 3
+  current_agent_dim: 11
+  current_agent_slots: 8
+  agent_steps: 8
+  agent_slots: 4
+  agent_feat: 6
+  agent_target_mean: [16.3352, -0.6877, 1.1652, 0.0379, 1.2677, 0.0889]
+  agent_target_std: [15.8011, 9.4946, 3.8552, 0.8278, 1.1734, 1.5642]
 
 action_prior:
   d_model: 256
@@ -110,6 +135,17 @@ train:
   safety_sigma_power: 1.0
   gate_loss_weight: 0.5
   gate_tau: 0.05
+  voi_loss_weight: 0.5
+  voi_world_weight: 1.0
+  voi_flow_weight: 1.0
+  voi_gate_warmup_batches: 200
+  use_hard_negatives: true
+  hard_negative_candidates: 16
+  scene_prior_weight: 1.0
+  scene_prior_action_weight: 0.5
+  scene_prior_lr: 0.0003
+  action_loss_weight: 0.5
+  action_future_weight: 0.2
   shuffle_seed: 1234
   prior_noise_seed: 7
   prior_selection_seed: 31
@@ -154,9 +190,20 @@ train:
     prior_steps: 8
     prior_samples: 8
     modes: ["off", "on", "shuffled", "fallback"]
+    pareto_coverages: [0.75, 0.5, 0.25]
     shuffle_seed: 1234
     workers: 18
     score_batch: 32
     log_every: 100
+
+diagnostics:
+  checkpoint: outputs/memwam_model/checkpoints/memwam_world_action.pt
+  batch_size: 8
+  action_steps: 8
+  limit: 0
+  gate_coverages: [1.0, 0.75, 0.5, 0.25, 0.0]
+  quantile_bins: 4
+  summary_file: outputs/memwam_model/summaries/eval_memory_complementarity.json
+  log_file: outputs/memwam_model/logs/eval_memory_complementarity.log
 
 

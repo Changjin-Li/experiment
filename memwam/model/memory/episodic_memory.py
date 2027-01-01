@@ -49,6 +49,7 @@ class FutureRegisterEncoder(nn.Module):
         dropout: float = 0.05,
         blocks: int = 2,
         register_tokens: int = 16,
+        static_tokens: int = 8,
         latent_channels: int = 48,
         latent_frames: int = 2,
         latent_height: int = 24,
@@ -62,6 +63,7 @@ class FutureRegisterEncoder(nn.Module):
         super().__init__()
         self.d_model = int(d_model)
         self.register_tokens = int(register_tokens)
+        self.static_tokens = int(static_tokens)
         self.latent_channels = int(latent_channels)
         self.latent_frames = int(latent_frames)
         self.latent_height = int(latent_height)
@@ -127,6 +129,32 @@ class FutureRegisterEncoder(nn.Module):
         self.register_target_projection = nn.Linear(
             self.d_model, self.d_model
         )
+        self.static_queries = nn.Parameter(
+            torch.randn(1, self.static_tokens, self.d_model) * 0.02
+        )
+        self.static_patch_position = nn.Parameter(
+            torch.randn(
+                1, self.grid_h * self.grid_w, self.d_model
+            )
+            * 0.02
+        )
+        self.static_type_embedding = nn.Parameter(
+            torch.randn(2, self.d_model) * 0.02
+        )
+        self.static_blocks = nn.ModuleList(
+            [
+                ConditionBlock(
+                    self.d_model,
+                    int(heads),
+                    ffn_dim=2 * self.d_model,
+                    dropout=float(dropout),
+                )
+            ]
+        )
+        self.static_norm = nn.LayerNorm(self.d_model)
+        self.static_recon_head = nn.Linear(
+            self.d_model, self.patch_dim
+        )
 
     def _patchify(self, latent: torch.Tensor) -> torch.Tensor:
         batch, channels, frames, height, width = latent.shape
@@ -162,6 +190,26 @@ class FutureRegisterEncoder(nn.Module):
             self.grid_w * self.patch_w,
         )
 
+    def _unpatchify_static(self, patches: torch.Tensor) -> torch.Tensor:
+        batch = patches.shape[0]
+        tensor = patches.reshape(
+            batch,
+            1,
+            self.grid_h,
+            self.grid_w,
+            self.latent_channels,
+            self.patch_h,
+            self.patch_w,
+        )
+        tensor = tensor.permute(0, 4, 1, 2, 5, 3, 6)
+        return tensor.reshape(
+            batch,
+            self.latent_channels,
+            1,
+            self.grid_h * self.patch_h,
+            self.grid_w * self.patch_w,
+        )
+
     def _agent_tokens(
         self,
         agents: torch.Tensor,
@@ -186,6 +234,7 @@ class FutureRegisterEncoder(nn.Module):
         future_latent: torch.Tensor,
         future_agents: torch.Tensor,
         future_mask: torch.Tensor,
+        first_latent: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         batch = future_latent.shape[0]
         device = future_latent.device
@@ -221,10 +270,47 @@ class FutureRegisterEncoder(nn.Module):
             self.agent_steps,
             self.agent_feat,
         ).permute(0, 2, 1, 3)
+        static_recon_latent = None
+        if first_latent is not None:
+            first_patches = self.patch_linear(
+                self._patchify(first_latent.float())
+            )
+            static_patch_tokens = (
+                first_patches
+                + self.static_patch_position
+                + self.type_embedding[1]
+            )
+            static_queries = (
+                self.static_queries.expand(batch, -1, -1)
+                + self.static_type_embedding[0]
+            )
+            static_seq = torch.cat(
+                [static_queries, static_patch_tokens], dim=1
+            )
+            static_mask = torch.ones(
+                static_seq.shape[:2], device=device, dtype=torch.bool
+            )
+            for block in self.static_blocks:
+                static_seq = block(static_seq, self_mask=static_mask)
+            static_tokens = self.static_norm(
+                static_seq[:, : self.static_tokens]
+            )
+            static_recon_latent = self._unpatchify_static(
+                self.static_recon_head(
+                    static_seq[:, self.static_tokens :]
+                )
+            )
+        else:
+            static_tokens = self.static_queries.expand(
+                batch, -1, -1
+            ).clone()
+            static_tokens = static_tokens * 0.0
         return {
             "registers": registers,
+            "static_tokens": static_tokens,
             "recon_latent": recon_latent,
             "recon_agents": recon_agents,
+            "static_recon_latent": static_recon_latent,
         }
 
     def target_embedding(
@@ -428,6 +514,8 @@ def episodic_retrieval_loss(
     keys: torch.Tensor,
     target_embedding: torch.Tensor,
     temperature: float = 0.07,
+    hard_negative_weight: float = 0.0,
+    hard_negative_k: int = 3,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Contrastive alignment between scene retrieval keys and future intent."""
     logits = F.normalize(keys.float(), dim=-1) @ F.normalize(
@@ -435,6 +523,19 @@ def episodic_retrieval_loss(
     ).T / float(temperature)
     labels = torch.arange(logits.shape[0], device=logits.device)
     loss = F.cross_entropy(logits, labels)
+    if hard_negative_weight > 0.0 and logits.shape[0] > 1:
+        masked = logits.clone()
+        masked[labels, labels] = -1.0e4
+        k = min(int(hard_negative_k), logits.shape[0] - 1)
+        hard_scores = masked.topk(k, dim=-1).values
+        positive = logits[labels, labels].unsqueeze(-1)
+        hard_logits = torch.cat([positive, hard_scores], dim=-1)
+        hard_labels = torch.zeros(
+            logits.shape[0], dtype=torch.long, device=logits.device
+        )
+        loss = loss + float(hard_negative_weight) * F.cross_entropy(
+            hard_logits, hard_labels
+        )
     accuracy = (logits.argmax(dim=-1) == labels).float().mean()
     return loss, accuracy
 
@@ -444,10 +545,23 @@ def future_register_reconstruction_loss(
     future_latent: torch.Tensor,
     future_agents: torch.Tensor,
     future_mask: torch.Tensor,
+    first_latent: torch.Tensor | None = None,
+    static_weight: float = 0.5,
 ) -> dict[str, torch.Tensor]:
     latent_loss = F.mse_loss(
         outputs["recon_latent"].float(), future_latent.float()
     )
+    static_loss = torch.zeros(
+        (), device=future_latent.device, dtype=torch.float32
+    )
+    if (
+        first_latent is not None
+        and outputs.get("static_recon_latent") is not None
+    ):
+        static_loss = F.mse_loss(
+            outputs["static_recon_latent"].float(),
+            first_latent.float(),
+        )
     mean = torch.tensor(
         AGENT_TARGET_MEAN, device=future_agents.device, dtype=torch.float32
     )
@@ -462,6 +576,9 @@ def future_register_reconstruction_loss(
     )
     return {
         "latent": latent_loss,
+        "static": static_loss,
         "agent": agent_loss,
-        "total": latent_loss + agent_loss,
+        "total": latent_loss
+        + agent_loss
+        + float(static_weight) * static_loss,
     }

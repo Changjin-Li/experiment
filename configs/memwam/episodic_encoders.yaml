@@ -27,6 +27,8 @@ future_encoder:
   dropout: 0.05
   blocks: 2
   register_tokens: 16
+  static_tokens: 8
+  static_weight: 0.5
   latent_channels: 48
   latent_frames: 2
   latent_height: 24
@@ -75,6 +77,8 @@ scene_encoder:
   action_loss_weight: 1.0
   retrieval_loss_weight: 1.0
   retrieval_temperature: 0.07
+  hard_negative_weight: 0.5
+  hard_negative_k: 3
   log_every_batches: 50
   limit_train_batches: 0
   limit_val_batches: 0

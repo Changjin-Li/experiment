@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -107,13 +108,14 @@ def main() -> None:
             for value in args.modes.split(",")
             if value.strip()
         ]
-    score_modes = modes
+    score_modes = list(modes)
     if args.score_modes:
         score_modes = [
             value.strip()
             for value in args.score_modes.split(",")
             if value.strip()
         ]
+    pareto_modes: dict[str, dict] = {}
     start_sigma = float(nav_cfg.get("start_sigma", 1.0))
     action_steps = (
         args.steps
@@ -122,6 +124,10 @@ def main() -> None:
     )
     prior_steps = int(nav_cfg.get("prior_steps", 8))
     shuffle_seed = int(nav_cfg.get("shuffle_seed", 1234))
+    pareto_coverages = [
+        float(value)
+        for value in nav_cfg.get("pareto_coverages", [])
+    ]
     prior_noise_seed = int(cfg.get("prior_noise_seed", 7))
     selection_seed = int(cfg.get("prior_selection_seed", 31))
     with open(resolve(nav_cfg["records"]), "r", encoding="utf-8") as handle:
@@ -155,7 +161,7 @@ def main() -> None:
             device,
             scene_key_dim=int(scene_encoder.key_dim),
         )
-        world_model, bridge, prior = load_world_bundle(
+        world_model, bridge, prior, scene_prior = load_world_bundle(
             payload, config, device
         )
         simwam_checkpoint = resolve(cfg.get("simwam_checkpoint", ""))
@@ -215,6 +221,7 @@ def main() -> None:
         image_pool = ThreadPoolExecutor(
             max_workers=max(int(nav_cfg.get("image_workers", 8)), 1)
         )
+        gate_scores: dict[str, float] = {}
         started = time.time()
         written = 0
         with torch.no_grad():
@@ -249,6 +256,15 @@ def main() -> None:
                         seed=0,
                     ).to(dtype=simwam.torch_dtype)
                 scene_out = encode_scene(scene_encoder, moved)
+                scene_prior_out = scene_prior(
+                    scene_tokens=scene_out["tokens"],
+                    scene_mask=scene_out["token_mask"],
+                    current_agents=moved["agent_features"],
+                    current_agent_mask=moved["agent_mask"],
+                )
+                scene_registers = scene_prior_out[
+                    "predicted_registers"
+                ].detach()
                 prior_noise = stack_deterministic_noise(
                     tokens,
                     (action_horizon, action_dim),
@@ -273,7 +289,12 @@ def main() -> None:
                         generator=generator,
                     )
                     out, bridge_out = world_forward(
-                        world_model, bridge, scene_out, moved, memory
+                        world_model,
+                        bridge,
+                        scene_out,
+                        moved,
+                        memory,
+                        scene_registers=scene_registers,
                     )
                     cond_tokens, cond_mask = prior_condition_tokens(
                         scene_out, out
@@ -347,6 +368,18 @@ def main() -> None:
                             ),
                             physical,
                         )
+                if "on" in modes:
+                    world = world_for("on")
+                    gate_values = (
+                        world["bridge_out"]["gate"]
+                        .detach()
+                        .float()
+                        .reshape(-1)
+                        .cpu()
+                        .tolist()
+                    )
+                    for token, value in zip(tokens, gate_values):
+                        gate_scores[token] = float(value)
                 written += rows
                 if (
                     (batch_index + 1) % log_every == 0
@@ -360,9 +393,64 @@ def main() -> None:
                         "scenes/min",
                         log_file,
                     )
-        del host, simwam, world_model, bridge, prior, scene_encoder
+        del host, simwam, world_model, bridge, prior, scene_prior, scene_encoder
         image_pool.shutdown(wait=True)
         torch.cuda.empty_cache()
+        with open(
+            os.path.join(out_root, "voi_gate_scores.json"),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            json.dump(gate_scores, handle)
+        if (
+            pareto_coverages
+            and gate_scores
+            and "off" in modes
+            and "on" in modes
+        ):
+            ranked = sorted(
+                gate_scores,
+                key=lambda token: (-gate_scores[token], token),
+            )
+            for coverage in pareto_coverages:
+                fraction = min(max(float(coverage), 0.0), 1.0)
+                selected_count = int(round(fraction * len(ranked)))
+                selected = set(ranked[:selected_count])
+                mode_name = f"voi_cov{int(round(fraction * 100))}"
+                target_dir = os.path.join(
+                    out_root, mode_name, "pred_actions"
+                )
+                reset_dir(target_dir)
+                for token in ranked:
+                    source = "on" if token in selected else "off"
+                    source_path = os.path.join(
+                        out_root,
+                        source,
+                        "pred_actions",
+                        f"{token}.npy",
+                    )
+                    if not os.path.isfile(source_path):
+                        continue
+                    shutil.copyfile(
+                        source_path,
+                        os.path.join(target_dir, f"{token}.npy"),
+                    )
+                if mode_name not in score_modes:
+                    score_modes.append(mode_name)
+                pareto_modes[mode_name] = {
+                    "coverage": fraction,
+                    "selected_count": selected_count,
+                }
+                log(
+                    f"pareto mode={mode_name} coverage={fraction} "
+                    f"selected={selected_count}/{len(ranked)}",
+                    log_file,
+                )
+        elif pareto_coverages and not gate_scores:
+            log(
+                "pareto skipped: no gate scores collected",
+                log_file,
+            )
 
     os.makedirs(out_root, exist_ok=True)
     with open(
@@ -442,6 +530,7 @@ def main() -> None:
         "start_sigma": start_sigma,
         "modes": mode_metrics,
         "paired_modes": pairs,
+        "pareto_modes": pareto_modes,
     }
     summary_file = resolve(nav_cfg["summary_file"])
     os.makedirs(

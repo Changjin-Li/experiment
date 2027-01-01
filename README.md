@@ -45,6 +45,10 @@ memwam/
       world_context.py         # episodic register world model and bridge
       safety.py                # future-agent differentiable safety energy
       rollout.py               # deterministic per-token noise
+  voi/
+    scene_prior.py             # scene-only future/action predictor baseline
+    value_gate.py              # learned decision-value (VoI) memory gate
+    diagnostics.py             # paired/stratified/coverage frontier analysis
 scripts/
   train/
     train_route_key_encoder.py # self-supervised route addressing encoder
@@ -60,6 +64,7 @@ scripts/
     eval_route_familiarity_navtest.py
     eval_world_action_memory.py
     eval_world_action_memory_navtest.py
+    eval_memory_complementarity.py
     score_official_pdm.py
   tools/                       # PDM cache warming and server environment setup
 configs/
@@ -224,53 +229,61 @@ Pipeline (`configs/memwam/episodic_encoders.yaml`,
    `memwam/model/memory/episodic_memory.py`,
    `scripts/train/train_episodic_encoders.py`): a Perceiver-style encoder maps
    ground-truth future VAE latents and future agent trajectories into 16 sparse
-   future register tokens, trained by latent reconstruction + masked agent
-   reconstruction on the train logs.
+   future motion-register tokens and 8 static tokens, trained by future latent
+   reconstruction, first-frame static reconstruction (`static_weight=0.5`) and
+   masked agent reconstruction on the train logs.
 2. **Task-relevant episode encoder** (`EpisodeEncoder`): encodes the current
    scene into scene tokens, an attention-pooled summary and a retrieval key.
    It is pretrained with future-register prediction, action prediction and a
-   contrastive retrieval loss against future-register target embeddings, so
-   retrieval is planning/future-relevant rather than task-agnostic.
+   contrastive retrieval loss with hard negatives (`hard_negative_weight=0.5`,
+   top-3) against future-register target embeddings, so retrieval is
+   planning/future-relevant rather than task-agnostic.
 3. **Non-parametric episodic bank**
    (`scripts/build/build_episodic_memory_bank.py`,
    `memwam/data/episodic_memory.py`): stores all 19,762 training scenes
-   individually with retrieval key, future registers, future agents/mask and
-   expert action; no prototype compression or averaging. Training retrieval
-   excludes same-log items; validation/navtest queries use the frozen
-   train-log bank. A learned fallback token group gives a persistent prior
-   when retrieval is disabled or mismatched.
+   individually with retrieval key, future registers, static tokens, future
+   agents/mask and expert action; no prototype compression or averaging.
+   Training retrieval excludes same-log items; validation/navtest queries use
+   the frozen train-log bank. A learned fallback token group gives a persistent
+   prior when retrieval is disabled or mismatched.
 4. **Slot-aligned register world model** (`WorldImagination` in
    `memwam/model/simwam/world_context.py`): retrieved memories stay separate
-   hypothesis groups (future registers + future agent tokens + key token).
-   Current agent tokens align to each memory's future agents via slot
-   matching attention; world queries attend separately to scene tokens and
-   memory tokens and predict future registers and future agent trajectories.
-   A memory-only decoder provides an auxiliary consistency loss. Training uses
+   hypothesis groups. Memory video tokens (future registers + static tokens)
+   cross-attend to current scene tokens before forming the group, then align
+   with encoded future-agent tokens, key token and slot-matched current-agent
+   tokens. World queries attend separately to scene tokens and memory tokens
+   and predict future registers and future agent trajectories. A bank of 8
+   planner-shaped planning tokens is decoded by cross-attention over predicted
+   registers and memory tokens, with an action head predicting 8x3 normalized
+   waypoints; action-conditioned future consistency predicts future registers
+   from the clean flow action estimate and memory tokens. Training uses
    `L_world + memory_only + counterfactual memory preference`
-   `-log sigmoid((L_wrong - L_correct)/tau)` so correct memory must reduce
-   world loss.
+   `-log sigmoid((L_wrong - L_correct)/tau)`, plus planning action supervision
+   (`action_loss_weight=0.5`) and action-conditioned register consistency
+   (`action_future_weight=0.2`), so correct memory must reduce world loss.
 5. **World-register planner bridge with scene reliability gate**
-   (`WorldContextBridge` + `attach_context_tokens`): predicted future registers
-   + scene summary are projected into low-dimensional normalized 4096-dim
-   context tokens appended to the frozen action expert's native context
-   cross-attention (no KV slots, no KV bias, no raw future video tokens). A
-   scene- and memory-reliability-conditioned gate consumes the scene summary,
-   a learned attention readout of predicted registers, query-to-memory
-   retrieval similarities and world-memory agreement, and scales the injected
-   context tokens so unreliable/OOD retrieved memories are suppressed. Joint
-   training adds frozen action flow matching, counterfactual memory preference
-   with random mismatched bank memories, and a dual gate supervision
-   (`gate` should open for matched memory and close for mismatched memory
-   conditioned on the same scene features).
+   (`WorldContextBridge` + `attach_context_tokens`): predicted future registers,
+   planning tokens and scene summary are projected into low-dimensional
+   normalized 4096-dim context tokens appended to the frozen action expert's
+   native context cross-attention (no KV slots, no KV bias, no raw future video
+   tokens). A scene- and memory-reliability-conditioned gate consumes the
+   scene summary, a learned attention readout of predicted registers and
+   planning tokens, query-to-memory retrieval similarities and world-memory
+   agreement, and scales the injected context tokens so unreliable/OOD
+   retrieved memories are suppressed. Joint training adds frozen action flow
+   matching, counterfactual memory preference with random mismatched bank
+   memories, and a dual gate supervision (`gate` should open for matched memory
+   and close for mismatched memory conditioned on the same scene features).
 6. **Memory-conditioned mixture-flow action prior** (`SceneActionPrior` in
    `memwam/model/memory/action_prior.py`): each retrieved expert action token
    yields its own learned Gaussian mixture component plus a learned fallback
    component and a learned mixture gate; the flow-matching source is this
    Gaussian mixture (fixed source std, all-component flow loss with mixture
-   cross-entropy), conditioned on scene tokens, predicted future registers, a
-   goal token read from the condition and the selected memory component. It
-   replaces fixed templates and anchor vocabularies; prior fine-tuning uses
-   the frozen world model and adds counterfactual memory preference loss.
+   cross-entropy), conditioned on scene tokens, predicted future registers,
+   planning tokens, a goal token read from the condition and the selected memory
+   component. It replaces fixed templates and anchor vocabularies; prior
+   fine-tuning uses the frozen world model and adds counterfactual memory
+   preference loss.
 
 Commands:
 
@@ -292,10 +305,16 @@ and full NAVSIM navtest scoring (heavy checkpoints, bank and summaries removed
 after reading; logs kept at
 `outputs/memwam_model/logs/train_future_register_encoder.log`,
 `train_episode_encoder.log`, `build_episodic_memory_bank.log`,
-`train_world_action_memory_stage1.log`, `train_world_action_memory.log`,
+`train_world_action_memory_stage1.log`, `train_world_action_memory_pavm.log`
+(PAVM), `train_world_action_memory.log` (VoI diagnostics),
+`train_world_action_memory_gate.log`,
 `train_world_action_memory_gate_stage1.log`,
-`eval_world_action_memory_stage1.log`, `eval_world_action_memory.log`,
-`eval_world_action_memory_navtest.log`, `eval_world_action_memory_navtest_nogate.log`;
+`eval_world_action_memory_stage1.log`, `eval_world_action_memory.log` (PAVM),
+`eval_memory_complementarity.log`,
+`eval_world_action_memory_gate.log`,
+`eval_world_action_memory_navtest.log` (PAVM),
+`eval_world_action_memory_navtest_gate.log`,
+`eval_world_action_memory_navtest_nogate.log`;
 earlier failed iterations remain at `train_world_video_context.log` and
 `train_world_action_memory_dynamic_agents.log`):
 
@@ -337,11 +356,40 @@ earlier failed iterations remain at `train_world_video_context.log` and
   TTC regression removed); comfort 0.99983 unchanged. Official 12,146-token
   merge: PDMS 0.9019 vs baseline 0.9005; NC 0.9854 vs 0.9857; DAC 0.9804 vs
   0.9788; EP 0.8406 vs 0.8392; TTC 0.9558 vs 0.9559. Logs:
-  `eval_world_action_memory_navtest.log`,
-  `train_world_action_memory_gate_stage1.log` and
-  `train_world_action_memory.log`. Note: `navtest_packed` covers 5,992 of
-  12,146 official tokens; remaining tokens use frozen baseline rows in the
-  official full merge, so the active 5,992 comparison is the model-side change.
+  `eval_world_action_memory_navtest_gate.log`,
+  `eval_world_action_memory_gate.log`, `train_world_action_memory_gate.log`
+  and `train_world_action_memory_gate_stage1.log`. Note: `navtest_packed`
+  covers 5,992 of 12,146 official tokens; remaining tokens use frozen baseline
+  rows in the official full merge, so the active 5,992 comparison is the
+  model-side change.
+- **Planning-aligned video memory (PAVM) maintains the official gain while
+  restoring baseline collision.** PAVM adds static/motion video-memory
+  disentangling (`static_tokens=8`, first-frame reconstruction weight 0.5),
+  hard-negative retrieval contrastive training (`hard_negative_weight=0.5`,
+  top-3), a scene-aligned memory video reader, 8 planner-shaped planning tokens
+  with action supervision (`action_loss_weight=0.5`), and action-conditioned
+  future-register consistency (`action_future_weight=0.2`; clean flow action
+  estimate conditions register prediction, matching target future registers).
+  A full validation (1,036 scenes, 8 steps): off ADE 0.0184659 / FDE 0.0436710
+  / collision 0.0106178; PAVM on ADE 0.0184766 / FDE 0.0434251 / collision
+  0.0106178. Gate mean 0.8531 (on) vs 0.2504 (shuffled) vs 0.4161 (fallback);
+  register MSE/cos 0.019793 / 0.99033 (on) vs 3.83416 / 0.47335 (shuffled);
+  future-agent nRMSE 0.81694 vs 0.94848. Thus ADE ties off, FDE improves about
+  0.6%, and collision returns to the baseline rate (the gate iteration had
+  0.011583). The memory-conditioned prior was joint-trained only in this run
+  (`--prior_epochs 0`, prior ADE 0.08515, oracle 0.05404), so its accuracy is
+  below the frozen planner and not directly comparable to earlier fine-tuned
+  prior results. Full navtest active 5,992 tokens (20 steps): PDMS 0.90133 vs
+  baseline 0.89891 (paired delta +0.002416, se 0.000979; wins 2,503 / losses
+  1,904 / ties 1,585); NC 0.98832 (delta -0.000167 ns); DAC 0.97547
+  (+0.002336); EP 0.84216 (+0.002502); TTC 0.95811 (-0.000334 ns); comfort
+  1.00000 (+0.000167). Official 12,146-token merge: PDMS 0.9017 vs baseline
+  0.9005; NC 0.9856 vs 0.9857; DAC 0.9800 vs 0.9788; EP 0.8404 vs 0.8392;
+  TTC 0.9557 vs 0.9559; comfort 0.9999. PAVM is in the same band as the gate
+  iteration (active PDMS -0.00051, official -0.0002) and keeps a statistically
+  meaningful gain over baseline while removing the residual collision cost.
+  Logs: `train_world_action_memory_pavm.log`, `eval_world_action_memory.log`,
+  `eval_world_action_memory_navtest.log`; gate logs preserved under `*_gate.log`.
 - **Next safety-shaping attempt failed validation.** Adding differentiable
   future-agent reference safety loss (`safety_weight=5.0`) to the planner
   flow objective reduced collision risk only marginally while degrading the
@@ -349,6 +397,87 @@ earlier failed iterations remain at `train_world_video_context.log` and
   discarded and the baseline MemWAM checkpoint restored; config leaves
   `safety_weight: 0.0`. The scene reliability gate was adopted instead and
   restored TTC while improving PDMS.
+
+### Conditional redundancy diagnostics and decision-value memory gating (VoI)
+
+To test whether video-side episodic memory adds planning information beyond
+the current scene, the `memwam/voi/` package adds:
+
+1. **Scene-only prior predictor** (`ScenePriorPredictor`): predicts future
+   registers, future agent trajectories and action from scene tokens and
+   current agents only, using the same normalization and losses as the
+   memory-conditioned world model. Its per-scene loss is the conditional
+   baseline for memory utility.
+2. **Decision-value gate** (`ValueOfInformationGate`): augments the existing
+   reliability gate in `WorldContextBridge` multiplicatively; the combined
+   gate controls context-token scale. It consumes the scene summary, attention
+   readouts of memory-conditioned registers/planning tokens and scene-only
+   registers, retrieval similarity and world-memory agreement, and outputs a
+   value logit and sigmoid gate. The logit is trained against counterfactual
+   relative utility computed from on/off world loss and on/off frozen-planner
+   flow loss; hard negatives are scene-key-similar bank items whose future
+   registers disagree with the query target, used only for the wrong-memory
+   value-gate target. The reliability gate keeps its original counterfactual
+   supervision, and a short reliability-gate warmup trains context tokens
+   before enabling the VoI loss.
+3. **Complementarity evaluator** (`scripts/eval/eval_memory_complementarity.py`):
+   reports per-scene scene-only vs memory world losses, paired off/on planner
+   deltas, world-complementarity / scene-uncertainty / gate-score quantile
+   strata, oracle memory (ground-truth future registers, agents and actions in
+   the memory path, and ground-truth registers through the bridge), and the
+   learned gate coverage frontier.
+4. **Navtest coverage frontier**: `eval_world_action_memory_navtest.py` stores
+   learned gate scores and creates `voi_cov*` prediction modes by selecting
+   memory-conditioned versus baseline predictions according to the gate
+   ranking, then scores each mode with official PDM scoring.
+
+Commands:
+
+```bash
+python scripts/train/train_world_action_memory.py \
+  --config configs/memwam/world_action_memory.yaml \
+  --joint_epochs 1 --prior_epochs 0
+python scripts/eval/eval_memory_complementarity.py \
+  --config configs/memwam/world_action_memory.yaml
+python scripts/eval/eval_world_action_memory_navtest.py \
+  --config configs/memwam/world_action_memory.yaml --modes off,on
+```
+
+Findings on full held-out validation (1,036 scenes, 8 steps; heavy artifacts
+removed after reading, logs at `train_world_action_memory.log` and
+`eval_memory_complementarity.log`; this diagnostic iteration was not run on
+formal navtest because the validation decision-value result below is negative
+and needs an improved memory reader/bridge first):
+
+- **Conditional redundancy is directly confirmed on validation.** The
+  scene-only prior achieves world loss 0.71774 vs memory-conditioned 0.72643
+  (relative gain -1.10%; positive on only 44.6% of scenes); register MSE
+  0.017888 vs 0.020285, register cosine 0.99116 vs 0.99029, agent nRMSE
+  0.76359 vs 0.76468, action MSE 0.003161 vs 0.003545. Hard-negative memory
+  is worse still (world loss 0.75249, relative gain -5.66%).
+- **Planner effect is slightly negative and oracle bridge paths do not beat
+  baseline.** Off planner ADE 0.018466 / FDE 0.043671 / collision 0.010618;
+  on ADE 0.018615 / FDE 0.043751 / collision 0.010618 (paired ADE delta
+  +0.000149, se 0.000044; wins 494 / losses 542; FDE delta +0.000080, se
+  0.000080, wins 451 / losses 428 / ties 157; collision unchanged). Oracle
+  memory (ground-truth registers, future agents and actions) gives ADE
+  0.023124 (delta +0.004658) and oracle registers through the ungated bridge
+  ADE 0.023136 (delta +0.004670), so the current frozen-planner/bridge
+  interface cannot turn accurate future registers into planning gains.
+- **Decision-value gating suppresses random mismatched memory but not hard
+  negatives, and its ranking does not yet turn memory into a gain.** Mean
+  reliability gate on 0.971, value gate 0.381 on / 0.381 on hard negatives,
+  combined gate 0.370 on vs 0.367 on hard negatives; gate correlation with
+  world relative gain is only 0.055. Training-subset validation confirms
+  shuffled/random memory is strongly rejected (combined gate 0.034 vs 0.372
+  on). Coverage frontier: using memory on 100%/75%/50%/25%/0% of scenes
+  gives ADE delta vs off +0.000149/+0.000132/+0.000113/+0.000089/0, i.e.
+  reducing memory usage monotonically removes harm, while gate-score strata
+  all remain slightly negative (lowest-gate bin +0.000068, highest +0.000356).
+  The diagnostic loop (`memwam/voi/` + `eval_memory_complementarity.py`) is
+  therefore a working falsification tool: it shows that improving the frozen
+  planner interface or changing memory to genuinely complementary content
+  (rather than tuning the gate alone) is the next required step.
 
 ## Server sync
 

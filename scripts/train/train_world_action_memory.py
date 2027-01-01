@@ -52,6 +52,7 @@ from memwam.model.simwam.world_context import (
     attach_context_tokens,
 )
 from memwam.paths import SIMWAM_CHECKPOINT
+from memwam.voi.scene_prior import ScenePriorPredictor
 from scripts.train.train_episodic_encoders import (
     build_future_encoder,
     build_scene_encoder,
@@ -116,6 +117,12 @@ def build_world_model(config: dict, cfg: dict) -> WorldImagination:
         dropout=float(cfg.get("dropout", 0.05)),
         blocks=int(cfg.get("blocks", 2)),
         register_tokens=int(cfg.get("register_tokens", 16)),
+        static_tokens=int(cfg.get("static_tokens", 8)),
+        planning_tokens=int(cfg.get("planning_tokens", 8)),
+        action_horizon=int(
+            cfg.get("action_horizon", dims.get("action_horizon", 8))
+        ),
+        action_dim=int(cfg.get("action_dim", dims.get("action_dim", 3))),
         memory_top_m=int(cfg.get("memory_top_m", 4)),
         fallback_tokens=int(cfg.get("fallback_tokens", 4)),
         group_blocks=int(cfg.get("group_blocks", 1)),
@@ -143,6 +150,68 @@ def build_bridge(config: dict, cfg: dict) -> WorldContextBridge:
         memory_top_m=int(cfg.get("memory_top_m", 4)),
         gate_hidden=int(cfg.get("gate_hidden", 256)),
         gate_init_bias=float(cfg.get("gate_init_bias", 1.0)),
+        use_value_gate=bool(cfg.get("use_value_gate", False)),
+        voi_temperature=float(cfg.get("voi_temperature", 0.05)),
+        value_gate_init_bias=float(
+            cfg.get("value_gate_init_bias", 2.0)
+        ),
+        value_gate_dropout=float(cfg.get("value_gate_dropout", 0.0)),
+    )
+
+
+def build_scene_prior(
+    config: dict, cfg: dict | None = None
+) -> ScenePriorPredictor:
+    dims = dict(config["model"])
+    wm = dict(config.get("world_model", {}))
+    scfg = dict(cfg or {})
+    return ScenePriorPredictor(
+        d_model=int(scfg.get("d_model", wm.get("d_model", 128))),
+        heads=int(scfg.get("heads", wm.get("heads", 4))),
+        dropout=float(scfg.get("dropout", wm.get("dropout", 0.05))),
+        blocks=int(scfg.get("blocks", wm.get("blocks", 2))),
+        register_tokens=int(
+            scfg.get("register_tokens", wm.get("register_tokens", 16))
+        ),
+        planning_tokens=int(
+            scfg.get("planning_tokens", wm.get("planning_tokens", 8))
+        ),
+        action_horizon=int(
+            scfg.get(
+                "action_horizon",
+                dims.get("action_horizon", 8),
+            )
+        ),
+        action_dim=int(
+            scfg.get("action_dim", dims.get("action_dim", 3))
+        ),
+        current_agent_dim=int(
+            scfg.get(
+                "current_agent_dim",
+                wm.get("current_agent_dim", 11),
+            )
+        ),
+        current_agent_slots=int(
+            scfg.get(
+                "current_agent_slots",
+                wm.get("current_agent_slots", 8),
+            )
+        ),
+        agent_steps=int(
+            scfg.get("agent_steps", wm.get("agent_steps", 8))
+        ),
+        agent_slots=int(
+            scfg.get("agent_slots", wm.get("agent_slots", 4))
+        ),
+        agent_feat=int(
+            scfg.get("agent_feat", wm.get("agent_feat", 6))
+        ),
+        agent_target_mean=scfg.get(
+            "agent_target_mean", wm.get("agent_target_mean")
+        ),
+        agent_target_std=scfg.get(
+            "agent_target_std", wm.get("agent_target_std")
+        ),
     )
 
 
@@ -168,7 +237,12 @@ def build_action_prior(config: dict, cfg: dict) -> SceneActionPrior:
 
 def load_world_bundle(
     payload: dict, config: dict, device: torch.device
-) -> tuple[WorldImagination, WorldContextBridge, SceneActionPrior]:
+) -> tuple[
+    WorldImagination,
+    WorldContextBridge,
+    SceneActionPrior,
+    ScenePriorPredictor,
+]:
     model_config = {
         "model": dict(payload.get("model_config") or config["model"])
     }
@@ -178,17 +252,31 @@ def load_world_bundle(
     prior_cfg = dict(
         payload.get("action_prior_config") or config["action_prior"]
     )
+    scene_prior_cfg = dict(
+        payload.get("scene_prior_config")
+        or config.get("scene_prior")
+        or {}
+    )
     world_model = build_world_model(model_config, wm_cfg).to(device)
     world_model.load_state_dict(payload["world_state_dict"], strict=True)
     bridge = build_bridge(model_config, wm_cfg).to(device)
     bridge.load_state_dict(payload["bridge_state_dict"], strict=True)
     prior = build_action_prior(model_config, prior_cfg).to(device)
     prior.load_state_dict(payload["prior_state_dict"], strict=True)
-    for module in (world_model, bridge, prior):
+    prior_config = dict(model_config)
+    prior_config["world_model"] = wm_cfg
+    scene_prior = build_scene_prior(
+        prior_config, scene_prior_cfg
+    ).to(device)
+    if "scene_prior_state_dict" in payload:
+        scene_prior.load_state_dict(
+            payload["scene_prior_state_dict"], strict=True
+        )
+    for module in (world_model, bridge, prior, scene_prior):
         module.eval()
         for parameter in module.parameters():
             parameter.requires_grad_(False)
-    return world_model, bridge, prior
+    return world_model, bridge, prior, scene_prior
 
 
 def encode_scene(scene_encoder, moved: dict) -> dict:
@@ -223,6 +311,7 @@ def world_forward(
     scene_out: dict,
     moved: dict,
     memory: dict | None,
+    scene_registers: torch.Tensor | None = None,
 ) -> tuple[dict, dict]:
     world_out = world_model(
         scene_tokens=scene_out["tokens"],
@@ -251,6 +340,8 @@ def world_forward(
     bridge_out = bridge(
         world_registers=world_out["predicted_registers"],
         scene_summary=scene_out["pooled"],
+        planning_tokens=world_out.get("planning_tokens"),
+        scene_registers=scene_registers,
         retrieval_similarity=retrieval_similarity,
         memory_agreement=memory_agreement,
     )
@@ -262,16 +353,39 @@ def prior_condition_tokens(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     scene_tokens = scene_out["tokens"].float()
     registers = world_out["predicted_registers"].float()
+    planning = world_out.get("planning_tokens")
     summary = scene_out["pooled"].float().unsqueeze(1)
-    tokens = torch.cat([scene_tokens, registers, summary], dim=1)
+    token_parts = [scene_tokens, registers]
+    extra = registers.shape[1] + 1
+    if planning is not None:
+        token_parts.append(planning.float())
+        extra = extra + planning.shape[1]
+    token_parts.append(summary)
+    tokens = torch.cat(token_parts, dim=1)
     batch = scene_tokens.shape[0]
     tail = torch.ones(
-        (batch, registers.shape[1] + 1),
+        (batch, extra),
         device=tokens.device,
         dtype=torch.bool,
     )
     mask = torch.cat([scene_out["token_mask"].bool(), tail], dim=1)
     return tokens, mask
+
+
+def context_for_training(
+    bridge_out: dict, gate_active: bool
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Use gated context once the VoI gate is active; warm up with detached gate."""
+    if gate_active:
+        return (
+            bridge_out["context_tokens"],
+            bridge_out["context_mask"],
+        )
+    gate = bridge_out["reliability_gate"].detach()
+    tokens = (
+        bridge_out["ungated_context_tokens"] * gate.unsqueeze(-1)
+    )
+    return tokens, bridge_out["context_mask"]
 
 
 def exemplar_actions(
@@ -466,6 +580,8 @@ def main() -> None:
     world_model = build_world_model(config, wm_cfg).to(device)
     bridge = build_bridge(config, wm_cfg).to(device)
     prior = build_action_prior(config, prior_cfg).to(device)
+    scene_prior_cfg = dict(config.get("scene_prior", {}))
+    scene_prior = build_scene_prior(config, scene_prior_cfg).to(device)
     if args.resume:
         resume_payload = torch.load(
             resolve(args.resume),
@@ -481,16 +597,48 @@ def main() -> None:
         prior.load_state_dict(
             resume_payload["prior_state_dict"], strict=True
         )
+        if "scene_prior_state_dict" in resume_payload:
+            scene_prior.load_state_dict(
+                resume_payload["scene_prior_state_dict"], strict=True
+            )
         log(f"resumed from {resolve(args.resume)}", log_file)
     world_params = parameters_list(world_model)
     bridge_params = parameters_list(bridge)
     prior_params = parameters_list(prior)
+    scene_prior_params = parameters_list(scene_prior)
     top_m = int(wm_cfg.get("memory_top_m", 4))
     action_horizon = int(config["model"]["action_horizon"])
     action_dim = int(config["model"]["action_dim"])
     cf_tau = float(cfg.get("cf_temperature", 0.2))
     memory_only_weight = float(cfg.get("memory_only_weight", 0.5))
     world_cf_weight = float(cfg.get("world_cf_weight", 0.5))
+    action_loss_weight = float(cfg.get("action_loss_weight", 0.5))
+    action_future_weight = float(
+        cfg.get("action_future_weight", 0.2)
+    )
+    scene_prior_weight = float(cfg.get("scene_prior_weight", 1.0))
+    scene_prior_action_weight = float(
+        cfg.get("scene_prior_action_weight", 0.5)
+    )
+    scene_prior_lr = float(
+        cfg.get("scene_prior_lr", cfg.get("world_lr", 3e-4))
+    )
+    voi_enabled = bool(wm_cfg.get("use_value_gate", False))
+    voi_temperature = float(wm_cfg.get("voi_temperature", 0.05))
+    voi_loss_weight = float(
+        cfg.get("voi_loss_weight", cfg.get("gate_loss_weight", 0.5))
+    )
+    voi_world_weight = float(cfg.get("voi_world_weight", 1.0))
+    voi_flow_weight = float(cfg.get("voi_flow_weight", 1.0))
+    use_hard_negatives = bool(
+        cfg.get("use_hard_negatives", voi_enabled)
+    )
+    hard_negative_candidates = int(
+        cfg.get("hard_negative_candidates", 16)
+    )
+    voi_gate_warmup_batches = int(
+        cfg.get("voi_gate_warmup_batches", 0)
+    )
     grad_clip = float(cfg.get("grad_clip", 1.0))
     limit_train = (
         args.limit_train_batches
@@ -514,7 +662,9 @@ def main() -> None:
         f"memwam train={len(train_records)} val={len(val_records)} "
         f"bank={len(bank)} world_params={sum(p.numel() for p in world_params)} "
         f"bridge_params={sum(p.numel() for p in bridge_params)} "
-        f"prior_params={sum(p.numel() for p in prior_params)} device={device}",
+        f"prior_params={sum(p.numel() for p in prior_params)} "
+        f"scene_prior_params={sum(p.numel() for p in scene_prior_params)} "
+        f"value_gate={voi_enabled} device={device}",
         log_file,
     )
 
@@ -528,8 +678,16 @@ def main() -> None:
     warmup_history = []
     if warmup_epochs > 0:
         optimizer = torch.optim.AdamW(
-            world_params,
-            lr=float(cfg.get("world_lr", 3e-4)),
+            [
+                {
+                    "params": world_params,
+                    "lr": float(cfg.get("world_lr", 3e-4)),
+                },
+                {
+                    "params": scene_prior_params,
+                    "lr": scene_prior_lr,
+                },
+            ],
             weight_decay=float(cfg.get("weight_decay", 1e-4)),
         )
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -537,6 +695,7 @@ def main() -> None:
         )
         for epoch in range(warmup_epochs):
             world_model.train()
+            scene_prior.train()
             running = {
                 "loss": 0.0,
                 "world": 0.0,
@@ -545,6 +704,8 @@ def main() -> None:
                 "agent_nrmse": 0.0,
                 "memory_mse": 0.0,
                 "cf_gap": 0.0,
+                "scene": 0.0,
+                "action_pre": 0.0,
             }
             batches = 0
             started = time.time()
@@ -564,6 +725,11 @@ def main() -> None:
                 generator.manual_seed(
                     seed + epoch * 100000 + index
                 )
+                target_regs = target_registers_for(
+                    batch["packed_index"].numpy()
+                )
+                target_agents = moved["future_agents"].float()
+                target_mask = moved["future_mask"].bool()
                 wrong_indices = torch.randint(
                     0,
                     len(bank),
@@ -572,12 +738,21 @@ def main() -> None:
                     generator=generator,
                 )
                 wrong_memory = bank.gather(wrong_indices)
-                target_regs = target_registers_for(
-                    batch["packed_index"].numpy()
-                )
-                target_agents = moved["future_agents"].float()
-                target_mask = moved["future_mask"].bool()
                 optimizer.zero_grad(set_to_none=True)
+                scene_prior_out = scene_prior(
+                    scene_tokens=scene_out["tokens"],
+                    scene_mask=scene_out["token_mask"],
+                    current_agents=moved["agent_features"],
+                    current_agent_mask=moved["agent_mask"],
+                )
+                scene_prior_loss, _ = scene_prior.world_loss(
+                    scene_prior_out,
+                    target_regs,
+                    target_agents,
+                    target_mask,
+                    action_target=moved["action_target"],
+                    action_weight=scene_prior_action_weight,
+                )
                 out_on = world_model(
                     scene_tokens=scene_out["tokens"],
                     scene_mask=scene_out["token_mask"],
@@ -601,15 +776,21 @@ def main() -> None:
                 loss_wrong, _ = world_model.world_loss(
                     out_wrong, target_regs, target_agents, target_mask
                 )
+                planning_action_loss = F.mse_loss(
+                    out_on["predicted_action"].float(),
+                    moved["action_target"].float(),
+                )
                 cf = -F.logsigmoid((loss_wrong - loss_on) / cf_tau)
                 total = (
                     loss_on
                     + memory_only_weight * memory_loss
                     + world_cf_weight * cf
+                    + action_loss_weight * planning_action_loss
+                    + scene_prior_weight * scene_prior_loss
                 )
                 total.backward()
                 torch.nn.utils.clip_grad_norm_(
-                    world_params, grad_clip
+                    world_params + scene_prior_params, grad_clip
                 )
                 optimizer.step()
                 running["loss"] += float(total.detach())
@@ -624,6 +805,10 @@ def main() -> None:
                     metrics["agent_nrmse"]
                 )
                 running["memory_mse"] += float(memory_loss.detach())
+                running["action_pre"] += float(
+                    planning_action_loss.detach()
+                )
+                running["scene"] += float(scene_prior_loss.detach())
                 running["cf_gap"] += float(
                     (loss_wrong - loss_on).detach()
                 )
@@ -637,6 +822,7 @@ def main() -> None:
                         f"cos={running['register_cos'] / batches:.4f} "
                         f"agent_nrmse={running['agent_nrmse'] / batches:.4f} "
                         f"mem={running['memory_mse'] / batches:.4f} "
+                        f"scene={running['scene'] / batches:.4f} "
                         f"cf_gap={running['cf_gap'] / batches:.4f} "
                         f"elapsed={time.time() - started:.0f}s",
                         log_file,
@@ -779,6 +965,7 @@ def main() -> None:
         world_model.eval()
         bridge.eval()
         prior.eval()
+        scene_prior.eval()
         accum = {
             mode: {
                 "register_mse": [],
@@ -805,6 +992,15 @@ def main() -> None:
                 rows = int(len(tokens))
                 condition = build_condition(moved)
                 scene_out = encode_scene(scene_encoder, moved)
+                scene_prior_out = scene_prior(
+                    scene_tokens=scene_out["tokens"],
+                    scene_mask=scene_out["token_mask"],
+                    current_agents=moved["agent_features"],
+                    current_agent_mask=moved["agent_mask"],
+                )
+                scene_registers = scene_prior_out[
+                    "predicted_registers"
+                ].detach()
                 target_regs = target_registers_for(
                     batch["packed_index"].numpy()
                 )
@@ -875,6 +1071,7 @@ def main() -> None:
                         scene_out,
                         moved,
                         memory,
+                        scene_registers=scene_registers,
                     )
                     _, metrics = world_model.world_loss(
                         out,
@@ -1018,6 +1215,10 @@ def main() -> None:
                 "params": prior_params,
                 "lr": float(cfg.get("prior_lr", 6e-4)),
             },
+            {
+                "params": scene_prior_params,
+                "lr": scene_prior_lr,
+            },
         ],
         weight_decay=float(cfg.get("weight_decay", 1e-4)),
     )
@@ -1054,6 +1255,7 @@ def main() -> None:
         world_model.train()
         bridge.train()
         prior.train()
+        scene_prior.train()
         running = {
             "loss": 0.0,
             "flow": 0.0,
@@ -1064,21 +1266,40 @@ def main() -> None:
             "prior": 0.0,
             "prior_cf": 0.0,
             "safety": 0.0,
+            "scene": 0.0,
             "gate": 0.0,
             "gate_wrong": 0.0,
             "gate_loss": 0.0,
+            "u_world": 0.0,
+            "u_flow": 0.0,
+            "gate_target": 0.0,
+            "action_pre": 0.0,
+            "action_future": 0.0,
             "grad_world": 0.0,
             "grad_bridge": 0.0,
             "grad_prior": 0.0,
+            "grad_scene": 0.0,
         }
         batches = 0
         started = time.time()
         for index, batch in enumerate(train_loader):
             if limit_train > 0 and index >= limit_train:
                 break
+            gate_active = (
+                (epoch > 0) or (batches >= voi_gate_warmup_batches)
+            )
             moved = move_batch(batch, device)
             condition = build_condition(moved)
             scene_out = encode_scene(scene_encoder, moved)
+            scene_prior_out = scene_prior(
+                scene_tokens=scene_out["tokens"],
+                scene_mask=scene_out["token_mask"],
+                current_agents=moved["agent_features"],
+                current_agent_mask=moved["agent_mask"],
+            )
+            scene_registers = scene_prior_out[
+                "predicted_registers"
+            ].detach()
             logs = [str(name) for name in batch["log"]]
             indices, memory = retrieve_memory(
                 bank,
@@ -1089,6 +1310,11 @@ def main() -> None:
             )
             generator = torch.Generator(device=device)
             generator.manual_seed(seed + epoch * 100000 + index)
+            target_regs = target_registers_for(
+                batch["packed_index"].numpy()
+            )
+            target_agents = moved["future_agents"].float()
+            target_mask = moved["future_mask"].bool()
             wrong_indices = torch.randint(
                 0,
                 len(bank),
@@ -1097,28 +1323,93 @@ def main() -> None:
                 generator=generator,
             )
             wrong_memory = bank.gather(wrong_indices)
-            target_regs = target_registers_for(
-                batch["packed_index"].numpy()
-            )
-            target_agents = moved["future_agents"].float()
-            target_mask = moved["future_mask"].bool()
+            if use_hard_negatives and gate_active:
+                gate_wrong_indices = bank.hard_negative_indices(
+                    scene_out["keys"],
+                    target_regs,
+                    top_m=top_m,
+                    query_logs=logs,
+                    exclude_indices=indices,
+                    candidate_pool=hard_negative_candidates,
+                )
+                gate_wrong_memory = bank.gather(gate_wrong_indices)
+            else:
+                gate_wrong_memory = wrong_memory
             rows = int(len(logs))
             optimizer.zero_grad(set_to_none=True)
+            scene_prior_loss, _ = scene_prior.world_loss(
+                scene_prior_out,
+                target_regs,
+                target_agents,
+                target_mask,
+                action_target=moved["action_target"],
+                action_weight=scene_prior_action_weight,
+            )
             out_on, bridge_on = world_forward(
-                world_model, bridge, scene_out, moved, memory
+                world_model,
+                bridge,
+                scene_out,
+                moved,
+                memory,
+                scene_registers=scene_registers,
             )
-            world_loss_on, _ = world_model.world_loss(
-                out_on, target_regs, target_agents, target_mask
+            out_wrong, bridge_wrong = world_forward(
+                world_model,
+                bridge,
+                scene_out,
+                moved,
+                wrong_memory,
+                scene_registers=scene_registers,
             )
+            if gate_wrong_memory is not wrong_memory:
+                out_gate_wrong, bridge_gate_wrong = world_forward(
+                    world_model,
+                    bridge,
+                    scene_out,
+                    moved,
+                    gate_wrong_memory,
+                    scene_registers=scene_registers,
+                )
+            else:
+                out_gate_wrong = out_wrong
+                bridge_gate_wrong = bridge_wrong
+            if voi_enabled:
+                world_vec_on, _ = world_model.world_loss(
+                    out_on,
+                    target_regs,
+                    target_agents,
+                    target_mask,
+                    per_sample=True,
+                )
+                world_vec_wrong, _ = world_model.world_loss(
+                    out_wrong,
+                    target_regs,
+                    target_agents,
+                    target_mask,
+                    per_sample=True,
+                )
+                world_vec_gate_wrong, _ = world_model.world_loss(
+                    out_gate_wrong,
+                    target_regs,
+                    target_agents,
+                    target_mask,
+                    per_sample=True,
+                )
+                world_loss_on = world_vec_on.mean()
+                world_loss_wrong = world_vec_wrong.mean()
+            else:
+                world_vec_on = None
+                world_vec_wrong = None
+                world_vec_gate_wrong = None
+                world_loss_on, _ = world_model.world_loss(
+                    out_on, target_regs, target_agents, target_mask
+                )
+                world_loss_wrong, _ = world_model.world_loss(
+                    out_wrong, target_regs, target_agents, target_mask
+                )
             memory_loss = F.mse_loss(
                 out_on["memory_registers"].float(),
                 target_regs.float(),
-            )
-            out_wrong, bridge_wrong = world_forward(
-                world_model, bridge, scene_out, moved, wrong_memory
-            )
-            world_loss_wrong, _ = world_model.world_loss(
-                out_wrong, target_regs, target_agents, target_mask
             )
             world_cf = -F.logsigmoid(
                 (world_loss_wrong - world_loss_on) / cf_tau
@@ -1136,21 +1427,26 @@ def main() -> None:
             gate_target = torch.sigmoid(
                 (cos_on - cos_wrong) / gate_tau
             ).detach()
-            gate_prob = bridge_on["gate"].squeeze(-1).clamp(
+            gate_prob = bridge_on["reliability_gate"].squeeze(-1).clamp(
                 1e-4, 1.0 - 1e-4
             )
-            gate_wrong_prob = bridge_wrong["gate"].squeeze(-1).clamp(
-                1e-4, 1.0 - 1e-4
-            )
-            gate_loss = 0.5 * F.binary_cross_entropy(
+            gate_wrong_prob = bridge_wrong[
+                "reliability_gate"
+            ].squeeze(-1).clamp(1e-4, 1.0 - 1e-4)
+            reliability_gate_loss = 0.5 * F.binary_cross_entropy(
                 gate_prob, gate_target
             ) + 0.5 * F.binary_cross_entropy(
                 gate_wrong_prob, 1.0 - gate_target
             )
+            gate_loss = reliability_gate_loss
+            voi_gate_loss = torch.zeros((), device=device)
+            on_context, on_context_mask = context_for_training(
+                bridge_on, gate_active
+            )
             world_condition = attach_context_tokens(
                 condition,
-                bridge_on["context_tokens"],
-                bridge_on["context_mask"],
+                on_context,
+                on_context_mask,
             )
             action = moved["action_target"].to(
                 device=device, dtype=simwam.torch_dtype
@@ -1178,20 +1474,38 @@ def main() -> None:
                 target_velocity.float(),
                 reduction="none",
             ).mean(dim=2)
-            flow_loss = (token_mse.mean(dim=1) * weight).mean()
+            flow_loss_vec = token_mse.mean(dim=1) * weight
+            flow_loss = flow_loss_vec.mean()
+            action_planning_loss = F.mse_loss(
+                out_on["predicted_action"].float(),
+                moved["action_target"].float(),
+            )
             flow_cf = torch.zeros((), device=device)
             safety_loss = torch.zeros((), device=device)
-            if safety_weight > 0.0 and "future_agents" in moved:
-                sigma_frac = (
-                    timestep.float()
-                    / float(
-                        simwam.train_action_scheduler.num_train_timesteps
+            action_future_loss = torch.zeros((), device=device)
+            flow_off_vec = None
+            if voi_enabled and gate_active:
+                with torch.no_grad():
+                    off_prediction = predict_action_output(
+                        simwam, noisy, timestep, condition
                     )
-                ).clamp(0.0, 1.0)
-                sigma_view = sigma_frac.reshape(
-                    -1, *([1] * (noisy.ndim - 1))
+                    off_mse = F.mse_loss(
+                        off_prediction.float(),
+                        target_velocity.float(),
+                        reduction="none",
+                    ).mean(dim=2)
+                    flow_off_vec = off_mse.mean(dim=1) * weight
+            sigma_frac = (
+                timestep.float()
+                / float(
+                    simwam.train_action_scheduler.num_train_timesteps
                 )
-                x0_est = noisy.float() - sigma_view * prediction.float()
+            ).clamp(0.0, 1.0)
+            sigma_view = sigma_frac.reshape(
+                -1, *([1] * (noisy.ndim - 1))
+            )
+            x0_est = noisy.float() - sigma_view * prediction.float()
+            if safety_weight > 0.0 and "future_agents" in moved:
                 terms_on = interaction_safety_terms(
                     x0_est,
                     moved["future_agents"],
@@ -1231,11 +1545,26 @@ def main() -> None:
                         + safety_reference_weight * reference_penalty
                     )
                 ).mean()
+            if action_future_weight > 0.0:
+                action_conditioned_regs = (
+                    world_model.action_conditioned_registers(
+                        x0_est, out_on["memory_tokens"]
+                    )
+                )
+                action_future_loss = F.mse_loss(
+                    action_conditioned_regs.float(),
+                    target_regs.float(),
+                )
+            flow_wrong_vec = None
+            flow_loss_wrong = None
             if batches % planner_cf_every == 0:
+                wrong_context, wrong_context_mask = context_for_training(
+                    bridge_wrong, gate_active
+                )
                 wrong_condition = attach_context_tokens(
                     condition,
-                    bridge_wrong["context_tokens"],
-                    bridge_wrong["context_mask"],
+                    wrong_context,
+                    wrong_context_mask,
                 )
                 wrong_prediction = predict_action_output(
                     simwam, noisy, timestep, wrong_condition
@@ -1245,12 +1574,110 @@ def main() -> None:
                     target_velocity.float(),
                     reduction="none",
                 ).mean(dim=2)
-                flow_loss_wrong = (
-                    wrong_mse.mean(dim=1) * weight
-                ).mean()
+                flow_wrong_vec = wrong_mse.mean(dim=1) * weight
+                flow_loss_wrong = flow_wrong_vec.mean()
                 flow_cf = -F.logsigmoid(
                     (flow_loss_wrong - flow_loss) / cf_tau
                 ).mean()
+            if voi_enabled and gate_active:
+                flow_gate_wrong_vec = None
+                if flow_off_vec is not None:
+                    with torch.no_grad():
+                        if (
+                            gate_wrong_memory is wrong_memory
+                            and flow_wrong_vec is not None
+                        ):
+                            flow_gate_wrong_vec = flow_wrong_vec
+                        else:
+                            (
+                                gate_wrong_context,
+                                gate_wrong_mask,
+                            ) = context_for_training(
+                                bridge_gate_wrong, gate_active
+                            )
+                            gate_wrong_condition = attach_context_tokens(
+                                condition,
+                                gate_wrong_context,
+                                gate_wrong_mask,
+                            )
+                            gate_wrong_prediction = predict_action_output(
+                                simwam,
+                                noisy,
+                                timestep,
+                                gate_wrong_condition,
+                            )
+                            gate_wrong_mse = F.mse_loss(
+                                gate_wrong_prediction.float(),
+                                target_velocity.float(),
+                                reduction="none",
+                            ).mean(dim=2)
+                            flow_gate_wrong_vec = (
+                                gate_wrong_mse.mean(dim=1) * weight
+                            )
+                    scene_world_vec, _ = scene_prior.world_loss(
+                        scene_prior_out,
+                        target_regs,
+                        target_agents,
+                        target_mask,
+                        per_sample=True,
+                    )
+                    scene_scale = scene_world_vec.mean().clamp_min(1e-6)
+                    rel_world_on = (
+                        scene_world_vec - world_vec_on.detach()
+                    ) / scene_scale
+                    rel_world_wrong = (
+                        scene_world_vec - world_vec_gate_wrong.detach()
+                    ) / scene_scale
+                    off_scale = flow_off_vec.mean().clamp_min(1e-6)
+                    rel_flow_on = (
+                        flow_off_vec - flow_loss_vec.detach()
+                    ) / off_scale
+                    if flow_gate_wrong_vec is not None:
+                        rel_flow_wrong = (
+                            flow_off_vec - flow_gate_wrong_vec
+                        ) / off_scale
+                    else:
+                        rel_flow_wrong = torch.zeros_like(rel_flow_on)
+                else:
+                    scene_world_vec = torch.zeros_like(
+                        world_vec_on.detach()
+                    )
+                    rel_world_on = torch.zeros_like(
+                        world_vec_on.detach()
+                    )
+                    rel_world_wrong = torch.zeros_like(
+                        world_vec_on.detach()
+                    )
+                    rel_flow_on = torch.zeros_like(
+                        world_vec_on.detach()
+                    )
+                    rel_flow_wrong = torch.zeros_like(
+                        world_vec_on.detach()
+                    )
+                advantage_on = (
+                    voi_world_weight * rel_world_on
+                    + voi_flow_weight * rel_flow_on
+                )
+                advantage_wrong = (
+                    voi_world_weight * rel_world_wrong
+                    + voi_flow_weight * rel_flow_wrong
+                )
+                voi_temp = max(voi_temperature, 1e-6)
+                value_target_on = torch.sigmoid(
+                    advantage_on / voi_temp
+                ).detach()
+                value_target_wrong = torch.sigmoid(
+                    advantage_wrong / voi_temp
+                ).detach()
+                logit_on = bridge_on["value_logit"].squeeze(-1)
+                logit_wrong = bridge_gate_wrong["value_logit"].squeeze(-1)
+                voi_gate_loss = 0.5 * F.binary_cross_entropy_with_logits(
+                    logit_on, value_target_on
+                ) + 0.5 * F.binary_cross_entropy_with_logits(
+                    logit_wrong, value_target_wrong
+                )
+                gate_loss = reliability_gate_loss + voi_gate_loss
+                gate_target = value_target_on.detach()
             cond_tokens, cond_mask = prior_condition_tokens(
                 scene_out, out_on
             )
@@ -1290,6 +1717,7 @@ def main() -> None:
             prior_cf = -F.logsigmoid(
                 (prior_loss_wrong - prior_loss_on) / cf_tau
             ).mean()
+            gate_weight_active = float(gate_loss_weight)
             total = (
                 flow_weight * flow_loss
                 + planner_cf_weight * flow_cf
@@ -1299,14 +1727,23 @@ def main() -> None:
                 + prior_weight * prior_loss_on
                 + prior_cf_weight * prior_cf
                 + safety_weight * safety_loss
-                + gate_loss_weight * gate_loss
+                + gate_weight_active * reliability_gate_loss
+                + (voi_loss_weight if voi_enabled else 0.0)
+                * voi_gate_loss
+                + action_loss_weight * action_planning_loss
+                + action_future_weight * action_future_loss
+                + scene_prior_weight * scene_prior_loss
             )
             total.backward()
             world_grad = grad_norm(world_params)
             bridge_grad = grad_norm(bridge_params)
             prior_grad = grad_norm(prior_params)
+            scene_grad = grad_norm(scene_prior_params)
             torch.nn.utils.clip_grad_norm_(
-                world_params + bridge_params + prior_params,
+                world_params
+                + bridge_params
+                + prior_params
+                + scene_prior_params,
                 grad_clip,
             )
             optimizer.step()
@@ -1319,16 +1756,30 @@ def main() -> None:
             running["prior"] += float(prior_loss_on.detach())
             running["prior_cf"] += float(prior_cf.detach())
             running["safety"] += float(safety_loss.detach())
+            running["scene"] += float(scene_prior_loss.detach())
             running["gate"] += float(
                 bridge_on["gate"].detach().float().mean()
             )
             running["gate_wrong"] += float(
-                bridge_wrong["gate"].detach().float().mean()
+                bridge_gate_wrong["gate"].detach().float().mean()
             )
             running["gate_loss"] += float(gate_loss.detach())
+            if voi_enabled and gate_active:
+                running["u_world"] += float(
+                    rel_world_on.mean().detach()
+                )
+                running["u_flow"] += float(
+                    rel_flow_on.mean().detach()
+                )
+                running["gate_target"] += float(
+                    gate_target.mean().detach()
+                )
+            running["action_pre"] += float(action_planning_loss.detach())
+            running["action_future"] += float(action_future_loss.detach())
             running["grad_world"] += world_grad
             running["grad_bridge"] += bridge_grad
             running["grad_prior"] += prior_grad
+            running["grad_scene"] += scene_grad
             batches += 1
             if batches % log_every == 0:
                 log(
@@ -1342,12 +1793,19 @@ def main() -> None:
                     f"prior={running['prior'] / batches:.4f} "
                     f"prior_cf={running['prior_cf'] / batches:.4f} "
                     f"safety={running['safety'] / batches:.4f} "
+                    f"scene={running['scene'] / batches:.4f} "
                     f"gate={running['gate'] / batches:.3f} "
                     f"gate_w={running['gate_wrong'] / batches:.3f} "
                     f"gate_l={running['gate_loss'] / batches:.4f} "
+                    f"u_w={running['u_world'] / batches:.5f} "
+                    f"u_f={running['u_flow'] / batches:.5f} "
+                    f"g_t={running['gate_target'] / batches:.3f} "
+                    f"act={running['action_pre'] / batches:.4f} "
+                    f"afut={running['action_future'] / batches:.4f} "
                     f"g_w={running['grad_world'] / batches:.4f} "
                     f"g_b={running['grad_bridge'] / batches:.4f} "
                     f"g_p={running['grad_prior'] / batches:.4f} "
+                    f"g_s={running['grad_scene'] / batches:.4f} "
                     f"elapsed={time.time() - started:.0f}s",
                     log_file,
                 )
@@ -1387,6 +1845,10 @@ def main() -> None:
                     key: value.detach().cpu().clone()
                     for key, value in prior.state_dict().items()
                 },
+                "scene_prior_state_dict": {
+                    key: value.detach().cpu().clone()
+                    for key, value in scene_prior.state_dict().items()
+                },
             }
             log(
                 f"saved best epoch={epoch} selection={primary:.6f}",
@@ -1402,13 +1864,17 @@ def main() -> None:
         prior.load_state_dict(
             best_state["prior_state_dict"], strict=True
         )
+        if "scene_prior_state_dict" in best_state:
+            scene_prior.load_state_dict(
+                best_state["scene_prior_state_dict"], strict=True
+            )
     prior_epochs = (
         int(cfg.get("prior_finetune_epochs", 0))
         if args.prior_epochs < 0
         else int(args.prior_epochs)
     )
     if prior_epochs > 0:
-        for module in (world_model, bridge, scene_encoder):
+        for module in (world_model, bridge, scene_encoder, scene_prior):
             module.eval()
             for parameter in module.parameters():
                 parameter.requires_grad_(False)
@@ -1440,6 +1906,15 @@ def main() -> None:
                     break
                 moved = move_batch(batch, device)
                 scene_out = encode_scene(scene_encoder, moved)
+                scene_prior_out = scene_prior(
+                    scene_tokens=scene_out["tokens"],
+                    scene_mask=scene_out["token_mask"],
+                    current_agents=moved["agent_features"],
+                    current_agent_mask=moved["agent_mask"],
+                )
+                scene_registers = scene_prior_out[
+                    "predicted_registers"
+                ].detach()
                 logs = [str(name) for name in batch["log"]]
                 indices, memory = retrieve_memory(
                     bank,
@@ -1452,6 +1927,9 @@ def main() -> None:
                 generator.manual_seed(
                     seed + prior_epoch * 100000 + index
                 )
+                target_regs = target_registers_for(
+                    batch["packed_index"].numpy()
+                )
                 wrong_indices = torch.randint(
                     0,
                     len(bank),
@@ -1463,7 +1941,12 @@ def main() -> None:
                 rows = int(len(logs))
                 with torch.no_grad():
                     out_on, _ = world_forward(
-                        world_model, bridge, scene_out, moved, memory
+                        world_model,
+                        bridge,
+                        scene_out,
+                        moved,
+                        memory,
+                        scene_registers=scene_registers,
                     )
                     out_wrong, _ = world_forward(
                         world_model,
@@ -1471,6 +1954,7 @@ def main() -> None:
                         scene_out,
                         moved,
                         wrong_memory,
+                        scene_registers=scene_registers,
                     )
                 cond_tokens, cond_mask = prior_condition_tokens(
                     scene_out, out_on
@@ -1553,6 +2037,15 @@ def main() -> None:
                     tokens = [str(token) for token in batch["token"]]
                     rows = len(tokens)
                     scene_out = encode_scene(scene_encoder, moved)
+                    scene_prior_out = scene_prior(
+                        scene_tokens=scene_out["tokens"],
+                        scene_mask=scene_out["token_mask"],
+                        current_agents=moved["agent_features"],
+                        current_agent_mask=moved["agent_mask"],
+                    )
+                    scene_registers = scene_prior_out[
+                        "predicted_registers"
+                    ].detach()
                     _, memory = retrieve_memory(
                         bank,
                         scene_out["keys"],
@@ -1560,7 +2053,12 @@ def main() -> None:
                         top_m=top_m,
                     )
                     out, _ = world_forward(
-                        world_model, bridge, scene_out, moved, memory
+                        world_model,
+                        bridge,
+                        scene_out,
+                        moved,
+                        memory,
+                        scene_registers=scene_registers,
                     )
                     cond_tokens, cond_mask = prior_condition_tokens(
                         scene_out, out
@@ -1668,16 +2166,24 @@ def main() -> None:
                 for key, value in bridge.state_dict().items()
             },
             "prior_state_dict": best_prior_state,
+            "scene_prior_state_dict": {
+                key: value.detach().cpu().clone()
+                for key, value in scene_prior.state_dict().items()
+            },
         }
     if best_state is None:
         best_state = {
             "world_state_dict": world_model.state_dict(),
             "bridge_state_dict": bridge.state_dict(),
             "prior_state_dict": prior.state_dict(),
+            "scene_prior_state_dict": scene_prior.state_dict(),
         }
     world_model.load_state_dict(best_state["world_state_dict"], strict=True)
     bridge.load_state_dict(best_state["bridge_state_dict"], strict=True)
     prior.load_state_dict(best_state["prior_state_dict"], strict=True)
+    scene_prior.load_state_dict(
+        best_state["scene_prior_state_dict"], strict=True
+    )
     checkpoint_file = resolve(output_cfg["checkpoint_file"])
     os.makedirs(
         os.path.dirname(os.path.abspath(checkpoint_file)), exist_ok=True
@@ -1687,8 +2193,12 @@ def main() -> None:
             "world_state_dict": best_state["world_state_dict"],
             "bridge_state_dict": best_state["bridge_state_dict"],
             "prior_state_dict": best_state["prior_state_dict"],
+            "scene_prior_state_dict": best_state[
+                "scene_prior_state_dict"
+            ],
             "world_model_config": wm_cfg,
             "action_prior_config": prior_cfg,
+            "scene_prior_config": scene_prior_cfg,
             "encoders": dict(config["encoders"]),
             "bank": dict(bank_cfg),
             "config": cfg,

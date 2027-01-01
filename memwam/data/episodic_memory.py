@@ -30,6 +30,18 @@ class EpisodicMemoryBank:
             registers = torch.from_numpy(
                 np.asarray(payload["registers"], dtype=np.float16)
             )
+            static_tokens = (
+                torch.from_numpy(
+                    np.asarray(payload["static_tokens"], dtype=np.float16)
+                )
+                if "static_tokens" in payload.files
+                else torch.zeros(
+                    registers.shape[0],
+                    8,
+                    registers.shape[-1],
+                    dtype=torch.float16,
+                )
+            )
             agents = torch.from_numpy(
                 np.asarray(payload["agents"], dtype=np.float16)
             )
@@ -46,6 +58,7 @@ class EpisodicMemoryBank:
                 f"bank key dim {self.keys.shape[1]} != {scene_key_dim}"
             )
         self.registers = registers.to(device)
+        self.static_tokens = static_tokens.to(device)
         self.agents = agents.to(device)
         self.future_mask = future_mask.to(device)
         self.actions = actions.to(device)
@@ -105,9 +118,51 @@ class EpisodicMemoryBank:
             scores = scores.masked_fill(~allowed, -1.0e4)
         return scores.topk(count, dim=-1).indices
 
+    def hard_negative_indices(
+        self,
+        query_keys: torch.Tensor,
+        target_registers: torch.Tensor,
+        *,
+        top_m: int,
+        query_logs: list[str] | None = None,
+        exclude_indices: torch.Tensor | None = None,
+        candidate_pool: int = 16,
+    ) -> torch.Tensor:
+        """Mine key-similar memories whose future registers disagree.
+
+        Training-time hard negatives have high scene-key similarity but low
+        future-register agreement with the current target, exposing memories
+        that look relevant yet carry incompatible futures.
+        """
+        batch = int(query_keys.shape[0])
+        count = min(int(top_m), self.count)
+        pool_size = min(
+            max(int(candidate_pool), count), self.count
+        )
+        scores = F.normalize(query_keys.float(), dim=-1) @ self.keys.T
+        if query_logs is not None:
+            allowed = self.allowed_mask(query_logs)
+            scores = scores.masked_fill(~allowed, -1.0e4)
+        if exclude_indices is not None:
+            for row in range(batch):
+                scores[row, exclude_indices[row]] = -1.0e4
+        pool_idx = scores.topk(pool_size, dim=-1).indices
+        target = target_registers.float().flatten(1).unsqueeze(1)
+        candidate = self.registers[pool_idx].float().flatten(2)
+        error = (candidate - target).pow(2).mean(dim=-1)
+        order = error.argsort(dim=-1, descending=True)[:, :count]
+        hard = torch.gather(pool_idx, 1, order)
+        if hard.shape[1] < count:
+            padding = count - hard.shape[1]
+            hard = torch.cat(
+                [hard, hard[:, -1:].expand(batch, padding)], dim=1
+            )
+        return hard
+
     def gather(self, indices: torch.Tensor) -> dict[str, torch.Tensor]:
         return {
             "registers": self.registers[indices].float(),
+            "static_tokens": self.static_tokens[indices].float(),
             "agents": self.agents[indices].float(),
             "future_mask": self.future_mask[indices].bool(),
             "actions": self.actions[indices].float(),
