@@ -1,0 +1,58 @@
+model:
+  latent_channels: 48
+  latent_frames: 3
+  latent_height: 24
+  latent_width: 42
+  patch_t: 1
+  patch_h: 4
+  patch_w: 7
+  route_in_channels: 8
+  route_patch_size: 8
+  route_resolution: 32
+  agent_dim: 11
+  max_agents: 8
+  proprio_dim: 8
+  context_dim: 9
+  action_horizon: 8
+  action_dim: 3
+  visual_dim: 7055
+  route_points: 81
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_centerline: outputs/memflow/route_centerline_trainval.npz
+  clip_index: outputs/clip_index_trainval.json
+  val_log_fraction: 0.05
+  seed: 0
+  navtest:
+    route_centerline: outputs/memflow/route_centerline_navtest.npz
+
+key_encoder:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  key_dim: 128
+  blocks: 2
+  temperature: 0.07
+  cell_size: 10.0
+  heading_bins: 16
+  max_route_shape_distance: 1.2
+  pairs_per_anchor: 2
+  epochs: 4
+  batch_size: 256
+  lr: 0.0005
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/route_key_encoder.pt
+    pairs_file: outputs/memwam_model/route_memory/route_pairs_trainval.npz
+    summary_file: outputs/memwam_model/summaries/train_route_key_encoder.json
+    log_file: outputs/memwam_model/logs/train_route_key_encoder.log
+
+bank:
+  route_bank_file: outputs/memwam_model/route_memory/route_familiarity_bank.npz
+  trainval_keys_file: outputs/memwam_model/route_memory/route_keys_trainval.npz
+  navtest_keys_file: outputs/memwam_model/route_memory/route_keys_navtest.npz
+  route_samples: 9
+  summary_file: outputs/memwam_model/summaries/build_route_familiarity_bank.json
+  log_file: outputs/memwam_model/logs/build_route_familiarity_bank.log

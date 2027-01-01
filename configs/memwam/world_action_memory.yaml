@@ -1,0 +1,162 @@
+﻿model:
+  route_in_channels: 8
+  route_patch_size: 8
+  agent_dim: 11
+  max_agents: 8
+  proprio_dim: 8
+  context_dim: 9
+  action_horizon: 8
+  action_dim: 3
+  visual_dim: 7055
+  agent_slots: 4
+  agent_steps: 8
+  agent_feat: 6
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  visual_features: outputs/injection/action_refiner/trainval_features.npz
+  val_log_fraction: 0.05
+  seed: 0
+  max_records: 0
+
+encoders:
+  future_checkpoint: outputs/memwam_model/checkpoints/future_register_encoder.pt
+  scene_checkpoint: outputs/memwam_model/checkpoints/episode_encoder.pt
+
+bank:
+  path: outputs/memwam_model/memory_bank/episodic_bank.npz
+  target_registers: outputs/memwam_model/memory_bank/target_registers.npy
+  build:
+    batch_size: 64
+    num_workers: 2
+    log_file: outputs/memwam_model/logs/build_episodic_memory_bank.log
+    summary_file: outputs/memwam_model/summaries/build_episodic_memory_bank.json
+
+world_model:
+  d_model: 128
+  key_dim: 128
+  heads: 4
+  dropout: 0.05
+  blocks: 2
+  register_tokens: 16
+  memory_top_m: 4
+  fallback_tokens: 4
+  group_blocks: 1
+  decode_blocks: 1
+  current_agent_dim: 11
+  current_agent_slots: 8
+  agent_steps: 8
+  agent_slots: 4
+  agent_feat: 6
+  agent_target_mean: [16.3352, -0.6877, 1.1652, 0.0379, 1.2677, 0.0889]
+  agent_target_std: [15.8011, 9.4946, 3.8552, 0.8278, 1.1734, 1.5642]
+  context_blocks: 1
+  context_hidden: 512
+  context_dim: 4096
+  context_scale_init: 1.0
+  gate_hidden: 256
+  gate_init_bias: 1.0
+
+action_prior:
+  d_model: 256
+  heads: 8
+  dropout: 0.05
+  blocks: 4
+  action_horizon: 8
+  action_dim: 3
+  condition_dim: 128
+  frequency_dim: 128
+  schedule_shift: 5.0
+  num_train_timesteps: 1000
+  component_hidden: 256
+  source_std: 0.35
+  mixture_weight: 0.1
+  winner_temperature: 0.05
+  sample_steps: 8
+
+train:
+  batch_size: 16
+  val_batch_size: 8
+  warmup_epochs: 2
+  joint_epochs: 2
+  prior_finetune_epochs: 8
+  world_lr: 0.0003
+  bridge_lr: 0.001
+  prior_lr: 0.0006
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  num_workers: 2
+  seed: 0
+  device: cuda
+  memory_only_weight: 0.5
+  world_cf_weight: 0.5
+  cf_temperature: 0.2
+  flow_weight: 1.0
+  planner_cf_weight: 0.5
+  planner_cf_every: 2
+  world_loss_weight: 0.2
+  prior_weight: 1.0
+  prior_cf_weight: 0.5
+  safety_weight: 0.0
+  safety_margin: 0.25
+  safety_softmin_tau: 0.15
+  safety_barrier_tau: 0.25
+  safety_ego_radius: 1.0
+  safety_agent_extent_scale: 0.5
+  safety_reference_weight: 1.0
+  safety_reference_tolerance: 0.0
+  safety_sigma_power: 1.0
+  gate_loss_weight: 0.5
+  gate_tau: 0.05
+  shuffle_seed: 1234
+  prior_noise_seed: 7
+  prior_selection_seed: 31
+  start_sigma: 1.0
+  eval_action_steps: 8
+  eval_prior_steps: 8
+  eval_prior_samples: 8
+  eval_modes: ["on", "shuffled", "off"]
+  eval_limit_batches: 16
+  collision_softmin_tau: 0.15
+  collision_ego_radius: 1.0
+  collision_agent_extent_scale: 0.5
+  log_every_batches: 20
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/memwam_world_action.pt
+    summary_file: outputs/memwam_model/summaries/train_world_action_memory.json
+    log_file: outputs/memwam_model/logs/train_world_action_memory.log
+  eval:
+    batch_size: 8
+    action_steps: 8
+    prior_steps: 8
+    prior_samples: 8
+    modes: ["off", "on", "shuffled", "fallback"]
+    limit: 0
+    summary_file: outputs/memwam_model/summaries/eval_world_action_memory.json
+    log_file: outputs/memwam_model/logs/eval_world_action_memory.log
+  navtest:
+    packed_cache: outputs/memwam_model/navtest_packed
+    records: outputs/memflow/navtest_records.json
+    route_bev: outputs/memflow/route_bev_navtest.npz
+    agent_tokens: outputs/memflow/himeflow/agent_navtest.npz
+    visual_features: outputs/evaluation/navtest_action_features.npz
+    baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+    out_root: /tmp/memwam_episodic
+    summary_file: outputs/memwam_model/summaries/eval_world_action_memory_navtest.json
+    log_file: outputs/memwam_model/logs/eval_world_action_memory_navtest.log
+    batch_size: 8
+    image_workers: 8
+    stride: 1
+    start_sigma: 1.0
+    action_steps: 20
+    prior_steps: 8
+    prior_samples: 8
+    modes: ["off", "on", "shuffled", "fallback"]
+    shuffle_seed: 1234
+    workers: 18
+    score_batch: 32
+    log_every: 100
+
+

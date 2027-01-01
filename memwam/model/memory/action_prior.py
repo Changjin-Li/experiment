@@ -1,4 +1,4 @@
-"""Action-prior prototype memory with local multimodal trajectory modes."""
+"""Memory-conditioned Gaussian-mixture flow action prior for MemWAM."""
 
 from __future__ import annotations
 
@@ -8,375 +8,451 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..blocks import ConditionBlock, MultiHeadAttention
-from .assignment import diversity_loss, sinkhorn_assign
-from .static_structure import RouteTokenEncoder
+from ..blocks import ConditionBlock, MultiHeadAttention, TimestepEmbedder
 
 
-class ActionSceneKeyEncoder(nn.Module):
-    """Encode visual, route, agent and ego observations into a scene key."""
+class SceneActionPrior(nn.Module):
+    """Mixture-flow prior conditioned on scene, world registers and memories.
 
-    def __init__(
-        self,
-        *,
-        d_model: int = 128,
-        heads: int = 4,
-        dropout: float = 0.05,
-        key_dim: int = 128,
-        num_blocks: int = 2,
-        visual_dim: int = 7055,
-        route_in_channels: int = 8,
-        route_patch_size: int = 8,
-        agent_dim: int = 11,
-        proprio_dim: int = 8,
-        context_dim: int = 9,
-    ) -> None:
-        super().__init__()
-        self.d_model = int(d_model)
-        self.key_dim = int(key_dim)
-        self.route_encoder = RouteTokenEncoder(
-            d_model,
-            in_channels=route_in_channels,
-            patch_size=route_patch_size,
-        )
-        self.agent_input = nn.Sequential(
-            nn.Linear(int(agent_dim), d_model),
-            nn.GELU(),
-            nn.Linear(d_model, d_model),
-        )
-        self.agent_position = nn.Parameter(
-            torch.randn(1, 8, d_model) * 0.02
-        )
-        self.proprio_input = nn.Sequential(
-            nn.Linear(int(proprio_dim), d_model),
-            nn.GELU(),
-            nn.Linear(d_model, d_model),
-        )
-        self.context_input = nn.Sequential(
-            nn.Linear(int(context_dim), d_model),
-            nn.GELU(),
-            nn.Linear(d_model, d_model),
-        )
-        self.visual_input = nn.Sequential(
-            nn.LayerNorm(int(visual_dim)),
-            nn.Linear(int(visual_dim), 2 * d_model),
-            nn.GELU(),
-            nn.Linear(2 * d_model, d_model),
-        )
-        self.type_embedding = nn.Parameter(
-            torch.randn(5, d_model) * 0.02
-        )
-        self.blocks = nn.ModuleList(
-            [
-                ConditionBlock(
-                    d_model,
-                    heads,
-                    ffn_dim=2 * d_model,
-                    dropout=dropout,
-                )
-                for _ in range(max(int(num_blocks), 1))
-            ]
-        )
-        self.pool_query = nn.Parameter(
-            torch.randn(1, 1, d_model) * 0.02
-        )
-        self.pool_attend = MultiHeadAttention(
-            d_model, heads, dropout=dropout
-        )
-        self.key_mlp = nn.Sequential(
-            nn.LayerNorm(d_model),
-            nn.Linear(d_model, d_model),
-            nn.GELU(),
-            nn.Linear(d_model, key_dim),
-        )
-
-    def encode_tokens(
-        self,
-        route_bev: torch.Tensor,
-        agent_features: torch.Tensor,
-        agent_mask: torch.Tensor,
-        proprio: torch.Tensor,
-        context: torch.Tensor,
-        visual_features: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        batch = route_bev.shape[0]
-        route_tokens = self.route_encoder(route_bev)
-        route_mask = torch.ones(
-            route_tokens.shape[:2],
-            device=route_tokens.device,
-            dtype=torch.bool,
-        )
-        agent_tokens = self.agent_input(agent_features.float())
-        agent_tokens = (
-            agent_tokens + self.agent_position[:, : agent_tokens.shape[1]]
-        )
-        mask = agent_mask.bool()
-        proprio_token = self.proprio_input(proprio.float()).unsqueeze(1)
-        context_token = self.context_input(context.float()).unsqueeze(1)
-        visual_token = self.visual_input(
-            visual_features.float()
-        ).unsqueeze(1)
-        ego_visual_mask = torch.ones(
-            (batch, 3),
-            device=route_tokens.device,
-            dtype=torch.bool,
-        )
-        tokens = torch.cat(
-            [
-                route_tokens + self.type_embedding[0],
-                agent_tokens + self.type_embedding[1],
-                proprio_token + self.type_embedding[2],
-                context_token + self.type_embedding[3],
-                visual_token + self.type_embedding[4],
-            ],
-            dim=1,
-        )
-        token_mask = torch.cat(
-            [route_mask, mask, ego_visual_mask], dim=1
-        )
-        for block in self.blocks:
-            tokens = block(tokens, self_mask=token_mask)
-        query = self.pool_query.expand(batch, -1, -1)
-        pooled = self.pool_attend(
-            query, tokens, key_mask=token_mask
-        ).squeeze(1)
-        return tokens, token_mask, pooled
-
-    def forward(
-        self,
-        route_bev: torch.Tensor,
-        agent_features: torch.Tensor,
-        agent_mask: torch.Tensor,
-        proprio: torch.Tensor,
-        context: torch.Tensor,
-        visual_features: torch.Tensor,
-    ) -> torch.Tensor:
-        _, _, pooled = self.encode_tokens(
-            route_bev,
-            agent_features,
-            agent_mask,
-            proprio,
-            context,
-            visual_features,
-        )
-        return F.normalize(self.key_mlp(pooled), dim=-1)
-
-
-class ActionPriorPrototypeMemory(nn.Module):
-    """Prototype bank storing local multimodal action modes and weights.
-
-    Each prototype owns a small mixture of trajectory modes. A scene key is
-    assigned to prototypes through a temperature-scaled posterior; the action
-    likelihood is a mixture over (prototype, local mode) pairs, so prototypes
-    specialize to scene clusters and preserve multimodal behaviors inside each
-    cluster instead of averaging member trajectories.
+    Retrieved exemplar actions stay separate: each exemplar yields one learned
+    Gaussian component (mean/log-std) and one mixture logit through attention
+    interactions with the scene/world condition. The source distribution of
+    flow matching is the resulting Gaussian mixture, so no action templates,
+    anchor vocabularies or averaged memory values are used.
     """
 
     def __init__(
         self,
         *,
-        key_encoder: ActionSceneKeyEncoder | None = None,
-        d_model: int = 128,
-        heads: int = 4,
+        d_model: int = 256,
+        heads: int = 8,
         dropout: float = 0.05,
-        key_dim: int = 128,
-        num_blocks: int = 2,
-        num_prototypes: int = 256,
-        num_modes: int = 8,
+        blocks: int = 4,
         action_horizon: int = 8,
         action_dim: int = 3,
-        visual_dim: int = 7055,
-        route_in_channels: int = 8,
-        route_patch_size: int = 8,
-        agent_dim: int = 11,
-        proprio_dim: int = 8,
-        context_dim: int = 9,
-        sinkhorn_iterations: int = 3,
-        temperature: float = 0.1,
-        bandwidth: float = 0.12,
+        condition_dim: int = 128,
+        frequency_dim: int = 128,
+        schedule_shift: float = 5.0,
+        num_train_timesteps: int = 1000,
+        component_hidden: int = 256,
+        source_std: float = 0.35,
+        mixture_weight: float = 0.1,
+        winner_temperature: float = 0.05,
     ) -> None:
         super().__init__()
-        self.key_dim = int(key_dim)
-        self.num_prototypes = int(num_prototypes)
-        self.num_modes = int(num_modes)
+        self.d_model = int(d_model)
         self.action_horizon = int(action_horizon)
         self.action_dim = int(action_dim)
-        self.action_flat = self.action_horizon * self.action_dim
-        self.sinkhorn_iterations = int(sinkhorn_iterations)
+        self.schedule_shift = float(schedule_shift)
+        self.num_train_timesteps = int(num_train_timesteps)
+        self.source_std = float(source_std)
+        self.mixture_weight = float(mixture_weight)
+        self.winner_temperature = float(winner_temperature)
+        if int(condition_dim) != self.d_model:
+            self.condition_projection = nn.Linear(
+                int(condition_dim), self.d_model
+            )
+        else:
+            self.condition_projection = nn.Identity()
+        self.goal_query = nn.Parameter(
+            torch.randn(1, 1, self.d_model) * 0.02
+        )
+        self.goal_block = ConditionBlock(
+            self.d_model,
+            int(heads),
+            ffn_dim=2 * self.d_model,
+            dropout=float(dropout),
+        )
+        self.mixture_query = nn.Parameter(
+            torch.randn(1, 1, self.d_model) * 0.02
+        )
+        self.mixture_attention = MultiHeadAttention(
+            self.d_model, int(heads), dropout=float(dropout)
+        )
+        self.exemplar_action_embedding = nn.Sequential(
+            nn.LayerNorm(self.action_horizon * self.action_dim),
+            nn.Linear(
+                self.action_horizon * self.action_dim, self.d_model
+            ),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(self.d_model, self.d_model),
+        )
+        self.fallback_component_token = nn.Parameter(
+            torch.randn(1, 1, self.d_model) * 0.02
+        )
+        self.component_norm = nn.LayerNorm(self.d_model)
+        self.component_mean_head = nn.Sequential(
+            nn.Linear(self.d_model, int(component_hidden)),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(
+                int(component_hidden),
+                self.action_horizon * self.action_dim,
+            ),
+        )
+        self.mixture_score_head = nn.Sequential(
+            nn.Linear(2 * self.d_model, int(component_hidden)),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(int(component_hidden), 1),
+        )
+        self.action_embedding = nn.Sequential(
+            nn.Linear(self.action_dim, self.d_model),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(self.d_model, self.d_model),
+        )
+        self.action_position = nn.Parameter(
+            torch.randn(1, self.action_horizon, self.d_model) * 0.02
+        )
+        self.time_embedder = TimestepEmbedder(
+            self.d_model, frequency_dim=int(frequency_dim)
+        )
+        self.blocks = nn.ModuleList(
+            [
+                ConditionBlock(
+                    self.d_model,
+                    int(heads),
+                    ffn_dim=2 * self.d_model,
+                    dropout=float(dropout),
+                )
+                for _ in range(max(int(blocks), 1))
+            ]
+        )
+        self.output_norm = nn.LayerNorm(self.d_model)
+        self.output_head = nn.Sequential(
+            nn.Linear(self.d_model, self.d_model),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(self.d_model, self.action_dim),
+        )
+        weight_min, weight_norm = self._weight_statistics()
         self.register_buffer(
-            "bandwidth", torch.tensor(float(bandwidth))
+            "weight_min", torch.tensor(weight_min, dtype=torch.float32)
         )
-        if key_encoder is None:
-            key_encoder = ActionSceneKeyEncoder(
-                d_model=d_model,
-                heads=heads,
-                dropout=dropout,
-                key_dim=key_dim,
-                num_blocks=num_blocks,
-                visual_dim=visual_dim,
-                route_in_channels=route_in_channels,
-                route_patch_size=route_patch_size,
-                agent_dim=agent_dim,
-                proprio_dim=proprio_dim,
-                context_dim=context_dim,
-            )
-        self.key_encoder = key_encoder
-        self.prototype_keys = nn.Parameter(
-            F.normalize(
-                torch.randn(self.num_prototypes, self.key_dim), dim=-1
-            )
-        )
-        self.mode_trajectories = nn.Parameter(
-            torch.randn(
-                self.num_prototypes, self.num_modes, self.action_flat
-            )
-            * 0.1
-        )
-        self.mode_logits = nn.Parameter(
-            torch.zeros(self.num_prototypes, self.num_modes)
-        )
-        self.log_temperature = nn.Parameter(
-            torch.tensor(math.log(max(float(temperature), 1e-3)))
+        self.register_buffer(
+            "weight_norm", torch.tensor(weight_norm, dtype=torch.float32)
         )
 
-    @property
-    def modes(self) -> torch.Tensor:
-        return self.mode_trajectories.reshape(
-            self.num_prototypes,
-            self.num_modes,
+    def _phi(self, u: torch.Tensor) -> torch.Tensor:
+        return self.schedule_shift * u / (
+            1.0 + (self.schedule_shift - 1.0) * u
+        )
+
+    def _weight_statistics(self) -> tuple[float, float]:
+        steps = max(self.num_train_timesteps, 2)
+        u_grid = torch.linspace(
+            1.0, 0.0, steps + 1, dtype=torch.float64
+        )[:-1]
+        sigma_grid = self._phi(u_grid)
+        y_grid = torch.exp(-2.0 * ((sigma_grid - 0.5)) ** 2)
+        y_min = float(y_grid.min().item())
+        norm_const = float((y_grid - y_min).mean().item())
+        return y_min, max(norm_const, 1e-8)
+
+    def training_weights(self, sigma: torch.Tensor) -> torch.Tensor:
+        sigma = sigma.float()
+        y = torch.exp(-2.0 * (sigma - 0.5) ** 2)
+        return (y - self.weight_min.float()) / self.weight_norm.float()
+
+    def sample_sigma(
+        self, batch: int, device: torch.device
+    ) -> torch.Tensor:
+        u = torch.rand(batch, device=device, dtype=torch.float32)
+        return self._phi(u)
+
+    def _encode_exemplars(
+        self, exemplar_actions: torch.Tensor
+    ) -> torch.Tensor:
+        batch = int(exemplar_actions.shape[0])
+        count = int(exemplar_actions.shape[1])
+        if count == 0:
+            return exemplar_actions.new_zeros(
+                batch, 0, self.d_model
+            ).float()
+        flat = exemplar_actions.float().reshape(
+            batch * count, self.action_horizon * self.action_dim
+        )
+        return self.exemplar_action_embedding(flat).reshape(
+            batch, count, self.d_model
+        )
+
+    def prepare(
+        self,
+        condition_tokens: torch.Tensor,
+        condition_mask: torch.Tensor | None,
+        exemplar_actions: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        condition = self.condition_projection(
+            condition_tokens.float()
+        )
+        batch = int(condition.shape[0])
+        device = condition.device
+        if condition_mask is None:
+            mask = torch.ones(
+                (batch, condition.shape[1]),
+                device=device,
+                dtype=torch.bool,
+            )
+        else:
+            mask = condition_mask.to(device=device, dtype=torch.bool)
+            if mask.shape[0] == 1 and batch > 1:
+                mask = mask.expand(batch, -1)
+        goal_query = self.goal_query.expand(batch, -1, -1)
+        goal = self.goal_block(
+            goal_query,
+            memory_tokens=condition,
+            memory_mask=mask,
+        )
+        mixture_query = self.mixture_query.expand(batch, -1, -1)
+        query_vector = self.mixture_attention(
+            mixture_query, condition, key_mask=mask
+        ).squeeze(1)
+        exemplar_embeddings = self._encode_exemplars(
+            exemplar_actions
+        )
+        fallback = self.fallback_component_token.expand(batch, -1, -1)
+        component_raw = torch.cat(
+            [exemplar_embeddings, fallback], dim=1
+        )
+        components = self.component_norm(component_raw)
+        count = int(components.shape[1])
+        mean = self.component_mean_head(components).reshape(
+            batch,
+            count,
             self.action_horizon,
             self.action_dim,
         )
-
-    def mode_probs(self) -> torch.Tensor:
-        return torch.softmax(self.mode_logits.float(), dim=-1)
-
-    def temperature(self) -> torch.Tensor:
-        return torch.exp(self.log_temperature.float()).clamp(0.05, 1.0)
-
-    def similarity(self, keys: torch.Tensor) -> torch.Tensor:
-        vocab = F.normalize(self.prototype_keys.float(), dim=-1)
-        query = F.normalize(keys.float(), dim=-1)
-        return query @ vocab.T / self.temperature()
-
-    def assign(self, keys: torch.Tensor) -> dict[str, torch.Tensor]:
-        logits = self.similarity(keys)
-        posterior = torch.softmax(logits, dim=-1)
-        sinkhorn = sinkhorn_assign(logits, self.sinkhorn_iterations)
+        query_expanded = query_vector[:, None, :].expand(
+            batch, count, -1
+        )
+        scores = self.mixture_score_head(
+            torch.cat([query_expanded, components], dim=-1)
+        ).squeeze(-1)
+        flow_condition = torch.cat([condition, goal], dim=1)
+        flow_mask = torch.cat(
+            [
+                mask,
+                torch.ones(
+                    (batch, 1), device=device, dtype=torch.bool
+                ),
+            ],
+            dim=1,
+        )
         return {
-            "logits": logits,
-            "posterior": posterior,
-            "sinkhorn": sinkhorn,
+            "condition": flow_condition,
+            "condition_mask": flow_mask,
+            "components": components,
+            "mean": mean,
+            "log_pi": F.log_softmax(scores.float(), dim=-1),
         }
+
+    def _velocity(
+        self,
+        noisy_action: torch.Tensor,
+        sigma: torch.Tensor,
+        prepared: dict[str, torch.Tensor],
+        selected_component: torch.Tensor,
+    ) -> torch.Tensor:
+        batch, horizon, _ = noisy_action.shape
+        time = self.time_embedder(
+            sigma.float().reshape(-1) * float(self.num_train_timesteps)
+        ).reshape(batch, 1, self.d_model)
+        tokens = (
+            self.action_embedding(noisy_action.float())
+            + self.action_position[:, :horizon]
+            + time
+            + selected_component.unsqueeze(1)
+        )
+        action_mask = torch.ones(
+            (batch, horizon),
+            device=tokens.device,
+            dtype=torch.bool,
+        )
+        for block in self.blocks:
+            tokens = block(
+                tokens,
+                memory_tokens=prepared["condition"],
+                memory_mask=prepared["condition_mask"],
+                self_mask=action_mask,
+            )
+        return self.output_head(self.output_norm(tokens))
 
     def forward(
         self,
-        route_bev: torch.Tensor,
-        agent_features: torch.Tensor,
-        agent_mask: torch.Tensor,
-        proprio: torch.Tensor,
-        context: torch.Tensor,
-        visual_features: torch.Tensor,
-    ) -> dict[str, torch.Tensor]:
-        tokens, token_mask, pooled = self.key_encoder.encode_tokens(
-            route_bev,
-            agent_features,
-            agent_mask,
-            proprio,
-            context,
-            visual_features,
-        )
-        keys = F.normalize(
-            self.key_encoder.key_mlp(pooled).float(), dim=-1
-        )
-        assignment = self.assign(keys)
-        return {
-            "keys": keys,
-            "scene_tokens": tokens,
-            "scene_token_mask": token_mask,
-            "logits": assignment["logits"],
-            "posterior": assignment["posterior"],
-            "sinkhorn": assignment["sinkhorn"],
-            "mode_probs": self.mode_probs(),
-            "usage": assignment["posterior"].mean(dim=0),
-        }
-
-    def mixture_negative_log_likelihood(
-        self,
-        actions: torch.Tensor,
-        prototype_posterior: torch.Tensor,
+        noisy_action: torch.Tensor,
+        sigma: torch.Tensor,
+        condition_tokens: torch.Tensor,
+        condition_mask: torch.Tensor | None,
+        exemplar_actions: torch.Tensor,
+        component_index: torch.Tensor,
     ) -> torch.Tensor:
-        batch = actions.shape[0]
-        target = actions.float().reshape(batch, 1, 1, -1)
-        modes = self.mode_trajectories.float()[None]
-        bandwidth = self.bandwidth.float().clamp_min(1e-3)
-        squared = (target - modes).pow(2).sum(dim=-1)
-        log_norm = (
-            -0.5 * squared / bandwidth.pow(2)
-            - float(self.action_flat) * torch.log(bandwidth)
-            - 0.5 * float(self.action_flat) * math.log(2.0 * math.pi)
+        prepared = self.prepare(
+            condition_tokens, condition_mask, exemplar_actions
         )
-        log_pi = F.log_softmax(self.mode_logits.float(), dim=-1)[None]
-        log_weight = (
-            torch.log(prototype_posterior.float().clamp_min(1e-8))[
-                :, :, None
+        batch = int(noisy_action.shape[0])
+        idx = torch.arange(
+            batch, device=noisy_action.device
+        )
+        selected = prepared["components"][idx, component_index]
+        return self._velocity(
+            noisy_action, sigma, prepared, selected
+        )
+
+    def flow_loss(
+        self,
+        action_target: torch.Tensor,
+        condition_tokens: torch.Tensor,
+        condition_mask: torch.Tensor | None,
+        exemplar_actions: torch.Tensor,
+        *,
+        noise: torch.Tensor | None = None,
+        sigma: torch.Tensor | None = None,
+        component_index: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        target = action_target.float()
+        batch = int(target.shape[0])
+        device = target.device
+        prepared = self.prepare(
+            condition_tokens, condition_mask, exemplar_actions
+        )
+        mean = prepared["mean"]
+        log_pi = prepared["log_pi"]
+        components = prepared["components"]
+        count = int(components.shape[1])
+        if noise is None:
+            noise = torch.randn_like(target)
+        else:
+            noise = noise.float().to(device)
+        if sigma is None:
+            sigma = self.sample_sigma(batch, device)
+        else:
+            sigma = sigma.float().to(device).reshape(-1)
+        view = sigma.reshape(-1, 1, 1)
+        weight = self.training_weights(sigma)
+        if component_index is not None:
+            component_index = component_index.to(device).long()
+            source = (
+                mean[
+                    torch.arange(batch, device=device),
+                    component_index,
+                ]
+                + self.source_std * noise
+            )
+            noisy = (1.0 - view) * target + view * source
+            target_velocity = source - target
+            selected = components[
+                torch.arange(batch, device=device), component_index
             ]
-            + log_pi
+            prediction = self._velocity(
+                noisy, sigma, prepared, selected
+            )
+            error = F.mse_loss(
+                prediction, target_velocity, reduction="none"
+            ).mean(dim=(1, 2))
+            flow = (error * weight).mean()
+            return flow, {
+                "flow": flow.detach(),
+                "winner_flow": flow.detach(),
+                "mixture_ce": torch.zeros((), device=device),
+                "component_count": torch.tensor(float(count)),
+            }
+        flow_per_component = []
+        for index in range(count):
+            source = mean[:, index] + self.source_std * noise
+            noisy = (1.0 - view) * target + view * source
+            target_velocity = source - target
+            prediction = self._velocity(
+                noisy, sigma, prepared, components[:, index]
+            )
+            error = F.mse_loss(
+                prediction, target_velocity, reduction="none"
+            ).mean(dim=(1, 2))
+            flow_per_component.append(error * weight)
+        flow_matrix = torch.stack(
+            flow_per_component, dim=1
         )
-        log_prob = torch.logsumexp(
-            log_weight + log_norm, dim=(1, 2)
-        )
-        return -log_prob.mean()
-
-    def adaptation_kl(
-        self,
-        sinkhorn: torch.Tensor,
-        posterior: torch.Tensor,
-    ) -> torch.Tensor:
-        target = sinkhorn.detach().float().clamp_min(1e-8)
-        log_posterior = posterior.float().clamp_min(1e-8).log()
-        return (
-            target * (target.log() - log_posterior)
+        flow = flow_matrix.mean(dim=1).mean()
+        with torch.no_grad():
+            target_prob = torch.softmax(
+                -flow_matrix.detach() / self.winner_temperature,
+                dim=-1,
+            )
+        mixture_ce = -(
+            target_prob * log_pi
         ).sum(dim=-1).mean()
-
-    def mode_diversity_loss(self) -> torch.Tensor:
-        modes = self.mode_trajectories.float()
-        normalized = F.normalize(modes, dim=-1)
-        similarity = normalized @ normalized.transpose(1, 2)
-        count = self.num_modes
-        if count <= 1:
-            return similarity.new_zeros(())
-        mask = ~torch.eye(
-            count, device=similarity.device, dtype=torch.bool
-        )
-        return (similarity[:, mask] ** 2).mean()
-
-    def prototype_diversity_loss(self) -> torch.Tensor:
-        return diversity_loss(self.prototype_keys)
-
-    def candidate_scores(
-        self,
-        keys: torch.Tensor,
-        top_m: int,
-        allowed_mask: torch.Tensor | None = None,
-    ) -> dict[str, torch.Tensor]:
-        """Select separate prototype hypotheses and expose their local modes."""
-        logits = self.similarity(keys)
-        if allowed_mask is not None:
-            logits = logits.masked_fill(~allowed_mask.bool(), -1e9)
-        posterior = torch.softmax(logits, dim=-1)
-        values, indices = logits.topk(
-            min(int(top_m), logits.shape[-1]), dim=-1
-        )
-        selected_log_probs = torch.log_softmax(logits, dim=-1).gather(
-            1, indices
-        )
-        selected_mode_probs = self.mode_probs()[indices]
-        return {
-            "indices": indices,
-            "similarity": values,
-            "posterior": posterior,
-            "prototype_log_probs": selected_log_probs,
-            "mode_probs": selected_mode_probs,
-            "candidate_trajectories": self.modes[indices],
+        loss = flow + self.mixture_weight * mixture_ce
+        return loss, {
+            "flow": flow.detach(),
+            "mixture_ce": mixture_ce.detach(),
+            "component_count": torch.tensor(float(count)),
         }
+
+    @torch.no_grad()
+    def mixture_weights(
+        self,
+        condition_tokens: torch.Tensor,
+        condition_mask: torch.Tensor | None,
+        exemplar_actions: torch.Tensor,
+    ) -> torch.Tensor:
+        prepared = self.prepare(
+            condition_tokens, condition_mask, exemplar_actions
+        )
+        return prepared["log_pi"].exp()
+
+    @torch.no_grad()
+    def sample(
+        self,
+        condition_tokens: torch.Tensor,
+        condition_mask: torch.Tensor | None,
+        exemplar_actions: torch.Tensor,
+        *,
+        noise: torch.Tensor,
+        steps: int = 8,
+        start_sigma: float = 1.0,
+        selection_noise: torch.Tensor | None = None,
+        component_index: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        prepared = self.prepare(
+            condition_tokens, condition_mask, exemplar_actions
+        )
+        batch = int(condition_tokens.shape[0])
+        device = condition_tokens.device
+        log_pi = prepared["log_pi"]
+        if component_index is None:
+            if selection_noise is None:
+                component_index = log_pi.argmax(dim=-1)
+            else:
+                uniform = (
+                    selection_noise.float()
+                    .to(device)
+                    .clamp(1e-6, 1.0 - 1e-6)
+                )
+                gumbel = -torch.log(-torch.log(uniform))
+                component_index = (
+                    log_pi + gumbel
+                ).argmax(dim=-1)
+        else:
+            component_index = component_index.to(device).long()
+        idx = torch.arange(batch, device=device)
+        mean = prepared["mean"][idx, component_index]
+        selected_component = prepared["components"][idx, component_index]
+        x = mean + self.source_std * noise.float().to(device).reshape_as(
+            mean
+        )
+        count = max(int(steps), 1)
+        start = float(start_sigma) / (
+            self.schedule_shift
+            - (self.schedule_shift - 1.0) * float(start_sigma)
+        )
+        u_grid = torch.linspace(
+            1.0,
+            0.0,
+            count + 1,
+            device=device,
+            dtype=torch.float32,
+        ) * start
+        sigmas = self._phi(u_grid)
+        for index in range(count):
+            sigma = sigmas[index].expand(batch)
+            velocity = self._velocity(
+                x, sigma, prepared, selected_component
+            )
+            x = x + (sigmas[index + 1] - sigmas[index]) * velocity
+        return x, component_index

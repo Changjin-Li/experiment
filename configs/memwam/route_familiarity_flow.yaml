@@ -1,0 +1,112 @@
+model:
+  latent_channels: 48
+  latent_frames: 3
+  latent_height: 24
+  latent_width: 42
+  patch_t: 1
+  patch_h: 4
+  patch_w: 7
+  route_in_channels: 8
+  route_patch_size: 8
+  route_resolution: 32
+  agent_dim: 11
+  max_agents: 8
+  proprio_dim: 8
+  context_dim: 9
+  action_horizon: 8
+  action_dim: 3
+  visual_dim: 7055
+  route_points: 81
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_centerline: outputs/memflow/route_centerline_trainval.npz
+  route_keys: outputs/memwam_model/route_memory/route_keys_trainval.npz
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  visual_features: outputs/injection/action_refiner/trainval_features.npz
+  val_log_fraction: 0.05
+  seed: 0
+  max_records: 0
+
+route_memory:
+  bank_file: outputs/memwam_model/route_memory/route_familiarity_bank.npz
+  key_dim: 128
+  use_visual: true
+
+reader:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  retrieval_top_m: 8
+  retrieval_temperature: 0.07
+  route_stride: 3
+  route_bev_channels: 8
+  route_bev_patch: 8
+  scene_blocks: 2
+  visit_blocks: 1
+  kv_dropout: 0.0
+  kv_rank: 8
+  kv_key_scale_init: 1.0
+  kv_value_scale_init: 1.0
+  token_gate_bias: 1.0
+
+flow:
+  batch_size: 16
+  val_batch_size: 8
+  epochs: 2
+  memory_lr: 0.0003
+  kv_lr: 0.001
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  num_workers: 2
+  seed: 0
+  device: cuda
+  flow_weight: 1.0
+  strategy_weight: 0.05
+  strategy_safety_weight: 0.5
+  safety_weight: 0.5
+  safety_margin: 0.25
+  safety_softmin_tau: 0.15
+  safety_barrier_tau: 0.25
+  safety_ego_radius: 1.0
+  safety_agent_extent_scale: 0.5
+  safety_reference_weight: 1.0
+  safety_reference_tolerance: 0.0
+  safety_sigma_power: 1.0
+  selection_safety_weight: 0.0
+  memory_on_prob: 0.9
+  memory_off_prob: 0.1
+  shuffle_seed: 1234
+  start_sigma: 1.0
+  eval_action_steps: 8
+  eval_modes: ["on", "off", "shuffled"]
+  eval_limit_batches: 0
+  log_every_batches: 20
+  limit_train_batches: 0
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/route_familiarity_flow.pt
+    summary_file: outputs/memwam_model/summaries/train_route_familiarity_flow.json
+    log_file: outputs/memwam_model/logs/train_route_familiarity_flow.log
+  navtest:
+    packed_cache: outputs/memwam_model/navtest_packed
+    records: outputs/memflow/navtest_records.json
+    route_centerline: outputs/memflow/route_centerline_navtest.npz
+    route_keys: outputs/memwam_model/route_memory/route_keys_navtest.npz
+    route_bev: outputs/memflow/route_bev_navtest.npz
+    agent_tokens: outputs/memflow/himeflow/agent_navtest.npz
+    visual_features: outputs/evaluation/navtest_action_features.npz
+    baseline_rows: outputs/baseline/navtest_action/rows.jsonl
+    out_root: /tmp/route_familiarity_flow
+    summary_file: outputs/memwam_model/summaries/eval_route_familiarity_flow.json
+    log_file: outputs/memwam_model/logs/eval_route_familiarity_flow.log
+    batch_size: 8
+    image_workers: 8
+    stride: 1
+    start_sigma: 1.0
+    action_steps: 20
+    modes: ["on", "off", "shuffled"]
+    shuffle_seed: 1234
+    workers: 48
+    score_batch: 32
+    log_every: 100

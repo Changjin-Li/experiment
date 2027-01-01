@@ -1,0 +1,84 @@
+model:
+  route_in_channels: 8
+  route_patch_size: 8
+  agent_dim: 11
+  max_agents: 8
+  proprio_dim: 8
+  context_dim: 9
+  action_horizon: 8
+  action_dim: 3
+  visual_dim: 7055
+  agent_slots: 4
+  agent_steps: 8
+  agent_feat: 6
+
+data:
+  packed_cache: outputs/memflow/packed_cache
+  route_bev: outputs/memflow/route_bev_trainval.npz
+  agent_tokens: outputs/memflow/himeflow/agent_trainval.npz
+  visual_features: outputs/injection/action_refiner/trainval_features.npz
+  val_log_fraction: 0.05
+  seed: 0
+  max_records: 0
+
+future_encoder:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  blocks: 2
+  register_tokens: 16
+  latent_channels: 48
+  latent_frames: 2
+  latent_height: 24
+  latent_width: 42
+  patch_h: 4
+  patch_w: 7
+  agent_steps: 8
+  agent_slots: 4
+  agent_feat: 6
+  batch_size: 64
+  val_batch_size: 64
+  epochs: 4
+  lr: 0.0005
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  num_workers: 2
+  seed: 0
+  device: cuda
+  log_every_batches: 50
+  limit_train_batches: 0
+  limit_val_batches: 0
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/future_register_encoder.pt
+    summary_file: outputs/memwam_model/summaries/train_future_register_encoder.json
+    log_file: outputs/memwam_model/logs/train_future_register_encoder.log
+
+scene_encoder:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  key_dim: 128
+  blocks: 2
+  register_tokens: 16
+  action_horizon: 8
+  action_dim: 3
+  batch_size: 64
+  val_batch_size: 64
+  epochs: 4
+  lr: 0.0005
+  weight_decay: 0.0001
+  grad_clip: 1.0
+  num_workers: 2
+  seed: 0
+  device: cuda
+  register_loss_weight: 1.0
+  action_loss_weight: 1.0
+  retrieval_loss_weight: 1.0
+  retrieval_temperature: 0.07
+  log_every_batches: 50
+  limit_train_batches: 0
+  limit_val_batches: 0
+  output:
+    checkpoint_file: outputs/memwam_model/checkpoints/episode_encoder.pt
+    summary_file: outputs/memwam_model/summaries/train_episode_encoder.json
+    log_file: outputs/memwam_model/logs/train_episode_encoder.log

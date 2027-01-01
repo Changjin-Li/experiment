@@ -1,47 +1,19 @@
-"""Episodic, prototype and static memory modules for MemWAM."""
+"""Learned memory modules for scene memory and action priors."""
 
-from memwam.model.memory.banks import (
-    EpisodicMemoryBank,
-    MemoryKeyEncoder,
-    MemoryValueEncoder,
-    PrototypeMemory,
-    StaticMemoryEncoder,
-    StaticMetaEncoder,
+from memwam.model.memory.action_prior import SceneActionPrior
+from memwam.model.memory.episodic_memory import (
+    EpisodeEncoder,
+    FutureRegisterEncoder,
 )
-from memwam.model.memory.action_prior import (
-    ActionPriorPrototypeMemory,
-    ActionSceneKeyEncoder,
-)
-from memwam.model.memory.assignment import sinkhorn_assign
-from memwam.model.memory.reader import (
-    MemoryFusionTransformer,
-    MemoryReader,
-)
-from memwam.model.memory.static_structure import (
-    StaticStructureEncoder,
-    StaticStructurePrototypeMemory,
-)
-from memwam.model.memory.strategy import (
-    BehaviorKeyEncoder,
-    StrategyPrototypeMemory,
-    TrajectoryStrategyTokenizer,
+from memwam.model.memory.route_familiarity import (
+    RouteFamiliarityReader,
+    RouteKeyEncoder,
 )
 
 __all__ = [
-    "ActionPriorPrototypeMemory",
-    "ActionSceneKeyEncoder",
-    "EpisodicMemoryBank",
-    "MemoryKeyEncoder",
-    "MemoryValueEncoder",
-    "PrototypeMemory",
-    "StaticMemoryEncoder",
-    "StaticMetaEncoder",
-    "MemoryFusionTransformer",
-    "MemoryReader",
-    "BehaviorKeyEncoder",
-    "StaticStructureEncoder",
-    "StaticStructurePrototypeMemory",
-    "StrategyPrototypeMemory",
-    "TrajectoryStrategyTokenizer",
-    "sinkhorn_assign",
+    "EpisodeEncoder",
+    "FutureRegisterEncoder",
+    "RouteFamiliarityReader",
+    "RouteKeyEncoder",
+    "SceneActionPrior",
 ]

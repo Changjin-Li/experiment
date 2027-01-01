@@ -71,18 +71,90 @@ class _TokenFeatureStore:
         return self.values[row]
 
 
+class _RouteCenterlineStore:
+    """Token-keyed route centerline points and speed profiles."""
+
+    def __init__(self, path: str) -> None:
+        self.available = bool(path) and os.path.isfile(path)
+        self.index: dict[str, int] = {}
+        self.points = None
+        self.speeds = None
+        if not self.available:
+            return
+        payload = np.load(path, allow_pickle=True)
+        tokens = [str(token) for token in payload["tokens"].tolist()]
+        self.points = np.asarray(payload["points"])
+        self.speeds = np.asarray(payload["speeds"])
+        self.index = {token: row for row, token in enumerate(tokens)}
+
+    def get(self, token: str):
+        if not self.available:
+            return None, None
+        row = self.index.get(str(token))
+        if row is None:
+            return None, None
+        return self.points[row], self.speeds[row]
+
+
+class _RouteKeyStore:
+    """Precomputed query route keys and familiarity diagnostics."""
+
+    def __init__(self, path: str) -> None:
+        self.available = bool(path) and os.path.isfile(path)
+        self.index: dict[str, int] = {}
+        self.keys = None
+        self.familiarity = None
+        self.mean_similarity = None
+        if not self.available:
+            return
+        payload = np.load(path, allow_pickle=True)
+        tokens = [str(token) for token in payload["tokens"].tolist()]
+        self.keys = np.asarray(payload["keys"], dtype=np.float32)
+        if "familiarity" in payload.files:
+            self.familiarity = np.asarray(
+                payload["familiarity"], dtype=np.float32
+            )
+        if "mean_similarity" in payload.files:
+            self.mean_similarity = np.asarray(
+                payload["mean_similarity"], dtype=np.float32
+            )
+        self.index = {token: row for row, token in enumerate(tokens)}
+
+    def get(self, token: str):
+        if not self.available:
+            return None
+        row = self.index.get(str(token))
+        if row is None:
+            return None
+        return row
+
+    def key(self, row: int):
+        return self.keys[row]
+
+    def familiarity_score(self, row: int) -> float:
+        if self.familiarity is None:
+            return 0.0
+        return float(self.familiarity[row])
+
+
 class _AgentFeatureStore:
     def __init__(self, path: str) -> None:
         self.available = bool(path) and os.path.isfile(path)
         self.index: dict[str, int] = {}
         self.features = None
         self.mask = None
+        self.future_agents = None
+        self.future_mask = None
         if not self.available:
             return
         payload = np.load(path, allow_pickle=True)
         tokens = [str(token) for token in payload["tokens"].tolist()]
         self.features = np.asarray(payload["agent_features"])
         self.mask = np.asarray(payload["agent_mask"])
+        if "future_agents" in payload.files:
+            self.future_agents = np.asarray(payload["future_agents"])
+        if "future_mask" in payload.files:
+            self.future_mask = np.asarray(payload["future_mask"])
         self.index = {token: row for row, token in enumerate(tokens)}
 
     def get(self, token: str):
@@ -92,6 +164,18 @@ class _AgentFeatureStore:
         if row is None:
             return None, None
         return self.features[row], self.mask[row]
+
+    def get_future(self, token: str):
+        if (
+            not self.available
+            or self.future_agents is None
+            or self.future_mask is None
+        ):
+            return None, None
+        row = self.index.get(str(token))
+        if row is None:
+            return None, None
+        return self.future_agents[row], self.future_mask[row]
 
 
 class MemWAMPackedDataset(torch.utils.data.Dataset):
@@ -105,13 +189,21 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
         route_bev_path: str = "",
         agent_tokens_path: str = "",
         visual_features_path: str = "",
+        route_centerline_path: str = "",
+        route_keys_path: str = "",
         base_actions_path: str = "",
         base_action_key: str = "baseline_norm",
         use_route_bev: bool = True,
         use_agents: bool = True,
         use_visual: bool = True,
         require_targets: bool = True,
+        include_memory_latent: bool = True,
+        include_video_target: bool = True,
+        video_first_frame_only: bool = False,
     ) -> None:
+        self.include_memory_latent = bool(include_memory_latent)
+        self.include_video_target = bool(include_video_target)
+        self.video_first_frame_only = bool(video_first_frame_only)
         self.records = list(records)
         self.cache_dir = os.path.abspath(cache_dir)
         self.base_actions = None
@@ -189,6 +281,16 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
             if bool(use_visual) and visual_features_path
             else _TokenFeatureStore("", "features")
         )
+        self.centerline_store = (
+            _RouteCenterlineStore(route_centerline_path)
+            if route_centerline_path
+            else _RouteCenterlineStore("")
+        )
+        self.route_key_store = (
+            _RouteKeyStore(route_keys_path)
+            if route_keys_path
+            else _RouteKeyStore("")
+        )
 
     def _optional_array(self, name: str):
         path = os.path.join(self.cache_dir, name)
@@ -207,14 +309,8 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
         sample: Dict[str, torch.Tensor | str] = {
             "token": token,
             "log": str(record.get("log", "")),
+            "packed_index": torch.tensor(row, dtype=torch.long),
             "memory_index": torch.tensor(memory_index, dtype=torch.long),
-            "memory_latent": torch.from_numpy(
-                np.array(
-                    self.memory_latents[memory_index],
-                    dtype=np.float32,
-                    copy=True,
-                )
-            ),
             "action_prior": torch.from_numpy(
                 np.array(self.action_prior[row], dtype=np.float32, copy=True)
             ),
@@ -235,9 +331,20 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
                 float(self.action_quality[row]), dtype=torch.float32
             ),
         }
-        if self.target_latents is not None:
+        if self.include_memory_latent:
+            sample["memory_latent"] = torch.from_numpy(
+                np.array(
+                    self.memory_latents[memory_index],
+                    dtype=np.float32,
+                    copy=True,
+                )
+            )
+        if self.target_latents is not None and self.include_video_target:
+            target_slice = self.target_latents[row]
+            if self.video_first_frame_only:
+                target_slice = target_slice[:, 0:1]
             sample["video_target"] = torch.from_numpy(
-                np.array(self.target_latents[row], dtype=np.float32, copy=True)
+                np.array(target_slice, dtype=np.float32, copy=True)
             )
         if self.action_target is not None:
             sample["action_target"] = torch.from_numpy(
@@ -269,10 +376,35 @@ class MemWAMPackedDataset(torch.utils.data.Dataset):
             sample["agent_mask"] = torch.from_numpy(
                 np.asarray(agent_mask, dtype=np.bool_)
             )
+        future_agents, future_mask = self.agent_store.get_future(token)
+        if future_agents is not None:
+            sample["future_agents"] = torch.from_numpy(
+                np.asarray(future_agents, dtype=np.float32)
+            )
+            sample["future_mask"] = torch.from_numpy(
+                np.asarray(future_mask, dtype=np.bool_)
+            )
         visual = self.visual_store.get(token)
         if visual is not None:
             sample["visual_features"] = torch.from_numpy(
                 np.asarray(visual, dtype=np.float32)
+            )
+        route_points, route_speeds = self.centerline_store.get(token)
+        if route_points is not None:
+            sample["route_points"] = torch.from_numpy(
+                np.asarray(route_points, dtype=np.float32)
+            )
+            sample["route_speeds"] = torch.from_numpy(
+                np.asarray(route_speeds, dtype=np.float32)
+            )
+        route_row = self.route_key_store.get(token)
+        if route_row is not None:
+            sample["route_key"] = torch.from_numpy(
+                self.route_key_store.key(route_row)
+            )
+            sample["familiarity"] = torch.tensor(
+                self.route_key_store.familiarity_score(route_row),
+                dtype=torch.float32,
             )
         for key, array in (
             ("memory_reliability", self.memory_reliability),
