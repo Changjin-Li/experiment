@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import torch
 
+from memwam.adapt.action_memory import (
+    ActionMemoryTower,
+    LayerMemoryCrossAttention,
+)
 from memwam.model.memory.action_prior import SceneActionPrior
 from memwam.model.simwam.action_condition import SimWAMActionCondition
 from memwam.model.simwam.action_flow import flow_action_state
@@ -142,6 +146,98 @@ def test_world_context_bridge_and_attach() -> None:
     assert torch.all(attached.context_mask)
     assert attached.video_seq_len == 4
     assert attached.action_seq_len == 2
+    assert attached.context_logit_bias is None
+    gated = attach_context_tokens(
+        condition,
+        out["ungated_context_tokens"],
+        out["context_mask"],
+        context_gate=out["gate"],
+    )
+    assert gated.context.shape == (2, 9, 64)
+    assert gated.context_logit_bias is not None
+    assert gated.context_logit_bias.shape == (2, 9)
+    assert torch.allclose(
+        gated.context_logit_bias[:, :4], torch.zeros(2, 4)
+    )
+    expected_bias = out["gate"].clamp_min(1e-6).log().expand(2, 5)
+    assert torch.allclose(
+        gated.context_logit_bias[:, 4:], expected_bias, atol=1e-5
+    )
+
+
+def test_action_memory_tower_and_layer_adapter() -> None:
+    torch.manual_seed(0)
+    batch = 2
+    tower = ActionMemoryTower(
+        d_model=16,
+        key_dim=8,
+        register_tokens=2,
+        agent_steps=2,
+        agent_slots=2,
+        agent_feat=2,
+        memory_top_m=2,
+        action_horizon=4,
+        action_dim=3,
+        heads=2,
+        blocks=1,
+        hidden_dim=32,
+        gate_hidden=16,
+        gate_init_bias=0.0,
+    )
+    memory = {
+        "registers": torch.randn(batch, 1, 2, 16),
+        "agents": torch.randn(batch, 1, 2, 2, 2),
+        "actions": torch.randn(batch, 1, 4, 3),
+        "keys": torch.randn(batch, 1, 8),
+        "future_mask": torch.ones(
+            batch, 1, 2, 2, dtype=torch.bool
+        ),
+    }
+    scene_summary = torch.randn(batch, 16)
+    assert tower(scene_summary=scene_summary, memory=None) is None
+    out = tower(scene_summary=scene_summary, memory=memory)
+    assert out["tokens"].shape == (batch, 6, 16)
+    assert out["token_mask"].shape == (batch, 6)
+    assert out["token_mask"][:, :1].all()
+    assert not out["token_mask"][:, 1].any()
+    assert out["token_mask"][:, 2:].all()
+    assert out["gate"].shape == (batch, 6)
+    assert torch.all(out["gate"] > 0.0)
+    assert torch.all(out["gate"] < 1.0)
+    masked_out = tower(
+        scene_summary=scene_summary,
+        memory=dict(
+            memory,
+            state_mask=torch.ones(batch, 1, dtype=torch.bool),
+            action_mask=torch.zeros(batch, 1, dtype=torch.bool),
+        ),
+    )
+    assert masked_out["token_mask"][:, 0].all()
+    assert not masked_out["token_mask"][:, 1].any()
+    assert masked_out["token_mask"][:, 2:].all()
+    adapter = LayerMemoryCrossAttention(
+        hidden_dim=16,
+        d_mem=16,
+        num_heads=2,
+        rank=8,
+        query_steps=4,
+        num_tokens=6,
+    )
+    x = torch.randn(batch, 4, 16)
+    base = adapter(x, out)
+    assert torch.allclose(base, x)
+    with torch.no_grad():
+        adapter.out_up.weight.normal_(std=0.05)
+    injected = adapter(x, out)
+    assert not torch.allclose(injected, x)
+    closed_payload = dict(
+        out, gate=torch.zeros(batch, 6)
+    )
+    closed = adapter(x, closed_payload)
+    assert torch.allclose(closed, x, atol=1e-3)
+    injected.pow(2).sum().backward()
+    assert tower.state_mlp[0].weight.grad is not None
+    assert adapter.out_down.weight.grad is not None
 
 
 def test_scene_action_prior_mixture_flow() -> None:

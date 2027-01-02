@@ -21,6 +21,11 @@ REPO_ROOT = os.path.dirname(
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from memwam.adapt.action_adapter import load_action_lora
+from memwam.adapt.action_memory import (
+    build_action_memory_payload,
+    load_action_memory,
+)
 from memwam.data.action_utils import denormalize_action_poses
 from memwam.data.episodic_memory import EpisodicMemoryBank
 from memwam.data.packed import MemWAMPackedDataset, load_meta, move_batch
@@ -161,9 +166,14 @@ def main() -> None:
             device,
             scene_key_dim=int(scene_encoder.key_dim),
         )
-        world_model, bridge, prior, scene_prior = load_world_bundle(
-            payload, config, device
+        has_action_memory = bool(
+            payload.get("action_memory_state_dict")
         )
+        world_model = bridge = prior = scene_prior = None
+        if not has_action_memory:
+            world_model, bridge, prior, scene_prior, _ = (
+                load_world_bundle(payload, config, device)
+            )
         simwam_checkpoint = resolve(cfg.get("simwam_checkpoint", ""))
         if not simwam_checkpoint:
             simwam_checkpoint = SIMWAM_CHECKPOINT
@@ -176,6 +186,14 @@ def main() -> None:
         ).load()
         simwam = host._model
         simwam.eval()
+        if has_action_memory:
+            load_action_memory(
+                simwam, payload, config.get("action_memory", {})
+            )
+        else:
+            load_action_lora(
+                simwam, payload, config.get("action_adapter", {})
+            )
         for parameter in simwam.parameters():
             parameter.requires_grad_(False)
         simwam.mot.detach_video_kv_for_action = False
@@ -256,75 +274,91 @@ def main() -> None:
                         seed=0,
                     ).to(dtype=simwam.torch_dtype)
                 scene_out = encode_scene(scene_encoder, moved)
-                scene_prior_out = scene_prior(
-                    scene_tokens=scene_out["tokens"],
-                    scene_mask=scene_out["token_mask"],
-                    current_agents=moved["agent_features"],
-                    current_agent_mask=moved["agent_mask"],
-                )
-                scene_registers = scene_prior_out[
-                    "predicted_registers"
-                ].detach()
-                prior_noise = stack_deterministic_noise(
-                    tokens,
-                    (action_horizon, action_dim),
-                    device,
-                    seed=prior_noise_seed,
-                )
-                world_cache: dict[str, dict] = {}
+                action_payload_cache: dict[str, dict | None] = {}
+                if has_action_memory:
+                    world_cache: dict[str, dict] = {}
+                    selection = None
+                else:
+                    scene_prior_out = scene_prior(
+                        scene_tokens=scene_out["tokens"],
+                        scene_mask=scene_out["token_mask"],
+                        current_agents=moved["agent_features"],
+                        current_agent_mask=moved["agent_mask"],
+                    )
+                    scene_registers = scene_prior_out[
+                        "predicted_registers"
+                    ].detach()
+                    prior_noise = stack_deterministic_noise(
+                        tokens,
+                        (action_horizon, action_dim),
+                        device,
+                        seed=prior_noise_seed,
+                    )
+                    world_cache = {}
 
-                def world_for(mode: str) -> dict:
-                    retrieval = mode.split("_")[-1]
-                    if retrieval not in ("on", "shuffled", "fallback"):
-                        retrieval = "on"
-                    if retrieval in world_cache:
+                    def world_for(mode: str) -> dict:
+                        retrieval = mode.split("_")[-1]
+                        if retrieval not in ("on", "shuffled", "fallback"):
+                            retrieval = "on"
+                        if retrieval in world_cache:
+                            return world_cache[retrieval]
+                        generator = torch.Generator(device=device)
+                        generator.manual_seed(shuffle_seed)
+                        _, memory = retrieve_memory(
+                            bank,
+                            scene_out["keys"],
+                            mode=retrieval,
+                            top_m=top_m,
+                            generator=generator,
+                        )
+                        out, bridge_out = world_forward(
+                            world_model,
+                            bridge,
+                            scene_out,
+                            moved,
+                            memory,
+                            scene_registers=scene_registers,
+                        )
+                        cond_tokens, cond_mask = prior_condition_tokens(
+                            scene_out, out
+                        )
+                        exemplar = exemplar_actions(
+                            memory,
+                            rows,
+                            action_horizon,
+                            action_dim,
+                            device,
+                        )
+                        components = (
+                            1 if retrieval == "fallback" else top_m + 1
+                        )
+                        world_cache[retrieval] = {
+                            "memory": memory,
+                            "out": out,
+                            "bridge_out": bridge_out,
+                            "cond_tokens": cond_tokens,
+                            "cond_mask": cond_mask,
+                            "exemplar": exemplar,
+                            "components": components,
+                        }
                         return world_cache[retrieval]
-                    generator = torch.Generator(device=device)
-                    generator.manual_seed(shuffle_seed)
-                    _, memory = retrieve_memory(
-                        bank,
-                        scene_out["keys"],
-                        mode=retrieval,
-                        top_m=top_m,
-                        generator=generator,
-                    )
-                    out, bridge_out = world_forward(
-                        world_model,
-                        bridge,
-                        scene_out,
-                        moved,
-                        memory,
-                        scene_registers=scene_registers,
-                    )
-                    cond_tokens, cond_mask = prior_condition_tokens(
-                        scene_out, out
-                    )
-                    exemplar = exemplar_actions(
-                        memory, rows, action_horizon, action_dim, device
-                    )
-                    components = 1 if retrieval == "fallback" else top_m + 1
-                    world_cache[retrieval] = {
-                        "memory": memory,
-                        "out": out,
-                        "bridge_out": bridge_out,
-                        "cond_tokens": cond_tokens,
-                        "cond_mask": cond_mask,
-                        "exemplar": exemplar,
-                        "components": components,
-                    }
-                    return world_cache[retrieval]
 
-                selection = stack_deterministic_noise(
-                    tokens,
-                    (top_m + 1,),
-                    device,
-                    seed=selection_seed,
-                )
-                selection = 0.5 * (
-                    1.0 + torch.erf(selection / math.sqrt(2.0))
-                )
+                    selection = stack_deterministic_noise(
+                        tokens,
+                        (top_m + 1,),
+                        device,
+                        seed=selection_seed,
+                    )
+                    selection = 0.5 * (
+                        1.0 + torch.erf(selection / math.sqrt(2.0))
+                    )
                 for mode in modes:
                     if mode in PRIOR_MODES:
+                        if has_action_memory:
+                            raise ValueError(
+                                "prior modes are not supported with an "
+                                "action-memory checkpoint"
+                            )
                         world = world_for(mode)
                         local_selection = selection
                         if world["components"] == 1:
@@ -339,15 +373,59 @@ def main() -> None:
                         )
                         actions = prior_action.float().cpu()
                     else:
+                        memory_payload = None
                         if mode == "off":
                             mode_condition = condition
                         elif mode in PLANNER_MODES:
-                            world = world_for(mode)
-                            mode_condition = attach_context_tokens(
-                                condition,
-                                world["bridge_out"]["context_tokens"],
-                                world["bridge_out"]["context_mask"],
-                            )
+                            if has_action_memory:
+                                retrieval = mode.split("_")[-1]
+                                if retrieval not in (
+                                    "on",
+                                    "shuffled",
+                                    "fallback",
+                                ):
+                                    retrieval = "on"
+                                if retrieval not in action_payload_cache:
+                                    generator = torch.Generator(
+                                        device=device
+                                    )
+                                    generator.manual_seed(shuffle_seed)
+                                    _, memory = retrieve_memory(
+                                        bank,
+                                        scene_out["keys"],
+                                        mode=retrieval,
+                                        top_m=top_m,
+                                        generator=generator,
+                                    )
+                                    if (
+                                        retrieval == "fallback"
+                                        or memory is None
+                                    ):
+                                        action_payload_cache[retrieval] = (
+                                            None
+                                        )
+                                    else:
+                                        action_payload_cache[retrieval] = (
+                                            build_action_memory_payload(
+                                                simwam,
+                                                scene_out["pooled"],
+                                                memory,
+                                            )
+                                        )
+                                memory_payload = action_payload_cache[
+                                    retrieval
+                                ]
+                                mode_condition = condition
+                            else:
+                                world = world_for(mode)
+                                mode_condition = attach_context_tokens(
+                                    condition,
+                                    world["bridge_out"][
+                                        "ungated_context_tokens"
+                                    ],
+                                    world["bridge_out"]["context_mask"],
+                                    context_gate=world["bridge_out"]["gate"],
+                                )
                         else:
                             raise ValueError(f"unsupported mode: {mode}")
                         latents = rollout_action_latents(
@@ -356,6 +434,7 @@ def main() -> None:
                             start_sigma,
                             action_steps,
                             mode_condition,
+                            memory_payload=memory_payload,
                         )
                         actions = latents.float().cpu()
                     for token, action in zip(tokens, actions.numpy()):
@@ -369,17 +448,31 @@ def main() -> None:
                             physical,
                         )
                 if "on" in modes:
-                    world = world_for("on")
-                    gate_values = (
-                        world["bridge_out"]["gate"]
-                        .detach()
-                        .float()
-                        .reshape(-1)
-                        .cpu()
-                        .tolist()
-                    )
-                    for token, value in zip(tokens, gate_values):
-                        gate_scores[token] = float(value)
+                    if has_action_memory:
+                        payload_on = action_payload_cache.get("on")
+                        if payload_on is not None:
+                            gate_values = (
+                                payload_on["gate"]
+                                .detach()
+                                .float()
+                                .mean(dim=1)
+                                .cpu()
+                                .tolist()
+                            )
+                            for token, value in zip(tokens, gate_values):
+                                gate_scores[token] = float(value)
+                    else:
+                        world = world_for("on")
+                        gate_values = (
+                            world["bridge_out"]["gate"]
+                            .detach()
+                            .float()
+                            .reshape(-1)
+                            .cpu()
+                            .tolist()
+                        )
+                        for token, value in zip(tokens, gate_values):
+                            gate_scores[token] = float(value)
                 written += rows
                 if (
                     (batch_index + 1) % log_every == 0

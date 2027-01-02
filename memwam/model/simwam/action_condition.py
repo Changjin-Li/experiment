@@ -19,6 +19,7 @@ class SimWAMActionCondition:
     action_seq_len: int
     fuse_flag: bool
     video_tokens: torch.Tensor | None = None
+    context_logit_bias: torch.Tensor | None = None
 
 
 @torch.no_grad()

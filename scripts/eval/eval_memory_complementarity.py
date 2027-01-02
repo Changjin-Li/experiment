@@ -25,6 +25,7 @@ REPO_ROOT = os.path.dirname(
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from memwam.adapt.action_adapter import load_action_lora
 from memwam.data.episodic_memory import EpisodicMemoryBank
 from memwam.data.packed import (
     MemWAMPackedDataset,
@@ -38,6 +39,7 @@ from memwam.host import (
     SimWAMHostConfig,
     load_cached_context,
 )
+from memwam.intervention.pairing import select_intervention_memory
 from memwam.model.simwam.action_condition import build_action_condition
 from memwam.model.simwam.action_flow import rollout_action_latents
 from memwam.model.simwam.world_context import attach_context_tokens
@@ -172,8 +174,8 @@ def main() -> None:
     target_registers_array = np.load(
         resolve(config["bank"]["target_registers"]), mmap_mode="r"
     )
-    world_model, bridge, _, scene_prior = load_world_bundle(
-        payload, config, device
+    world_model, bridge, _, scene_prior, intervention_head = (
+        load_world_bundle(payload, config, device)
     )
     simwam_checkpoint = resolve(cfg.get("simwam_checkpoint", ""))
     if not simwam_checkpoint:
@@ -187,6 +189,9 @@ def main() -> None:
     ).load()
     simwam = host._model
     simwam.eval()
+    load_action_lora(
+        simwam, payload, config.get("action_adapter", {})
+    )
     for parameter in simwam.parameters():
         parameter.requires_grad_(False)
     simwam.mot.detach_video_kv_for_action = False
@@ -246,6 +251,15 @@ def main() -> None:
         cfg.get("collision_agent_extent_scale", 0.5)
     )
     hard_candidates = int(cfg.get("hard_negative_candidates", 16))
+    intervention_candidates = int(
+        cfg.get("intervention_candidate_pool", 16)
+    )
+    intervention_action_weight = float(
+        cfg.get("intervention_action_discrepancy_weight", 1.0)
+    )
+    intervention_agent_weight = float(
+        cfg.get("intervention_agent_discrepancy_weight", 0.5)
+    )
     bins = max(
         int(args.bins or diag_cfg.get("quantile_bins", 4)), 1
     )
@@ -286,6 +300,20 @@ def main() -> None:
         "oracle_registers_ade": [],
         "oracle_registers_fde": [],
         "oracle_registers_collision": [],
+        "oracle_memory_gated_ade": [],
+        "oracle_memory_gated_fde": [],
+        "oracle_memory_gated_collision": [],
+        "oracle_registers_gated_ade": [],
+        "oracle_registers_gated_fde": [],
+        "oracle_registers_gated_collision": [],
+        "action_scene_loss": [],
+        "action_mem_loss": [],
+        "action_alt_loss": [],
+        "action_wrong_loss": [],
+        "action_scene_mse": [],
+        "action_mem_mse": [],
+        "action_alt_mse": [],
+        "action_wrong_mse": [],
     }
     processed = 0
     started = time.time()
@@ -389,6 +417,74 @@ def main() -> None:
                 target_mask,
                 per_sample=True,
             )
+            alt_indices = select_intervention_memory(
+                bank,
+                scene_out["keys"],
+                target_regs,
+                action_target,
+                top_m=top_m,
+                query_logs=logs,
+                exclude_indices=indices,
+                candidate_pool=intervention_candidates,
+                action_discrepancy_weight=intervention_action_weight,
+                target_agents=target_agents,
+                target_mask=target_mask,
+                agent_discrepancy_weight=intervention_agent_weight,
+            )
+            alt_memory = bank.gather(alt_indices)
+            alt_actions = alt_memory["actions"][:, 0].float()
+            out_alt, _ = world_forward(
+                world_model,
+                bridge,
+                scene_out,
+                moved,
+                alt_memory,
+                scene_registers=scene_registers,
+            )
+
+            def action_branch(memory_tokens, action):
+                branch_out = intervention_head(
+                    scene_tokens=scene_out["tokens"],
+                    scene_mask=scene_out["token_mask"],
+                    action_tokens=action,
+                    memory_tokens=memory_tokens,
+                )
+                total, metrics = (
+                    intervention_head.outcome_loss(
+                        branch_out,
+                        target_regs,
+                        action_target=action,
+                        action_weight=0.0,
+                        per_sample=True,
+                    )
+                )
+                return total, metrics["register_mse"]
+
+            action_scene_loss, action_scene_mse = action_branch(
+                None, action_target
+            )
+            action_mem_loss, action_mem_mse = action_branch(
+                out_on["memory_tokens"], action_target
+            )
+            action_alt_loss, action_alt_mse = action_branch(
+                out_on["memory_tokens"], alt_actions
+            )
+            action_wrong_loss, action_wrong_mse = action_branch(
+                out_alt["memory_tokens"], action_target
+            )
+            for name, value in (
+                ("action_scene_loss", action_scene_loss),
+                ("action_mem_loss", action_mem_loss),
+                ("action_alt_loss", action_alt_loss),
+                ("action_wrong_loss", action_wrong_loss),
+                ("action_scene_mse", action_scene_mse),
+                ("action_mem_mse", action_mem_mse),
+                ("action_alt_mse", action_alt_mse),
+                ("action_wrong_mse", action_wrong_mse),
+            ):
+                result[name].extend(
+                    value.detach().cpu().reshape(-1).tolist()
+                )
             result["token"].extend(tokens)
             result["scene_world_loss"].extend(
                 scene_world_vec.detach().cpu().tolist()
@@ -485,8 +581,9 @@ def main() -> None:
             record_planner("off", condition)
             on_condition = attach_context_tokens(
                 condition,
-                bridge_on["context_tokens"],
+                bridge_on["ungated_context_tokens"],
                 bridge_on["context_mask"],
+                context_gate=bridge_on["gate"],
             )
             record_planner("on", on_condition)
 
@@ -553,6 +650,25 @@ def main() -> None:
                 bridge_oracle_regs["context_mask"],
             )
             record_planner("oracle_registers", oracle_regs_condition)
+            oracle_memory_gated_condition = attach_context_tokens(
+                condition,
+                bridge_oracle_memory["ungated_context_tokens"],
+                bridge_oracle_memory["context_mask"],
+                context_gate=bridge_oracle_memory["gate"],
+            )
+            record_planner(
+                "oracle_memory_gated", oracle_memory_gated_condition
+            )
+            oracle_regs_gated_condition = attach_context_tokens(
+                condition,
+                bridge_oracle_regs["ungated_context_tokens"],
+                bridge_oracle_regs["context_mask"],
+                context_gate=bridge_oracle_regs["gate"],
+            )
+            record_planner(
+                "oracle_registers_gated",
+                oracle_regs_gated_condition,
+            )
 
             processed += rows
             elapsed = time.time() - started
@@ -570,12 +686,20 @@ def main() -> None:
     on_world = arrays["on_world_loss"]
     world_gain = scene_world - on_world
     world_rel_gain = world_gain / np.maximum(scene_world, 1e-6)
+    action_gain = (
+        arrays["action_scene_loss"] - arrays["action_mem_loss"]
+    )
+    action_mse_gain = (
+        arrays["action_scene_mse"] - arrays["action_mem_mse"]
+    )
     planner_metrics = {}
     for mode in (
         "off",
         "on",
         "oracle_memory",
         "oracle_registers",
+        "oracle_memory_gated",
+        "oracle_registers_gated",
     ):
         entry = {}
         for metric in ("ade", "fde", "collision"):
@@ -652,10 +776,61 @@ def main() -> None:
                 arrays["reliability_gate_on"].mean()
             ),
         },
+        "action_intervention": {
+            "scene_action_loss_mean": float(
+                arrays["action_scene_loss"].mean()
+            ),
+            "memory_action_loss_mean": float(
+                arrays["action_mem_loss"].mean()
+            ),
+            "alt_action_loss_mean": float(
+                arrays["action_alt_loss"].mean()
+            ),
+            "wrong_memory_loss_mean": float(
+                arrays["action_wrong_loss"].mean()
+            ),
+            "action_loss_gain_mean": float(action_gain.mean()),
+            "action_loss_positive_fraction": float(
+                np.mean(action_gain > 0.0)
+            ),
+            "scene_action_mse_mean": float(
+                arrays["action_scene_mse"].mean()
+            ),
+            "memory_action_mse_mean": float(
+                arrays["action_mem_mse"].mean()
+            ),
+            "alt_action_mse_mean": float(
+                arrays["action_alt_mse"].mean()
+            ),
+            "wrong_memory_mse_mean": float(
+                arrays["action_wrong_mse"].mean()
+            ),
+            "action_mse_gain_mean": float(action_mse_gain.mean()),
+            "action_mse_positive_fraction": float(
+                np.mean(action_mse_gain > 0.0)
+            ),
+            "gate_action_mse_gain_corr": (
+                float(
+                    np.corrcoef(
+                        arrays["gate_on"], action_mse_gain
+                    )[0, 1]
+                )
+                if np.std(arrays["gate_on"]) > 1e-12
+                and np.std(action_mse_gain) > 1e-12
+                else 0.0
+            ),
+        },
         "planner_modes": planner_metrics,
         "stratified": {
             "by_world_complementarity_ade": stratified_paired_summary(
                 world_gain,
+                arrays["off_ade"],
+                arrays["on_ade"],
+                bins=bins,
+                lower_is_better=True,
+            ),
+            "by_action_complementarity_ade": stratified_paired_summary(
+                action_mse_gain,
                 arrays["off_ade"],
                 arrays["on_ade"],
                 bins=bins,
@@ -716,6 +891,10 @@ def main() -> None:
     }
     log(
         f"world_redundancy={json.dumps(summary['world_redundancy'])}",
+        log_file,
+    )
+    log(
+        f"action_intervention={json.dumps(summary['action_intervention'])}",
         log_file,
     )
     log(

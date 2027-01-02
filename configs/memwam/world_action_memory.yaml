@@ -84,6 +84,29 @@ scene_prior:
   agent_target_mean: [16.3352, -0.6877, 1.1652, 0.0379, 1.2677, 0.0889]
   agent_target_std: [15.8011, 9.4946, 3.8552, 0.8278, 1.1734, 1.5642]
 
+action_adapter:
+  enabled: true
+  scope: cross_attn
+  targets: ["q", "k", "v", "o"]
+  rank: 4
+  alpha: 8.0
+  dropout: 0.0
+
+intervention:
+  d_model: 128
+  heads: 4
+  dropout: 0.05
+  blocks: 2
+  register_tokens: 16
+  planning_tokens: 8
+  action_horizon: 8
+  action_dim: 3
+  agent_steps: 8
+  agent_slots: 4
+  agent_feat: 6
+  agent_target_mean: [16.3352, -0.6877, 1.1652, 0.0379, 1.2677, 0.0889]
+  agent_target_std: [15.8011, 9.4946, 3.8552, 0.8278, 1.1734, 1.5642]
+
 action_prior:
   d_model: 256
   heads: 8
@@ -138,12 +161,33 @@ train:
   voi_loss_weight: 0.5
   voi_world_weight: 1.0
   voi_flow_weight: 1.0
+  voi_action_weight: 0.0
+  voi_safety_weight: 0.0
+  voi_rank_weight: 0.1
+  voi_entropy_weight: 0.0
+  voi_gate_l1_weight: 0.0
   voi_gate_warmup_batches: 200
   use_hard_negatives: true
   hard_negative_candidates: 16
   scene_prior_weight: 1.0
   scene_prior_action_weight: 0.5
   scene_prior_lr: 0.0003
+  intervention_weight: 0.5
+  intervention_cf_weight: 0.5
+  intervention_scene_weight: 0.5
+  intervention_action_weight: 0.5
+  intervention_agent_weight: 0.2
+  intervention_lr: 0.0003
+  intervention_candidate_pool: 64
+  intervention_action_discrepancy_weight: 2.0
+  intervention_agent_discrepancy_weight: 0.5
+  world_distill_weight: 0.2
+  planning_distill_weight: 0.1
+  lora_lr: 0.00003
+  lora_base_flow_weight: 0.25
+  lora_anchor_weight: 2.0
+  lora_norm_weight: 0.5
+  oracle_memory: false
   action_loss_weight: 0.5
   action_future_weight: 0.2
   shuffle_seed: 1234

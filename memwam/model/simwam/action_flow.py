@@ -35,6 +35,7 @@ def predict_action_output(
     latents_action: torch.Tensor,
     timestep_action: torch.Tensor,
     condition: SimWAMActionCondition,
+    memory_payload: dict | None = None,
 ) -> torch.Tensor:
     """Run one frozen action-expert step with a prepared scene condition."""
     action_pre = simwam.action_expert.pre_dit(
@@ -42,6 +43,7 @@ def predict_action_output(
         timestep=timestep_action,
         context=condition.context,
         context_mask=condition.context_mask,
+        context_logit_bias=condition.context_logit_bias,
     )
     tokens_out = simwam.mot.forward_action_with_video_cache(
         action_tokens=action_pre["tokens"],
@@ -50,10 +52,12 @@ def predict_action_output(
         action_context_payload={
             "context": action_pre["context"],
             "mask": action_pre["context_mask"],
+            "logit_bias": action_pre.get("context_logit_bias"),
         },
         video_kv_cache=condition.video_kv_cache,
         attention_mask=condition.attention_mask,
         video_seq_len=condition.video_seq_len,
+        memory_payload=memory_payload,
     )
     prediction = simwam.action_expert.post_dit(tokens_out, action_pre)
     if simwam.action_prediction_type == "sample":
@@ -70,6 +74,7 @@ def rollout_action_latents(
     start_sigma: float | torch.Tensor,
     num_inference_steps: int,
     condition: SimWAMActionCondition,
+    memory_payload: dict | None = None,
 ) -> torch.Tensor:
     """Denoise a trajectory with the frozen action expert and conditioning."""
     if int(num_inference_steps) <= 0:
@@ -95,6 +100,7 @@ def rollout_action_latents(
             latents,
             timestep,
             condition,
+            memory_payload=memory_payload,
         )
         if simwam.action_prediction_type == "sample":
             model_output = simwam._action_x_to_v(

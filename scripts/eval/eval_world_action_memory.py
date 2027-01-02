@@ -20,6 +20,7 @@ REPO_ROOT = os.path.dirname(
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from memwam.adapt.action_adapter import load_action_lora
 from memwam.data.episodic_memory import EpisodicMemoryBank
 from memwam.data.packed import (
     MemWAMPackedDataset,
@@ -103,7 +104,7 @@ def main() -> None:
     target_registers_array = np.load(
         resolve(config["bank"]["target_registers"]), mmap_mode="r"
     )
-    world_model, bridge, prior, scene_prior = load_world_bundle(
+    world_model, bridge, prior, scene_prior, _ = load_world_bundle(
         payload, config, device
     )
     simwam_checkpoint = resolve(cfg.get("simwam_checkpoint", ""))
@@ -118,6 +119,9 @@ def main() -> None:
     ).load()
     simwam = host._model
     simwam.eval()
+    load_action_lora(
+        simwam, payload, config.get("action_adapter", {})
+    )
     for parameter in simwam.parameters():
         parameter.requires_grad_(False)
     simwam.mot.detach_video_kv_for_action = False
@@ -378,8 +382,9 @@ def main() -> None:
                 )
                 world_condition = attach_context_tokens(
                     condition,
-                    bridge_out["context_tokens"],
+                    bridge_out["ungated_context_tokens"],
                     bridge_out["context_mask"],
+                    context_gate=bridge_out["gate"],
                 )
                 actions = rollout_action_latents(
                     simwam,

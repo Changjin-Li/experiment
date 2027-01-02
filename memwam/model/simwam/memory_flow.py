@@ -167,6 +167,7 @@ def predict_memory_action_output(
         timestep=timestep_action,
         context=condition.context,
         context_mask=condition.context_mask,
+        context_logit_bias=condition.context_logit_bias,
     )
     tokens_out = simwam.mot.forward_action_with_video_cache(
         action_tokens=action_pre["tokens"],
@@ -175,6 +176,7 @@ def predict_memory_action_output(
         action_context_payload={
             "context": action_pre["context"],
             "mask": action_pre["context_mask"],
+            "logit_bias": action_pre.get("context_logit_bias"),
         },
         video_kv_cache=condition.video_kv_cache,
         attention_mask=condition.attention_mask,

@@ -172,6 +172,13 @@ class WorldImagination(nn.Module):
             torch.randn(1, self.agent_slots, self.d_model) * 0.02
         )
         self.memory_key_projection = nn.Linear(self.key_dim, self.d_model)
+        action_flat = self.action_horizon * self.action_dim
+        self.memory_action_input = nn.Sequential(
+            nn.LayerNorm(action_flat),
+            nn.Linear(action_flat, self.d_model),
+            nn.GELU(approximate="tanh"),
+            nn.Linear(self.d_model, self.d_model),
+        )
         self.type_embedding = nn.Parameter(
             torch.randn(10, self.d_model) * 0.02
         )
@@ -369,12 +376,32 @@ class WorldImagination(nn.Module):
                 )
                 + self.type_embedding[4]
             )
+            if "actions" in memory:
+                actions = memory["actions"].float()
+            else:
+                actions = torch.zeros(
+                    batch,
+                    count,
+                    self.action_horizon,
+                    self.action_dim,
+                    device=device,
+                )
+            action_tokens = (
+                self.memory_action_input(
+                    actions.reshape(
+                        batch * count,
+                        self.action_horizon * self.action_dim,
+                    )
+                ).unsqueeze(1)
+                + self.type_embedding[8]
+            )
             group_tokens = torch.cat(
                 [
                     register_tokens,
                     static_tokens,
                     agent_tokens,
                     key_tokens,
+                    action_tokens,
                 ],
                 dim=1,
             )
@@ -393,10 +420,12 @@ class WorldImagination(nn.Module):
             split_a = self.register_tokens
             split_b = split_a + self.static_tokens
             split_c = split_b + self.agent_slots
+            split_d = split_c + 1
             encoded_registers = group_tokens[:, :split_a, :]
             encoded_static = group_tokens[:, split_a:split_b, :]
             encoded_agents = group_tokens[:, split_b:split_c, :]
-            encoded_key = group_tokens[:, split_c:, :]
+            encoded_key = group_tokens[:, split_c:split_d, :]
+            encoded_action = group_tokens[:, split_d : split_d + 1, :]
             video_tokens = torch.cat(
                 [encoded_registers, encoded_static], dim=1
             )
@@ -462,6 +491,7 @@ class WorldImagination(nn.Module):
                         batch, count, self.agent_slots, self.d_model
                     ),
                     encoded_key.reshape(batch, count, 1, self.d_model),
+                    encoded_action.reshape(batch, count, 1, self.d_model),
                     aligned,
                 ],
                 dim=2,
@@ -874,17 +904,28 @@ def attach_context_tokens(
     condition: SimWAMActionCondition,
     context_tokens: torch.Tensor,
     context_mask: torch.Tensor | None = None,
+    *,
+    context_gate: torch.Tensor | None = None,
 ) -> SimWAMActionCondition:
-    """Append learned conditioning tokens to the action-expert context."""
+    """Append learned conditioning tokens to the action-expert context.
+
+    When ``context_gate`` is provided it is applied as an additive
+    attention-logit bias on the appended tokens (``log(gate)``), so a closed
+    gate removes their softmax probability mass instead of only shrinking
+    their values while still occupying attention slots.
+    """
     tokens = context_tokens.to(
         device=condition.context.device, dtype=condition.context.dtype
     )
     batch = int(tokens.shape[0])
     base_context = condition.context
     base_mask = condition.context_mask
+    base_bias = condition.context_logit_bias
     if base_context.shape[0] == 1 and batch > 1:
         base_context = base_context.expand(batch, -1, -1)
         base_mask = base_mask.expand(batch, -1)
+        if base_bias is not None and base_bias.shape[0] == 1:
+            base_bias = base_bias.expand(batch, -1)
     if context_mask is None:
         extra_mask = torch.ones(
             tokens.shape[:2],
@@ -897,6 +938,44 @@ def attach_context_tokens(
         )
         if extra_mask.shape[0] == 1 and batch > 1:
             extra_mask = extra_mask.expand(batch, -1)
+    bias = None
+    if base_bias is not None:
+        bias = base_bias.to(
+            device=base_context.device, dtype=torch.float32
+        )
+    if context_gate is not None:
+        gate = context_gate.to(
+            device=base_context.device, dtype=torch.float32
+        )
+        if gate.ndim == 1:
+            gate = gate.unsqueeze(-1)
+        if gate.shape[0] == 1 and batch > 1:
+            gate = gate.expand(batch, -1)
+        if gate.numel() != batch:
+            raise ValueError(
+                f"context_gate must be scalar per sample, got shape {tuple(gate.shape)}"
+            )
+        gate = gate.reshape(batch, 1).clamp_min(1e-6)
+        token_bias = gate.log().expand(batch, tokens.shape[1])
+        if bias is None:
+            bias = torch.zeros(
+                (batch, base_context.shape[1]),
+                device=base_context.device,
+                dtype=torch.float32,
+            )
+        bias = torch.cat([bias, token_bias], dim=1)
+    elif bias is not None:
+        bias = torch.cat(
+            [
+                bias,
+                torch.zeros(
+                    (batch, tokens.shape[1]),
+                    device=base_context.device,
+                    dtype=torch.float32,
+                ),
+            ],
+            dim=1,
+        )
     return SimWAMActionCondition(
         context=torch.cat([base_context, tokens], dim=1),
         context_mask=torch.cat([base_mask, extra_mask], dim=1),
@@ -906,4 +985,5 @@ def attach_context_tokens(
         action_seq_len=condition.action_seq_len,
         fuse_flag=condition.fuse_flag,
         video_tokens=condition.video_tokens,
+        context_logit_bias=bias,
     )
